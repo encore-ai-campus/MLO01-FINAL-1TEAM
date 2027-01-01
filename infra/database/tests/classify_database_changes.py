@@ -15,7 +15,8 @@ from classify_changes import REGISTRATION_INPUTS
 ZERO_SHA = "0" * 40
 ADMIN_DIR = "infra/rehearsal/first_admin/"
 ADMIN_FILES = ("candidate.py", "exercise.py", "lifecycle.py", "exercise_lifecycle.py",
-               "exercise_demo.py", "personnel.py", "exercise_personnel.py", "exercise_reviewed.py")
+               "exercise_demo.py", "personnel.py", "exercise_personnel.py", "exercise_reviewed.py",
+               "exercise_end_date.py")
 LOCAL_SQL = "infra/database/migrations/v2.1/20261223_04_local_auth.sql"
 ADMIN_IMPORTS = {"apps/rag_shared/audit.py", "apps/rag_shared/errors.py", "apps/rag_shared/sql.py"}
 

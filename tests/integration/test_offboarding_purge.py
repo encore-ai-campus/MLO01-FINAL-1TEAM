@@ -579,3 +579,58 @@ def test_reactivation_before_external_delete_keeps_archive_and_original(scene, m
         assert intakes[0]["original_gone_at"] is None
         assert (await k.record(LEAVER))["removed_originals"] == []
     scene(go)
+
+
+def test_reactivation_is_blocked_during_external_delete_and_reconciles_marks_on_restart(scene, monkeypatch):
+    """보관본 · 원본 삭제 직전에 멈춰 두 번째 연결로 복직을 시도하면 409 PURGE_IN_PROGRESS 로 막혀 복직 성공 뒤 뒤늦은 삭제가 없고,
+    중단 뒤 복직 · 재시작 시 DB 삭제 표시와 실제 저장소 보존 여부가 일치함."""
+    async def go(k: Scene):
+        await k.publish("IT-FIN-701", f"## 제1조 (문의)\n{EMAIL} {NUMBER}\n")
+        old = await k.current("IT-FIN-701")
+        await k.publish("IT-FIN-701", "## 제1조 (문의)\n개정 안내\n", mode="new_version")
+        await k.keep_archive(old["version_id"])
+        await k.leaves()
+
+        from rag_pipeline.storage import ArchiveStore, OriginalStore
+        loop = asyncio.get_running_loop()
+        real_archive_remove, real_original_remove = ArchiveStore.remove, OriginalStore.remove
+        archive_blocked, original_blocked = [], []
+
+        async def try_reactivate():
+            res = await k.s.admin.post(f"/admin/v1/accounts/{LEAVER}/reactivate", json={"access_end_date": None, "reason": "복직"}, headers={"x-actor": "company_admin"})
+            return res.status_code, res.json().get("error", {}).get("detail", {}).get("reason")
+
+        def pause_archive_remove(self, version_id):
+            status, reason = asyncio.run_coroutine_threadsafe(try_reactivate(), loop).result(timeout=10)
+            archive_blocked.append((status, reason))
+            return real_archive_remove(self, version_id)
+
+        def pause_and_abort_original_remove(self, lineage, version_id, remover):
+            status, reason = asyncio.run_coroutine_threadsafe(try_reactivate(), loop).result(timeout=10)
+            original_blocked.append((status, reason))
+            raise StorageTransientError("simulated stop before original delete")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(ArchiveStore, "remove", pause_archive_remove)
+            patched.setattr(OriginalStore, "remove", pause_and_abort_original_remove)
+            assert await k.purge() == (1, 0, 1)
+
+        # 1. 보관본 · 원본 삭제 진행 중 복직 시도는 모두 409 PURGE_IN_PROGRESS 로 거부됨
+        assert archive_blocked == [(409, "PURGE_IN_PROGRESS")]
+        assert original_blocked == [(409, "PURGE_IN_PROGRESS")]
+        # 원본 삭제가 중단되어 파일은 실제 저장소에 남아 있음
+        intake = (await k.intakes("IT-FIN-701"))[0]
+        assert k.original("IT-FIN-701", intake["object_version_id"]) is not None
+        assert intake["original_gone_at"] is not None
+
+        # 2. 삭제 작업이 멈추고 잠금이 풀린 뒤 복직 성공 → 재시작 시 실제 저장소와 대조해 표시를 되돌림
+        assert await try_reactivate() == (200, None)
+        assert await k.purge() == (0, 0, 0)
+        reconciled = (await k.intakes("IT-FIN-701"))[0]
+        assert k.original("IT-FIN-701", reconciled["object_version_id"]) is not None
+        assert reconciled["original_gone_at"] is None
+        rec = await k.record(LEAVER)
+        assert rec["state"] == "reactivated" and rec["removed_originals"] == []
+        # 복직 이후 뒤늦은 삭제가 일어나지 않음
+        assert real_original_remove is OriginalStore.remove
+    scene(go)

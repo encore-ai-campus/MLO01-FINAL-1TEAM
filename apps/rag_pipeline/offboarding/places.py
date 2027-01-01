@@ -18,17 +18,22 @@ from rag_pipeline.offboarding.values import Finder
 from rag_pipeline.original import unpack
 from rag_pipeline.reservation_locks import advisory_lock
 from rag_pipeline.storage import ArchiveStore, OriginalStore, Storage, StorageContentError
-from rag_shared.account_state import lock_accounts
+from rag_shared.account_state import lock_accounts, lock_offboarding_users
 from rag_shared.upload_formats import MARKDOWN
 
 # 바꾸며 글을 읽지 못한 것(변환 경고). 여기 든 값은 찾지 못하므로 건수로 알림. 그림은 뺌(경계 계약 5.5: 그림 안의 이름은 찾지 못함)
 UNREAD = frozenset(f"WARN:CONVERT_{name}" for name in (
     "COMMENT", "EMBEDDED", "FILLED_FIELD", "HEADER_FOOTER", "HIDDEN", "MARGIN_LINE", "OCR_LAYER", "PLACEHOLDER", "ROTATED", "UNREADABLE", "UNREAD_PAGE", "UNUSED_NOTE"))
 MARK_SQL = "UPDATE document_intake SET original_gone_at = coalesce(original_gone_at, now()) WHERE intake_id = $1"
+UNMARK_SQL = """
+UPDATE document_intake SET original_gone_at = NULL
+WHERE intake_id = $1 AND NOT EXISTS (SELECT FROM offboarding_purge WHERE $1 = ANY(removed_originals))
+"""
 # 같은 표시를 사람도 찍으므로(잃은 원본, store_move gone) 폐기가 지운 것은 따로 적음
 REMOVED_SQL = """
 UPDATE offboarding_purge SET removed_originals = array_append(removed_originals, $2::uuid) WHERE user_id = ANY($1::uuid[]) AND $2 <> ALL(removed_originals)
 """
+UNREMOVE_SQL = "UPDATE offboarding_purge SET removed_originals = array_remove(removed_originals, $2::uuid) WHERE user_id = ANY($1::uuid[])"
 DONE_SQL = """
 INSERT INTO doc_lineage_event (doc_lineage_key, doc_id, version_id, intake_id, stage, outcome, metrics_json)
 SELECT $1::varchar, (SELECT doc_id FROM document WHERE doc_id = $2::varchar), $3, $4, 'redacted', 'ok', $5::jsonb
@@ -103,8 +108,9 @@ class Places:
             if self.on_written is not None:
                 await self.on_written(item, users)
         if look.kept:
-            await self._check_under_lock()
-            await asyncio.to_thread(self.archive.remove, item.version_id)
+            async with lock_offboarding_users(self.conn, users):
+                await self._check_under_lock()
+                await asyncio.to_thread(self.archive.remove, item.version_id)
         if look.original:
             await self._remove_original(item, users, mark_written=not wrote)
         else:
@@ -175,15 +181,16 @@ class Places:
         self._pinned(item)
         if self.remover is None:
             raise CannotPurge("OPS:PURGE_KEY_MISSING")
-        async with self.conn.transaction():
-            await lock_accounts(self.conn)
-            await self.before_writing()
-            await self.conn.execute(MARK_SQL, item.intake_id)
-            await self.conn.execute(REMOVED_SQL, users, item.intake_id)
-        self.removed.add(item.intake_id)
-        if mark_written and self.on_written is not None:
-            await self.on_written(item, users)
-        await asyncio.to_thread(self.original.remove, item.lineage, item.object_version_id, self.remover)
+        async with lock_offboarding_users(self.conn, users):
+            async with self.conn.transaction():
+                await lock_accounts(self.conn)
+                await self.before_writing()
+                await self.conn.execute(MARK_SQL, item.intake_id)
+                await self.conn.execute(REMOVED_SQL, users, item.intake_id)
+            self.removed.add(item.intake_id)
+            if mark_written and self.on_written is not None:
+                await self.on_written(item, users)
+            await asyncio.to_thread(self.original.remove, item.lineage, item.object_version_id, self.remover)
 
     async def _confirm(self, item: Item) -> None:
         """세 곳을 다시 읽어 없는 것을 본 뒤에만 끝난 것(경계 계약 5.5)."""

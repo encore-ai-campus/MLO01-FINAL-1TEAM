@@ -154,6 +154,9 @@ jobs:
             # Require both the inner PG assertions and the outer disposable runner.
             expected+=(reviewed reviewed-proof)
           fi
+          if [[ -f infra/rehearsal/first_admin/exercise_end_date.py ]]; then
+            expected+=(end_date)
+          fi
           bash infra/database/tests/rehearse-versioned.sh |
             awk -v out="$completed" '
               {print}

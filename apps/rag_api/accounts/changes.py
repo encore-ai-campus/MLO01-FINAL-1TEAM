@@ -19,7 +19,7 @@ from rag_api.documents.admin.common import _conflict
 from rag_api.settings.account_lock import current_actor, lock_accounts
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
-from rag_shared.account_state import staying, usable
+from rag_shared.account_state import staying, try_lock_offboarding_user_xact, usable
 from rag_shared.current_version import today_kst
 from rag_shared.policy import ADMIN
 from rag_shared.policy_settings import read_policy
@@ -217,6 +217,8 @@ async def _reactivation(locked: Locked, last_day: date | None) -> Edit:
     _check_may(locked, REACTIVATE)
     if last_day is not None and last_day < today_kst():  # 되살리자마자 다시 막힘
         raise ApiError(422, "VALIDATION_FAILED", "access_end_date: 오늘이나 그 뒤여야 합니다.", {"field": "access_end_date"})
+    if not await try_lock_offboarding_user_xact(locked.conn, locked.row["user_id"]):
+        raise _conflict("PURGE_IN_PROGRESS", "퇴사자 정보 삭제가 진행 중입니다. 잠시 뒤 다시 시도해 주세요.")
     return Edit(REACTIVATE_SQL, last_day, "reactivate", {"access_end_date": _written(last_day)})
 
 

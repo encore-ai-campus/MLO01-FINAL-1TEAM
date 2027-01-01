@@ -218,6 +218,7 @@ check_acl_rejection() {
 }
 admin_checked=false
 reviewed_checked=false
+end_date_checked=false
 for migration in infra/database/migrations/v2.1/*.sql; do
     [[ -f "$migration" ]] || continue
     name=${migration##*/}
@@ -296,6 +297,10 @@ SQL
         # The opt-in proposal must only run on a copy of the full 27-entry prefix.
         bash infra/database/tests/rehearse-first-admin.sh "$container" "$work" reviewed
         reviewed_checked=true
+    elif [[ ${FIRST_ADMIN_CI:-} == required && $name == 20261231_02_account_end_date.sql ]]; then
+        # Exercise current LOCAL auth expiration against the latest schema with access_end_date.
+        bash infra/database/tests/rehearse-first-admin.sh "$container" "$work" end_date
+        end_date_checked=true
     fi
     if [[ $name == 20261208_03_api_rate_limits.sql ]]; then
         PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db"
@@ -396,7 +401,7 @@ SQL
             ;;
     esac
 done
-if [[ ${FIRST_ADMIN_CI:-} == required && ( $admin_checked != true || $reviewed_checked != true ) ]]; then
+if [[ ${FIRST_ADMIN_CI:-} == required && ( $admin_checked != true || $reviewed_checked != true || $end_date_checked != true ) ]]; then
     echo '::error::The first administrator exercise was selected but did not run'
     exit 1
 fi

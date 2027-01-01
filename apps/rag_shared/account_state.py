@@ -9,6 +9,8 @@
 - `refuse_closed`: 이 요청을 막을지. 승인 전 · 거절된 계정은 공개 문서를 볼 수 있어 보지 않음(22차 43줄)
 """
 import asyncio
+from collections.abc import Collection
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -22,6 +24,7 @@ if TYPE_CHECKING:
 
 DEFAULT_TIMEOUT_S = 5.0  # 앱이 `app.state.account_timeout_s` 를 두지 않았을 때(시험)
 ACCOUNT_LOCK = "account-roles"  # 계정 변경(역할 · 종료일 · 되살리기)과 퇴사자 폐기가 한 줄로 서는 잠금
+OFFBOARDING_USER_LOCK_CLASS = 2  # (2, hashtext(user_id)): 외부 저장소 삭제와 계정 되살리기의 순서를 맞춤
 # 트랜잭션이 잠금을 기다리다 자정을 넘길 수 있어 문장이 시작한 때로. DB 연결의 시간대와 상관없음
 _TODAY = "(statement_timestamp() AT TIME ZONE 'Asia/Seoul')::date"
 # 막힌 요청의 답
@@ -31,6 +34,26 @@ CLOSED = {"ACCOUNT_INACTIVE": "중지된 계정입니다.", "ACCOUNT_EXPIRED": "
 async def lock_accounts(conn) -> None:
     """트랜잭션이 끝날 때까지. 계정 변경과 퇴사자 폐기의 쓰기가 서로 엇갈리지 않게 함."""
     await conn.execute("SELECT pg_advisory_xact_lock(1, hashtext($1))", ACCOUNT_LOCK)
+
+
+async def try_lock_offboarding_user_xact(conn, user_id: UUID) -> bool:
+    """되살리기 트랜잭션 안에서 호출: 해당 계정의 외부 저장소 삭제가 진행 중이면 False(기다리지 않아 교착 없음)."""
+    return bool(await conn.fetchval("SELECT pg_try_advisory_xact_lock($1, hashtext($2))", OFFBOARDING_USER_LOCK_CLASS, str(user_id)))
+
+
+@asynccontextmanager
+async def lock_offboarding_users(conn, users: Collection[UUID]):
+    """외부 저장소 삭제 구간 동안 계정별 세션 자문 잠금을 쥠. 이름 순으로 잡아 다중 계정 교착을 막음."""
+    keys = sorted({str(user) for user in users})
+    held: list[str] = []
+    try:
+        for key in keys:
+            await conn.execute("SELECT pg_advisory_lock($1, hashtext($2))", OFFBOARDING_USER_LOCK_CLASS, key)
+            held.append(key)
+        yield
+    finally:
+        for key in reversed(held):
+            await conn.execute("SELECT pg_advisory_unlock($1, hashtext($2))", OFFBOARDING_USER_LOCK_CLASS, key)
 
 
 def approved(u: str) -> str:
