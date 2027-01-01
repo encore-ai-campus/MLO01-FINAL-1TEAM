@@ -9,7 +9,7 @@ from fastapi import APIRouter, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
-from rag_shared.account_state import usable
+from rag_shared.account_state import lock_accounts, try_lock_offboarding_user_xact, usable
 from rag_shared.auth_context import unauthenticated
 from rag_shared.errors import ApiError
 
@@ -223,6 +223,8 @@ async def transition(c, ctl, actor, target, action):
     else:
         require(locked or (action == "deactivate" and row["status"] == "active"))
         if action == "unlock":
+            await lock_accounts(c)
+            require(await try_lock_offboarding_user_xact(c, target))
             require(await c.fetchval("""
                 SELECT true FROM upmutok_accounts.current_personnel h JOIN public.user_account u
                   ON u.user_id=h.recipient AND u.role=h.role AND u.dept_code=h.department

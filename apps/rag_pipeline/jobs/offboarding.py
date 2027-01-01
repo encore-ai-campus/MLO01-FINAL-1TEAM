@@ -26,7 +26,7 @@ from rag_pipeline.offboarding.values import Finder
 from rag_pipeline.offboarding.walk import Person, Run, Stop
 from rag_pipeline.storage import build_archive_store, build_original_remover, build_original_store
 from rag_shared import audit
-from rag_shared.account_state import is_usable
+from rag_shared.account_state import is_usable, lock_accounts, lock_offboarding_users
 from rag_shared.audit import last_account_events
 from rag_shared.current_version import KST
 from rag_shared.offboarding import Leave
@@ -201,12 +201,19 @@ WHERE p.user_id = ANY($1::uuid[]) AND i.object_version_id IS NOT NULL
 """
 
 
-async def _unmark_if_present(conn, store, row) -> None:
-    if not await asyncio.to_thread(store.has_version, row["doc_lineage_key"], row["object_version_id"]):
-        return
+async def _unmark_tx(conn, row) -> None:
     async with conn.transaction():
+        await lock_accounts(conn)
+        if await conn.fetchval("SELECT status = 'inactive' FROM user_account WHERE user_id = $1", row["user_id"]):
+            return
         await conn.execute(UNREMOVE_SQL, [row["user_id"]], row["intake_id"])
         await conn.execute(UNMARK_SQL, row["intake_id"])
+
+
+async def _unmark_if_present(conn, store, row) -> None:
+    async with lock_offboarding_users(conn, [row["user_id"]]):
+        if await asyncio.to_thread(store.has_version, row["doc_lineage_key"], row["object_version_id"]):
+            await _unmark_tx(conn, row)
 
 
 async def _reconcile_reactivated(conn, users: Collection[UUID]) -> None:

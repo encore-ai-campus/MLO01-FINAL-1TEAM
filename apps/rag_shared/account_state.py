@@ -41,6 +41,43 @@ async def try_lock_offboarding_user_xact(conn, user_id: UUID) -> bool:
     return bool(await conn.fetchval("SELECT pg_try_advisory_xact_lock($1, hashtext($2))", OFFBOARDING_USER_LOCK_CLASS, str(user_id)))
 
 
+async def _wait_uninterruptible(awaitable) -> tuple[asyncio.Future, asyncio.CancelledError | None]:
+    fut = asyncio.ensure_future(awaitable)
+    cancelled = None
+    while not fut.done():
+        try:
+            await asyncio.shield(fut)
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+        except Exception:
+            if cancelled is None:
+                raise
+    return fut, cancelled
+
+
+async def run_to_finish(fn, *args):
+    """이미 시작한 스레드 작업이 끝날 때까지 기다림(취소가 와도 스레드가 끝난 뒤 취소를 올림)."""
+    fut, cancelled = await _wait_uninterruptible(asyncio.to_thread(fn, *args))
+    if cancelled is not None:
+        if not fut.cancelled():
+            fut.exception()
+        raise cancelled
+    return fut.result()
+
+
+async def _unlock_all(conn, held: list[str]) -> None:
+    if getattr(conn, "is_closed", lambda: False)():
+        return
+    cancelled = None
+    for key in reversed(held):
+        fut, exc = await _wait_uninterruptible(conn.execute("SELECT pg_advisory_unlock($1, hashtext($2))", OFFBOARDING_USER_LOCK_CLASS, key))
+        if not fut.cancelled():
+            fut.exception()
+        cancelled = cancelled or exc
+    if cancelled is not None:
+        raise cancelled
+
+
 @asynccontextmanager
 async def lock_offboarding_users(conn, users: Collection[UUID]):
     """외부 저장소 삭제 구간 동안 계정별 세션 자문 잠금을 쥠. 이름 순으로 잡아 다중 계정 교착을 막음."""
@@ -52,8 +89,7 @@ async def lock_offboarding_users(conn, users: Collection[UUID]):
             held.append(key)
         yield
     finally:
-        for key in reversed(held):
-            await conn.execute("SELECT pg_advisory_unlock($1, hashtext($2))", OFFBOARDING_USER_LOCK_CLASS, key)
+        await _unlock_all(conn, held)
 
 
 def approved(u: str) -> str:

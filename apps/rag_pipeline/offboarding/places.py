@@ -18,7 +18,7 @@ from rag_pipeline.offboarding.values import Finder
 from rag_pipeline.original import unpack
 from rag_pipeline.reservation_locks import advisory_lock
 from rag_pipeline.storage import ArchiveStore, OriginalStore, Storage, StorageContentError
-from rag_shared.account_state import lock_accounts, lock_offboarding_users
+from rag_shared.account_state import lock_accounts, lock_offboarding_users, run_to_finish
 from rag_shared.upload_formats import MARKDOWN
 
 # 바꾸며 글을 읽지 못한 것(변환 경고). 여기 든 값은 찾지 못하므로 건수로 알림. 그림은 뺌(경계 계약 5.5: 그림 안의 이름은 찾지 못함)
@@ -110,7 +110,7 @@ class Places:
         if look.kept:
             async with lock_offboarding_users(self.conn, users):
                 await self._check_under_lock()
-                await asyncio.to_thread(self.archive.remove, item.version_id)
+                await run_to_finish(self.archive.remove, item.version_id)
         if look.original:
             await self._remove_original(item, users, mark_written=not wrote)
         else:
@@ -177,6 +177,14 @@ class Places:
         if not item.object_version_id:
             raise CannotPurge("OPS:ORIGINAL_UNPINNED")
 
+    async def _undo_if_still_present(self, item: Item, users: Collection[UUID]) -> None:
+        if not await run_to_finish(self.original.has_version, item.lineage, item.object_version_id):
+            return
+        async with self.conn.transaction():
+            await self.conn.execute(UNREMOVE_SQL, users, item.intake_id)
+            await self.conn.execute(UNMARK_SQL, item.intake_id)
+        self.removed.discard(item.intake_id)
+
     async def _remove_original(self, item: Item, users: Collection[UUID], *, mark_written: bool = False) -> None:
         self._pinned(item)
         if self.remover is None:
@@ -190,7 +198,11 @@ class Places:
             self.removed.add(item.intake_id)
             if mark_written and self.on_written is not None:
                 await self.on_written(item, users)
-            await asyncio.to_thread(self.original.remove, item.lineage, item.object_version_id, self.remover)
+            try:
+                await run_to_finish(self.original.remove, item.lineage, item.object_version_id, self.remover)
+            except asyncio.CancelledError:
+                await self._undo_if_still_present(item, users)
+                raise
 
     async def _confirm(self, item: Item) -> None:
         """세 곳을 다시 읽어 없는 것을 본 뒤에만 끝난 것(경계 계약 5.5)."""
