@@ -17,8 +17,8 @@
 --    test_system_setting_checks.py compares the judgement with the model.
 -- No stored row changes and no older version is looked at again.
 -- Release order: stop the intake, let the worker finish its queue, approve or reject every waiting version and wait for those jobs, stop the
--- other applications, this increment, every application, intake and worker, then save the setting. A version that still waits has no row
--- in the new table: it can be approved without a reason, and nothing in it is hidden when it is rejected. This finds them:
+-- other applications, this increment, every application, intake and worker, then save the setting. Initial apply stops if any pending_review
+-- version still exists so none can be left without rows in document_pii_finding. This finds them:
 --   SELECT doc_id, doc_version FROM public.document_version WHERE version_status = 'pending_review';
 -- An older application works on this database, but does not start on a stored input_pii_policy that names feedback or documents, and
 -- publishes a waiting version without asking for the reason.
@@ -30,6 +30,14 @@ BEGIN
         JOIN pg_catalog.pg_class c ON c.oid = t.name WHERE c.relowner <> current_user::regrole
     ) THEN
         RAISE EXCEPTION 'The review of personal data requires system_setting, document, document_version and chunk_history to be owned by the migration role';
+    END IF;
+    IF to_regclass('public.document_pii_finding') IS NULL
+       AND EXISTS (
+           SELECT 1
+           FROM public.document_version
+           WHERE version_status = 'pending_review'
+       ) THEN
+        RAISE EXCEPTION 'Approve or reject every pending_review version before applying 20261231_12';
     END IF;
 END;
 $pii_review_contract$;

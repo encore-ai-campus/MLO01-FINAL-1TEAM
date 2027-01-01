@@ -19,6 +19,7 @@ _STAFF_NUMBER = re.compile(r"사번|(?:직원|사원)\s?번호")
 _ROLES = re.compile(f"{ONLY_ONE.pattern}|{SOME_ROLES.pattern}")  # 문장에서 보는 직책
 _HEADING = re.compile(r"^(#{1,6})\s", re.M)
 _IN_UNITS = re.compile(r"단위\s*+[:：]?\s*+[십백천만억]*+\s*+원")  # `단위: 백만원` 이면 두 자리 수도 금액
+_MONEY_CLUE = re.compile(r"[원십백천만억,연월매|]")
 TWO_DIGITS = re.compile(r"(?<![\d,.])\d\d(?![\d,.%])")
 TITLE_END = "\n\n"
 
@@ -64,6 +65,7 @@ class Page:
             at += len(line) + 1
         self.columns, self.tables = ColumnNames(self.text), Tables(self.text, who)
         self._columns_of_people: dict[str, bool] = {}
+        self._closed: dict[str, str] = {}
         self._heads, self._above = [0], [(0,)]
         above: list[tuple[int, int]] = []  # (깊이, 토막)
         for m in _HEADING.finditer(self.text):
@@ -96,9 +98,26 @@ class Page:
     def _has_units(self) -> bool:
         return _IN_UNITS.search(self.text) is not None
 
+    def _closed_up(self, unit: str) -> str:
+        if unit not in self._closed:
+            self._closed[unit] = closed_up(unit)
+        return self._closed[unit]
+
+    def _matches(self, text: str, has: Callable[[str], object]) -> bool:
+        if has(text):
+            return True
+        closed = self._closed_up(text)
+        return closed != text and bool(has(closed))
+
     def _marks(self, has: Callable[[str], object]) -> Marks:
         """적힌 대로 읽은 것과 벌어진 글자를 붙여 읽은 것 가운데 하나라도: 붙이면 `허준 님 월` 의 이름이 `님월` 에 묻힘."""
-        return Marks([bool(has(unit) or has(closed_up(unit))) for unit in self.units])
+        cache: dict[str, bool] = {}
+        marks: list[bool] = []
+        for unit in self.units:
+            if unit not in cache:
+                cache[unit] = self._matches(unit, has)
+            marks.append(cache[unit])
+        return Marks(marks)
 
     @cached_property
     def pay(self) -> Marks:
@@ -125,12 +144,26 @@ class Page:
     @cached_property
     def _unasked(self) -> list[str]:
         """담당 · 문의 · 작성 이름표의 사람을 지운 토막. 그 사람은 다른 문장에 있는 급여의 주인이 아님."""
-        return [self.who.without_asked(unit) for unit in self.units]
+        cache: dict[str, str] = {}
+        result: list[str] = []
+        for unit in self.units:
+            if unit not in cache:
+                cache[unit] = self.who.without_asked(unit)
+            result.append(cache[unit])
+        return result
 
     def _apart(self, marks: Marks, has: Callable[[str], object]) -> Marks:
         """이름표의 사람을 빼고 다시 봄."""
+        if not marks.is_anywhere:
+            return marks
+        cache: dict[str, bool] = {}
+
         def is_left(unit: str, left: str) -> bool:
-            return left == unit or any(map(has, (left, closed_up(left))))
+            if left == unit:
+                return True
+            if left not in cache:
+                cache[left] = self._matches(left, has)
+            return cache[left]
         return Marks([on and is_left(unit, left) for on, unit, left in zip(marks.at, self.units, self._unasked)])
 
     def _is_someone(self, unit: str) -> bool:
@@ -167,6 +200,33 @@ class Page:
     @cached_property
     def has_someone(self) -> bool:
         return self.staff.is_anywhere or self.named.is_anywhere
+
+    def _has_person_column(self) -> bool:
+        if "|" not in self.text:
+            return False
+        heads = {id(head): head for head in self.columns._lines[1] if head}
+        return any(col and self.names_someone(col) for head in heads.values() for col in head)
+
+    @cached_property
+    def has_any_money_clue(self) -> bool:
+        """단위 · 쉼표 · 연/월 · 표 · 급여 낱말이 하나라도 있는지. 없으면 어느 수도 금액이 아님."""
+        return _MONEY_CLUE.search(self.text) is not None or self.pay.is_anywhere
+
+    @cached_property
+    def has_any_person(self) -> bool:
+        """이 글 어딘가에 사람 단서가 하나라도 있는지. 없으면 어느 금액도 점수가 0."""
+        checks = (
+            lambda: bool(self._staff_places),
+            lambda: self.signed,
+            lambda: self.person_beside.is_anywhere,
+            lambda: self.one_role.is_anywhere,
+            lambda: self.personal.is_anywhere,
+            lambda: self.named.is_anywhere,
+            lambda: self.maybe.is_anywhere,
+            lambda: self.tables.has_people,
+            self._has_person_column,
+        )
+        return any(check() for check in checks)
 
     @cached_property
     def signed(self) -> bool:
@@ -206,8 +266,14 @@ class Page:
         """적힌 대로 읽은 것과 벌어진 글자를 붙여 읽은 것."""
         if self._staff is None:
             return []
-        apart = ((start, places, closed_up(unit)) for start, unit in zip(self.starts, self.units) if (places := places_closed_up(unit)))
-        closed = (one._replace(start=start + places[one.start], end=start + places[one.end - 1] + 1) for start, places, unit in apart for one in self._staff.places(unit))
+        cache: dict[str, tuple[list[int], list[Listed]]] = {}
+        closed: list[Listed] = []
+        for start, unit in zip(self.starts, self.units):
+            if unit not in cache:
+                places = places_closed_up(unit)
+                cache[unit] = (places, list(self._staff.places(closed_up(unit))) if places else [])
+            places, found = cache[unit]
+            closed.extend(one._replace(start=start + places[one.start], end=start + places[one.end - 1] + 1) for one in found)
         return [*self._staff.places(self.text), *closed]
 
     def is_a_number(self, place: int) -> bool:

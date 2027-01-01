@@ -147,12 +147,15 @@ def test_document_worker_starts_without_http_limits_file(tmp_path):
         import sys
         from types import SimpleNamespace
         from unittest.mock import AsyncMock, patch
-        from rag_pipeline import worker
+        from rag_pipeline import server_check, worker
+        from rag_shared.server_state import Probe
 
         store = SimpleNamespace(check=lambda: None, close=lambda: None)
+        engines = SimpleNamespace(probes=lambda urls, **_: [Probe(AsyncMock()) for _ in urls])
         with (patch("rag_shared.embed_tokens.load_verified_tokenizer"),
               patch.object(worker, "build_original_store", return_value=store),
               patch.object(worker, "build_archive_store", return_value=None),
+              patch.object(server_check, "Engines", return_value=engines),
               patch.object(worker.asyncpg, "create_pool", new_callable=AsyncMock) as connect,
               patch.object(worker, "Worker") as task):
             connect.return_value.close = AsyncMock()
@@ -174,10 +177,12 @@ def test_document_worker_starts_without_http_limits_file(tmp_path):
 @pytest.mark.parametrize("configured, expected", [(None, 1024), ("768", 768)])
 def test_pipeline_passes_the_same_token_limit_to_workers_and_embedding(configured, expected, monkeypatch):
     import asyncio
+    from types import SimpleNamespace
     from unittest.mock import AsyncMock, Mock
 
-    from rag_pipeline import embedding_slots, worker
+    from rag_pipeline import embedding_slots, server_check, worker
     from rag_shared import embed_tokens
+    from rag_shared.server_state import Probe
 
     monkeypatch.setenv("DATABASE_URL", "postgresql://unused.invalid")
     monkeypatch.setenv("ACTIVE_PACKS", "base")
@@ -198,6 +203,7 @@ def test_pipeline_passes_the_same_token_limit_to_workers_and_embedding(configure
     from storage_fakes import MemoryOriginalStore
     monkeypatch.setattr(worker, "build_original_store", lambda *args, **kwargs: MemoryOriginalStore())
     monkeypatch.setattr(worker, "build_archive_store", lambda *args, **kwargs: None)
+    monkeypatch.setattr(server_check, "Engines", lambda *a, **kw: SimpleNamespace(probes=lambda urls, **_: [Probe(AsyncMock()) for _ in urls]))
     client = Mock()
     monkeypatch.setattr(embedding_slots, "OpenAIEmbeddingClient", client)
 

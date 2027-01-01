@@ -299,3 +299,8 @@ def test_many_people_with_the_same_first_word_take_no_longer():
     started = time.process_time()
     assert len(look({}, text, POLICY, Staff([(name, None) for name in names])).body) == 450
     assert time.process_time() - started < 2
+
+
+def test_repeated_spaced_staff_number_is_matched_every_time():
+    text = "E 1 2 3 4 5\n" + "가" * 400 + "\nE 1 2 3 4 5\n연봉 5,200만원"
+    assert told(text, Staff([("김철수", "E12345")])) == PERSONS

@@ -503,14 +503,19 @@ def test_only_the_intake_app_says_that_the_original_store_is_down():
 
 def test_without_the_database_every_other_request_ends_at_the_door(app_and_path, caplog):
     app, path = app_and_path
+    entered = False
 
     @app.get("/slow")
     async def slow():
+        nonlocal entered
+        entered = True
         await asyncio.sleep(30)
+    assert request(app, "GET", path).status_code == 200  # ASGI 초기화 시간을 뺀 측정
+    caplog.clear()
     app.state.servers["db"].alive = False
     started = time.monotonic()
     response = request(app, "GET", "/slow")
-    assert response.status_code == 503 and time.monotonic() - started < 1
+    assert response.status_code == 503 and not entered and time.monotonic() - started < 5.0
     error = response.json()["error"]
     assert error["code"] == "SERVICE_UNAVAILABLE" and error["trace_id"] and response.headers["cache-control"] == "no-store"
     assert [(r.event, r.trace_id) for r in caplog.records if getattr(r, "event", "") == "request.error"] == [("request.error", error["trace_id"])]

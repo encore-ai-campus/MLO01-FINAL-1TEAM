@@ -104,9 +104,11 @@ class _Hidden:
     def __init__(self, text: str, found: Iterable[Finding]) -> None:
         self._places = list(range(len(text)))
         masked = labelled(text, found, self._places)
-        kept = [(ch, pos) for ch, pos in zip(masked, self._places) if unicodedata.category(ch) != "Cf"]
-        self._places = [pos for _, pos in kept]
-        self.text = _cleanse("".join(ch for ch, _ in kept), self._places)
+        if not masked.isascii() and any(unicodedata.category(ch) == "Cf" for ch in set(masked)):
+            kept = [(ch, pos) for ch, pos in zip(masked, self._places) if unicodedata.category(ch) != "Cf"]
+            self._places = [pos for _, pos in kept]
+            masked = "".join(ch for ch, _ in kept)
+        self.text = _cleanse(masked, self._places)
 
     def pay(self, amounts: Iterable[Pay], policy: InputPiiPolicy) -> list[Finding]:
         return [Finding("salary", self._places[one.start], self._places[one.end - 1] + 1, one.score) for one in amounts if one.score >= policy.salary_check_score]

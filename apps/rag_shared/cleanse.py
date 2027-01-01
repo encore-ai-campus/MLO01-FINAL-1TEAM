@@ -115,6 +115,8 @@ class Finding(NamedTuple):
 
 def _format_characters(text: str) -> Iterable[tuple[int, int]]:
     """형식 문자(Cf)의 자리. 보이지 않아 번호 사이에 끼면 규칙을 빠져나감."""
+    if text.isascii() or not any(unicodedata.category(ch) == "Cf" for ch in set(text)):
+        return ()
     return ((i, i + 1) for i, ch in enumerate(text) if unicodedata.category(ch) == "Cf")
 
 
@@ -138,16 +140,17 @@ def _salary(text: str, bars: Bars) -> list[Pay]:
 
 
 _GAPS = re.compile(r"[\s|]+")
+_NON_GAPS = re.compile(r"[^\s|]+")
 
 
 def _split_numbers(text: str, wanted: _Wanted, offsets: list[int]) -> Iterator[Finding]:
     """빈칸 · 줄 · 표의 칸으로 갈라진 번호를 첫 숫자부터 끝 숫자까지 한 건으로. `text` 는 이어진 번호를 이름표로 바꾼 글."""
-    places = list(range(len(text)))
-    closed = _rewrite(text, (m.span() for m in _GAPS.finditer(text)), "", places)
-    if closed == text:
+    numbers = tuple(filter(NUMBERS.__contains__, wanted.kinds))  # 급여는 문장의 뜻으로 보아 빈칸을 빼면 판정할 수 없음
+    if not numbers or (closed := _GAPS.sub("", text)) == text:
         return
+    places = [i for m in _NON_GAPS.finditer(text) for i in range(*m.span())]
     written = Written(text, places)
-    for kind in filter(NUMBERS.__contains__, wanted.kinds):  # 급여는 문장의 뜻으로 보아 빈칸을 빼면 판정할 수 없음
+    for kind in numbers:
         spans = [one for one in matches_closed_up(closed, kind, written, wanted.bars.least) if places[one.end - 1] - places[one.start] >= one.end - one.start]  # 갈라지지 않은 것은 위에서 이미 봄
         yield from (Finding(kind, offsets[places[start]], offsets[places[end - 1]] + 1, score) for start, end, score in spans)
         closed = _rewrite(closed, (span[:2] for span in spans), LABELS[kind], places)
@@ -186,12 +189,18 @@ def find_pii(text: str, bars: Bars = Bars(), kinds: Collection[str] = DEFAULT_PI
     return _merged(_find_all(text, bars, kinds))
 
 
+def _rerun_wanted(text: str, cleaned: str, wanted: _Wanted, found: list[Finding]) -> _Wanted | None:
+    if cleaned != text.rstrip() or found:
+        return wanted
+    return wanted._replace(kinds=("salary",)) if "salary" in wanted.kinds else None
+
+
 def _find_raw(text: str, wanted: _Wanted) -> list[Finding]:
     offsets = list(range(len(text)))
     clean_offsets = offsets.copy()
     found = _look(text, wanted, offsets.copy())
-    if (cleaned := _cleanse(text, clean_offsets)) != text:
-        found += _look(cleaned, wanted, clean_offsets)
+    if (cleaned := _cleanse(text, clean_offsets)) != text and (rerun := _rerun_wanted(text, cleaned, wanted, found)):
+        found += _look(cleaned, rerun, clean_offsets)
     if "<!--" in text:  # 구분자의 '-'가 인접 번호를 끊지 않도록 닫히지 않은 시작 구분자도 공백으로 봄
         found += _look(_open_comments(text.translate(_HALFWIDTH)), wanted, offsets)
     return found

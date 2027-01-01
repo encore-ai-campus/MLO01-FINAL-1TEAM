@@ -5,7 +5,7 @@
 import re
 from bisect import bisect_right
 from collections.abc import Iterator, Sequence
-from functools import cached_property
+from functools import cached_property, lru_cache
 from typing import NamedTuple
 
 from rag_shared.person_names import PERSON_LABEL, People
@@ -67,6 +67,11 @@ class Tables:
         """직급 · 직종 · 지역마다 정한 표."""
         return any(table.has_kinds and not table.names_people for table in self._at(place))
 
+    @cached_property
+    def has_people(self) -> bool:
+        """사람을 적은 표가 하나라도 있는지."""
+        return any(table.names_people for table in self._tables)
+
 
 class _Table:
     def __init__(self, rows: _Rows, who: People) -> None:
@@ -86,9 +91,11 @@ class _Table:
 
     @cached_property
     def names_people(self) -> bool:
-        if any(PERSON_LABEL.fullmatch(cell.label) for row in self.rows for cell in row) or any(_heads_are_people(row, self._who) for row in self.rows):
+        labels = {cell.label for row in self.rows for cell in row}
+        clear_seen: dict[tuple[str, str], bool] = {}
+        if any(PERSON_LABEL.fullmatch(label) for label in labels) or any(_heads_are_people(row, self._who, clear_seen) for row in self.rows):
             return True
-        return any(_holds_people(column, self._who) for column in _columns(self.rows))
+        return len(self.rows) > 1 and any(_holds_people(column, self._who, clear_seen) for column in _columns(self.rows))
 
     def is_about_people(self, place: int) -> bool:
         return self.names_people and not self.is_a_number(place)
@@ -116,23 +123,33 @@ class _Table:
 def _blocks(text: str) -> Iterator[_Rows]:
     """`|` 가 든 줄이 이어진 묶음을 표 하나로 봄."""
     rows: _Rows = []
+    labels: dict[str, str] = {}
+    parsed: dict[str, list[tuple[int, str, str]]] = {}
     offset = 0
     for line in (*text.split("\n"), ""):
         if "|" in line:
-            rows.append(_cells(line, offset))
+            rows.append(_row_cells(line, offset, parsed, labels))
         elif rows:
             yield rows
             rows = []
         offset += len(line) + 1
 
 
-def _cells(line: str, offset: int) -> list[_Cell]:
+def _row_cells(line: str, offset: int, parsed: dict[str, list[tuple[int, str, str]]], labels: dict[str, str]) -> list[_Cell]:
+    if line not in parsed:
+        parsed[line] = _parse_cells(line, labels)
+    return [_Cell(offset + start, cell_text, label) for start, cell_text, label in parsed[line]]
+
+
+def _parse_cells(line: str, labels: dict[str, str]) -> list[tuple[int, str, str]]:
     cells, start = [], 0
     for end in (*(m.start() for m in _SPLIT.finditer(line)), len(line)):
         text = line[start:end]
-        cells.append(_Cell(offset + start, text, _label(text)))
+        if text not in labels:
+            labels[text] = _label(text)
+        cells.append((start, text, labels[text]))
         start = end + 1
-    return cells[1:] if len(cells) > 1 and not cells[0].text.strip() else cells
+    return cells[1:] if len(cells) > 1 and not cells[0][1].strip() else cells
 
 
 def _label(text: str) -> str:
@@ -141,15 +158,31 @@ def _label(text: str) -> str:
     return re.split("[:：]", _NOISE.sub("", text))[0].lower()
 
 
-def _is_pay(label: str) -> bool:
+def _is_pay_uncached(label: str) -> bool:
     label = _PERIOD.sub("", label)
     if len(label) > _LABEL_MAX or LABEL_PAY.search(label) is None:
         return False
     return not re.search(r"\d{3}", label)  # `연봉5,200` 은 값
 
 
+@lru_cache(maxsize=1024)
+def _is_pay_cached(label: str) -> bool:
+    return _is_pay_uncached(label)
+
+
+def _is_pay(label: str) -> bool:
+    return _is_pay_cached(label) if len(label) <= _CELL_READ_MAX else _is_pay_uncached(label)
+
+
 def _is_name(cell: _Cell, who: People) -> bool:
     return len(cell.text) <= _CELL_READ_MAX and who.is_name(cell.label, cell.text.strip(" *"))
+
+
+def _cached_is_name(cell: _Cell, who: People, seen: dict[tuple[str, str], bool]) -> bool:
+    key = (cell.label, cell.text)
+    if key not in seen:
+        seen[key] = _is_name(cell, who)
+    return seen[key]
 
 
 def _is_clear_name(cell: _Cell, who: People) -> bool:
@@ -161,38 +194,54 @@ def _is_clear_name(cell: _Cell, who: People) -> bool:
     return who.is_clear_name(cell.label, text)
 
 
+def _cached_is_clear_name(cell: _Cell, who: People, seen: dict[tuple[str, str], bool]) -> bool:
+    key = (cell.label, cell.text)
+    if key not in seen:
+        seen[key] = _is_clear_name(cell, who)
+    return seen[key]
+
+
 def _columns(rows: _Rows) -> Iterator[list[_Cell]]:
     """열마다 이름표와 그 아래의 칸. 이름표는 `이름` · `대상자` 이거나, 급여 이름표가 처음 나온 줄(없으면 첫 줄)의 칸."""
     head = next((r for r, row in enumerate(rows) if any(_is_pay(cell.label) for cell in row)), 0)
+    totals = [_is_total(row) for row in rows]
     for c in range(max(map(len, rows))):
         top = next((r for r, row in enumerate(rows) if c < len(row) and _is_label(row[c], _NAME_LABELS | _MAYBE_PERSON)), head)
         if c < len(rows[top]):
-            yield [rows[top][c], *(row[c] for row in rows[top + 1:] if c < len(row) and not _is_total(row))]
+            yield [rows[top][c], *(row[c] for r, row in enumerate(rows[top + 1:], top + 1) if c < len(row) and not totals[r])]
 
 
-def _holds_people(column: Sequence[_Cell], who: People) -> bool:
+def _holds_people(column: Sequence[_Cell], who: People, clear_seen: dict[tuple[str, str], bool]) -> bool:
     """`이름` 아래는 하나라도, 그 밖의 열은 모두 이름 모양이고 절반 넘게 틀림없는 이름일 때. `대상자` 는 절반 넘게만."""
     head, *below = column
     below = [cell for cell in below if cell.label.strip("-")]
+    name_seen: dict[tuple[str, str], bool] = {}
     if _is_label(head, _NAME_LABELS):
-        return any(_is_name(cell, who) or _LATIN_NAME.fullmatch(cell.text.strip(" *")) for cell in below)
-    if _KIND.fullmatch(head.label) or sum(_is_clear_name(cell, who) for cell in below) * 2 <= len(below):
+        return any(_cached_is_name(cell, who, name_seen) or _LATIN_NAME.fullmatch(cell.text.strip(" *")) for cell in below)
+    if _KIND.fullmatch(head.label) or sum(_cached_is_clear_name(cell, who, clear_seen) for cell in below) * 2 <= len(below):
         return False
-    return _is_label(head, _MAYBE_PERSON) or all(_is_name(cell, who) or _is_clear_name(cell, who) for cell in below)
+    return _is_label(head, _MAYBE_PERSON) or all(_cached_is_name(cell, who, name_seen) or _cached_is_clear_name(cell, who, clear_seen) for cell in below)
 
 
 def _is_total(row: Sequence[_Cell]) -> bool:
     return any(_TOTAL.fullmatch(cell.label) for cell in row)
 
 
+@lru_cache(maxsize=1024)
+def _is_label_text_cached(label: str, labels: frozenset[str]) -> bool:
+    return not labels.isdisjoint(re.split("[/·,]", label))
+
+
 def _is_label(cell: _Cell, labels: frozenset[str]) -> bool:
     """`이름/직급` 처럼 함께 적은 것도."""
+    if len(cell.label) <= _CELL_READ_MAX:
+        return _is_label_text_cached(cell.label, labels)
     return not labels.isdisjoint(re.split("[/·,]", cell.label))
 
 
-def _heads_are_people(row: Sequence[_Cell], who: People) -> bool:
+def _heads_are_people(row: Sequence[_Cell], who: People, clear_seen: dict[tuple[str, str], bool]) -> bool:
     """`구분 | 홍길동 | 김철수 | 합계`."""
     heads = [cell for cell in row[1:] if cell.label and not _TOTAL.fullmatch(cell.label)]
     if not heads or row[0].label not in _MAIN_HEADS:
         return False
-    return all(_is_clear_name(cell, who) for cell in heads)
+    return all(_cached_is_clear_name(cell, who, clear_seen) for cell in heads)

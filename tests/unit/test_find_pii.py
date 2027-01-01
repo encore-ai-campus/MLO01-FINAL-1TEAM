@@ -71,3 +71,11 @@ def test_offsets_follow_the_text_that_is_labelled():
 @pytest.mark.parametrize("text", ["주민번호 " + "900101 " * 30_000, "| 1 " * 60_000, "010" + " " * 200_000 + "x", "계좌 " + "1-" * 60_000, "9" * 200_000, "+82" + " |" * 60_000])
 def test_long_runs_do_not_take_long(text, cpu_limit):  # noqa: F811
     find_pii(text)
+
+
+@pytest.mark.parametrize("text", [
+    "홍길동은 급여 5,200만원을 받습니다 " + "a" * 78 + " ",
+    "성명: 홍길동\n" + "연봉 확정 금액 5,200만원 " + "a" * 33 + " ",
+])
+def test_trailing_space_trimming_still_detects_boundary_salary(text):
+    assert [kind for kind, _ in found(text)] == ["salary"]

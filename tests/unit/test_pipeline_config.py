@@ -3,7 +3,8 @@
 import asyncio
 import threading
 from contextlib import asynccontextmanager
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
@@ -11,9 +12,10 @@ from storage_fakes import MemoryArchiveStore, MemoryOriginalStore
 
 from rag_pipeline import chunk_history_migrate
 from rag_pipeline import main as pipeline_main
-from rag_pipeline import worker
+from rag_pipeline import server_check, worker
 from rag_pipeline.config import Config
 from rag_shared import db_contract_v24
+from rag_shared.server_state import Probe
 
 COUNTS = {"WORKER_CONCURRENCY": "worker_concurrency", "EMBED_SLOTS": "embed_slots"}
 
@@ -330,6 +332,7 @@ def test_worker_startup_checks_original_and_archive_stores_with_timeouts(env):
     env.setattr(worker, "build_original_store", lambda *args, **kwargs: next(built))
     env.setattr(worker, "build_archive_store", lambda _cfg: arch)
     env.setattr(worker, "check_store", spy_check)
+    env.setattr(server_check, "Engines", lambda *a, **kw: SimpleNamespace(probes=lambda urls, **_: [Probe(AsyncMock()) for _ in urls]))
     asyncio.run(worker.main())
     assert checked == [(orig, 12.5), (arch, 4.5)]
     assert len(loops) == 1 and orig.closed and recovery.closed and arch.closed and pool.closed

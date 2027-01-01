@@ -163,7 +163,7 @@ undo_with "$versions $findings UPDATE public.document_version SET version_status
 # 7. Undone and applied again, both twice: no version or setting is lost and the catalog is as before.
 before=$(psql_fixture -c "$catalog")
 result=$({
-    printf '%s\n' 'BEGIN;' "$versions" "CREATE TEMP TABLE kept ON COMMIT DROP AS SELECT version_id::text, version_status || raw_markdown AS held FROM public.document_version UNION ALL SELECT setting_key, setting_value::text FROM public.system_setting;"
+    printf '%s\n' 'BEGIN;' "$versions" "UPDATE public.document_version SET version_status = 'active' WHERE doc_id LIKE 'C12-%';" "CREATE TEMP TABLE kept ON COMMIT DROP AS SELECT version_id::text, version_status || raw_markdown AS held FROM public.document_version UNION ALL SELECT setting_key, setting_value::text FROM public.system_setting;"
     as_migrator "$undo_file"
     as_migrator "$undo_file"
     printf '%s\n' "SELECT to_regclass('public.document_pii_finding') IS NULL AND to_regprocedure('public.fn_hide_rejected_text()') IS NULL;" "$pii_digest"
@@ -175,6 +175,30 @@ test "$result" = "t
 $old_digest
 0
 $before"
+
+# 7-1. Initial apply refuses legacy pending_review versions and creates nothing; after resolving them, apply succeeds and re-apply stays idempotent with pending_review findings.
+legacy_row="INSERT INTO public.document (doc_id, title, doc_type, dept_owner, security_level, allowed_depts)
+    VALUES ('C12-LEGACY', 'legacy', 'official_policy', 'HR', 'C', ARRAY['ALL_EMP']);
+INSERT INTO public.document_version (version_id, doc_id, doc_version, raw_markdown, content_hash, version_status)
+    VALUES ('00000000-0000-4000-8000-00000000c129', 'C12-LEGACY', 'v1.0', 'legacy text', repeat('9', 64), 'pending_review');"
+if output=$({ printf 'BEGIN;\n'; as_migrator "$undo_file"; printf '%s\n' "$legacy_row"; as_migrator "$mig_file"; printf 'ROLLBACK;\n'; } | psql_fixture 2>&1); then
+    echo 'contract 20261231_12: initial apply ran over a legacy pending_review version'
+    exit 1
+fi
+grep -F 'Approve or reject every pending_review version before applying 20261231_12' <<<"$output"
+result=$({
+    printf '%s\n' 'BEGIN;'
+    as_migrator "$undo_file"
+    printf '%s\n' "$legacy_row" \
+        "UPDATE public.document_version SET version_status = 'active' WHERE doc_id = 'C12-LEGACY';"
+    as_migrator "$mig_file"
+    printf '%s\n' "SELECT to_regclass('public.document_pii_finding') IS NOT NULL;" "$versions" "$findings"
+    as_migrator "$mig_file"
+    as_migrator "$mig_file"
+    printf '%s\n' "SELECT count(*) FROM public.document_pii_finding;" 'ROLLBACK;'
+} | psql_fixture)
+test "$result" = "t
+4"
 
 # 8. Migration history: every versioned file up to this one, read from the folder.
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261231_12 ]] || printf '%s,' "${f:0:11}"; done)

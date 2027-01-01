@@ -7,11 +7,11 @@
 -- every record and audit of a newer application would be refused.
 DO $undo_order$
 BEGIN
-    IF EXISTS (SELECT FROM pg_catalog.pg_proc WHERE oid = to_regprocedure('public.fn_is_answer_run(jsonb)') AND prosrc LIKE '%''policy'', ''llm''%') THEN
-        RAISE EXCEPTION 'Undo 20261231_07 first (answer-llm-version.rollback.sql): it changed the check of answer_run that is dropped here';
-    END IF;
     IF EXISTS (SELECT FROM pg_catalog.pg_proc WHERE oid = to_regprocedure('public.fn_is_qa_answer(jsonb)') AND prosrc LIKE '%''embedding''%') THEN
         RAISE EXCEPTION 'Undo 20261231_11 first (index-profile.rollback.sql): it changed the check of qa_answer that is dropped here';
+    END IF;
+    IF EXISTS (SELECT FROM pg_catalog.pg_proc WHERE oid = to_regprocedure('public.fn_is_answer_run(jsonb)') AND prosrc LIKE '%''policy'', ''llm''%') THEN
+        RAISE EXCEPTION 'Undo 20261231_07 first (answer-llm-version.rollback.sql): it changed the check of answer_run that is dropped here';
     END IF;
 END;
 $undo_order$;

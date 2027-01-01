@@ -129,7 +129,7 @@ test "$after" = "$old_digest
 6:- 7:-
 $before"
 
-# 7. The undos of 20261231_07 and 20261226_04 are both refused while this increment is in place, and run after the undo of this one.
+# 7. The undos of 20261231_07 and 20261226_04 are both refused while this increment is in place, 20261226_04 is still refused until 20261231_07 is undone, and all three run in order.
 for earlier in "$llm_undo" "$first_undo"; do
     if output=$({ printf 'BEGIN;\n'; as_migrator "$earlier"; printf 'ROLLBACK;\n'; } | psql_fixture 2>&1); then
         echo "contract 20261231_11: $earlier ran over this increment"
@@ -137,6 +137,11 @@ for earlier in "$llm_undo" "$first_undo"; do
     fi
     grep -F 'Undo 20261231_11 first (index-profile.rollback.sql)' <<<"$output"
 done
+if output=$({ printf 'BEGIN;\n'; as_migrator "$undo_file"; as_migrator "$first_undo"; printf 'ROLLBACK;\n'; } | psql_fixture 2>&1); then
+    echo "contract 20261231_11: $first_undo ran before $llm_undo"
+    exit 1
+fi
+grep -F 'Undo 20261231_07 first (answer-llm-version.rollback.sql)' <<<"$output"
 { printf 'BEGIN;\n'; as_migrator "$undo_file"; as_migrator "$llm_undo"; as_migrator "$first_undo"; printf 'ROLLBACK;\n'; } | psql_fixture
 
 # 8. Migration history: every versioned file up to this one, read from the folder.

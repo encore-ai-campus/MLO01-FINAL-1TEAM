@@ -19,6 +19,7 @@ _NOT_MONEY = re.compile(r"(?:사번|번호|코드)[\s:：|)]*\d+$|(?<![A-Za-z])[
 _AFTER_PAY = re.compile(rf"(?:{PAY.pattern})[은는이가]?[\s:：|]*$", re.I)  # `연봉 5200`
 _COMMAS = re.compile(r"^[^,\t]{1,30}(?:[,\t][^,\t]{0,30}){1,40}$")  # 쉼표나 탭으로 칸을 나눈 줄
 _SHORT = 50  # 이보다 짧은 줄은 글이 아니라 서식의 값
+_MAYBE_AMOUNT = re.compile(r"\d[\s,.]*+\d|[십백천만억원]")
 
 
 class Pay(NamedTuple):
@@ -27,10 +28,18 @@ class Pay(NamedTuple):
     score: float
 
 
+def _has_possible_amount(title: str, body: str) -> bool:
+    return _MAYBE_AMOUNT.search(title) is not None or _MAYBE_AMOUNT.search(body) is not None
+
+
 def pay_scores(title: str, body: str, who: People, staff: Staff | None = None) -> tuple[list[Pay], list[Pay]]:
     """(제목의 금액, 본문의 금액). 자리는 각각 제목과 본문의 것이고, 점수가 0 인 것은 뺌.
     `staff` 는 직원 명부. 문서에서만 주고, 저절로 가리는 곳은 이름의 꼴로만 봄."""
+    if not _has_possible_amount(title, body):
+        return [], []
     page = Page(title, body, who, staff)
+    if not page.has_any_money_clue or not page.has_any_person:
+        return [], []
     offset = len(title) + len(TITLE_END)
     found = [Pay(one.start, one.end, score) for one in _amounts(page) if (score := _score(page, one)) > 0]
     return [one for one in found if one.start < offset], [Pay(one.start - offset, one.end - offset, one.score) for one in found if one.start >= offset]

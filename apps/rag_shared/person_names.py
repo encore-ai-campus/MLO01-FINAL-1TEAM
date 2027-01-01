@@ -242,6 +242,7 @@ class _Values:
         self._word = word
         self._keys: set[tuple[str, ...]] = set()
         self._counts: defaultdict[str, set[int]] = defaultdict(set)  # 첫 토막 → 그 값들의 토막 수
+        self._hangul_starts: set[str] = set()
         self._longest = 0  # 가장 긴 첫 토막
 
     def add(self, value: str) -> None:
@@ -249,15 +250,27 @@ class _Values:
         key = _key(value, words)
         self._keys.add(key)
         self._counts[key[0]].add(len(words))
+        if len(words) == 1 and "가" <= key[0][0] <= "힣":
+            self._hangul_starts.add(key[0][0])
         self._longest = max(self._longest, len(key[0]))
+
+    def _token_counts(self, token: str) -> set[int]:
+        counts = set(self._counts.get(token, ()))
+        if "가" <= token[0] <= "힣" and token[0] in self._hangul_starts:
+            counts.add(1)
+        return counts
+
+    def _ends_at(self, text: str, words: list[re.Match], i: int) -> list[int]:
+        counts = self._token_counts(words[i][0].casefold())
+        if not counts:
+            return []
+        return [end for count in sorted(counts, reverse=True) if i + count <= len(words) for end in self._ends(text, words[i:i + count])]
 
     def found(self, text: str) -> Iterator[list[tuple[int, int]]]:
         """자리마다 거기서 시작하는 값들의 (시작, 끝). 긴 것부터."""
-        words = [*self._word.finditer(text)]
+        words = [*self._word.finditer(text)] if self._keys else []
         for i, m in enumerate(words):
-            counts = {1, *self._counts.get(m[0].casefold(), ())}
-            ends = [end for count in sorted(counts, reverse=True) if i + count <= len(words) for end in self._ends(text, words[i:i + count])]
-            if ends:
+            if ends := self._ends_at(text, words, i):
                 yield [(m.start(), end) for end in ends]
 
     def _ends(self, text: str, words: list[re.Match]) -> Iterator[int]:
