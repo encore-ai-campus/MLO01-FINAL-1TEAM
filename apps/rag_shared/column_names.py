@@ -23,12 +23,22 @@ class Column(NamedTuple):
 OUTSIDE = Column("", "")
 
 
+def _read_cells(line: str) -> tuple[list[str], int]:
+    if "\\|" in line:
+        cells = [closed_up(s) if (s := cell[:_NAME_CHARS].strip(" \t*")) else "" for cell in _BAR.split(line)]
+        return cells, sum(map(bool, cells))
+    trimmed = line.rstrip(" \t|")
+    head = trimmed.split("|") if trimmed else []
+    cells = [closed_up(s) if (s := cell[:_NAME_CHARS].strip(" \t*")) else "" for cell in head]
+    return cells + [""] * (line.count("|") + 1 - len(cells)), sum(map(bool, cells))
+
+
 def _read(line: str, title: list[str]) -> tuple[list[str], list[str]]:
     """아직 이름을 못 본 표의 한 줄 → (이름의 칸들, 제목의 칸들). 제목 바로 아래가 값이면 제목을 이름으로 씀. 벌어진 글자(`계 좌 번 호`)는 붙임."""
     if _RULE.fullmatch(line):
         return [], title
-    cells = [closed_up(s) if (s := cell[:_NAME_CHARS].strip(" \t*")) else "" for cell in _BAR.split(line)]
-    if sum(map(bool, cells)) <= 1:  # 한 열인 표도 여기로 옴: 첫 줄이 제목이면서 이름
+    cells, filled = _read_cells(line)
+    if filled <= 1:  # 한 열인 표도 여기로 옴: 첫 줄이 제목이면서 이름
         return [], title if any(title) else cells
     return (title if title and _LONG_NUMBER.search(line) else cells), title
 

@@ -7,7 +7,10 @@ from rag_pipeline.convert.errors import Limits
 from rag_pipeline.convert.read import run
 from rag_pipeline.document_pii import look
 from rag_shared.cleanse import Bars, cleanse, protect_pii
+from rag_shared.person_names import people
 from rag_shared.policy_settings import DEFAULTS
+from rag_shared.salary import pay_scores
+from rag_shared.salary_table import Tables
 
 
 def masked(text: str) -> str:
@@ -182,3 +185,31 @@ def test_a_name_above_the_table_in_word():
     (table("성명 | 연봉", "(" * 200_000), 0), (table("성명 | 연봉", "홍길동 | " + "1" * 200_000), 1), (table("성명 | 연봉", "홍길동 | 100" + " " * 200_000 + "x"), 1)])
 def test_large_tables_take_time_in_step_with_their_length(text, found):
     assert mask_kinds(text, ["salary"])[1]["salary"] == found
+
+
+def test_middle_and_trailing_empty_cells_keep_table_alignment():
+    unit_table = "연봉 현황(단위: 백만원)\n| 이름 | | 금액 | | |\n| 홍산 | | 52 | | |"
+    score = max((one.score for part in pay_scores("", unit_table, people(), None) for one in part), default=0)
+    assert score >= DEFAULTS["input_pii_policy"].salary_person_score
+    tables = Tables(unit_table, people())
+    assert tables.is_about_people(unit_table.index("52")) and tables.is_about_people(len(unit_table))
+
+    aligned = "| 사번 | | 연봉 | |\n| 10234 | | 5200 | |"
+    aligned_tables = Tables(aligned, people())
+    assert aligned_tables.is_a_number(aligned.index("10234")) and not aligned_tables.is_a_number(aligned.index("5200"))
+
+    adjacent = "| 사번 | 10234 | |\n| 사번 | | 5200 | |"
+    adjacent_tables = Tables(adjacent, people())
+    assert adjacent_tables.is_a_number(adjacent.index("10234")) and not adjacent_tables.is_a_number(adjacent.index("5200"))
+
+
+def test_ragged_narrow_headers_do_not_turn_scale_tables_into_ledgers():
+    scale = "| 2026년 연봉 기준표 |\n| 직급 | 기본급 | 비고 |\n| 과장 | 5,200만 원 | 홍길동 |\n| 대리 | 4,100만 원 | 김철수 |"
+    scale_tables = Tables(scale, people())
+    assert not scale_tables.has_people and scale_tables.is_scale(scale.index("5,200"))
+
+    ragged = "구분 | 연봉\na | 5,200만 원 | 홍길동"
+    assert not Tables(ragged, people()).has_people
+
+    padded = "| 구분 | 연봉 |   |\n| a | 5,200만 원 | 홍길동 |"
+    assert Tables(padded, people()).has_people

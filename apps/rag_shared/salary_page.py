@@ -20,6 +20,7 @@ _ROLES = re.compile(f"{ONLY_ONE.pattern}|{SOME_ROLES.pattern}")  # 문장에서 
 _HEADING = re.compile(r"^(#{1,6})\s", re.M)
 _IN_UNITS = re.compile(r"단위\s*+[:：]?\s*+[십백천만억]*+\s*+원")  # `단위: 백만원` 이면 두 자리 수도 금액
 _MONEY_CLUE = re.compile(r"[원십백천만억,연월매|]")
+_HAS_LETTER = re.compile(r"[가-힣A-Za-z]")
 TWO_DIGITS = re.compile(r"(?<![\d,.])\d\d(?![\d,.%])")
 TITLE_END = "\n\n"
 
@@ -65,6 +66,7 @@ class Page:
             at += len(line) + 1
         self._columns_of_people: dict[str, bool] = {}
         self._closed: dict[str, str] = {}
+        self._letters: dict[str, bool] = {}
         self._heads, self._above = [0], [(0,)]
         above: list[tuple[int, int]] = []  # (깊이, 토막)
         for m in _HEADING.finditer(self.text):
@@ -126,6 +128,20 @@ class Page:
             marks.append(cache[unit])
         return Marks(marks)
 
+    def _has_letter(self, unit: str) -> bool:
+        if unit not in self._letters:
+            self._letters[unit] = _HAS_LETTER.search(unit) is not None
+        return self._letters[unit]
+
+    def _letter_marks(self, has: Callable[[str], object]) -> Marks:
+        cache: dict[str, bool] = {}
+        marks: list[bool] = []
+        for unit in self.units:
+            if unit not in cache:
+                cache[unit] = self._has_letter(unit) and self._matches(unit, has)
+            marks.append(cache[unit])
+        return Marks(marks)
+
     @cached_property
     def pay(self) -> Marks:
         return self._marks(PAY.search)
@@ -136,11 +152,11 @@ class Page:
 
     @cached_property
     def personal(self) -> Marks:
-        return self._marks(PERSONAL.search)
+        return self._letter_marks(PERSONAL.search)
 
     @cached_property
     def one_role(self) -> Marks:
-        return self._marks(lambda unit: (ONLY_ONE if "|" in unit else _ROLES).search(unit))
+        return self._letter_marks(lambda unit: (ONLY_ONE if "|" in unit else _ROLES).search(unit))
 
     def names_someone(self, column: str) -> bool:
         """열의 이름이 사람인지. 같은 열의 금액마다 다시 보지 않음."""
@@ -183,7 +199,7 @@ class Page:
     @cached_property
     def person_beside(self) -> Marks:
         """금액과 같은 문장에서 볼 때. 이름표의 사람도."""
-        return self._marks(self._is_someone)
+        return self._letter_marks(self._is_someone)
 
     @cached_property
     def person(self) -> Marks:
@@ -194,11 +210,11 @@ class Page:
         """드문 성씨의 이름일 수도 있는 말. 표의 줄에는 종류의 이름이 많아 보지 않음."""
         def has(unit: str) -> bool:
             return "|" not in unit and self.who.may_name_a_person(unit)
-        return self._apart(self._marks(has), has)
+        return self._apart(self._letter_marks(has), has)
 
     @cached_property
     def named(self) -> Marks:
-        return self._apart(self._marks(self.who.introduces_someone), self.who.introduces_someone)
+        return self._apart(self._letter_marks(self.who.introduces_someone), self.who.introduces_someone)
 
     @cached_property
     def in_units(self) -> Marks:
@@ -212,7 +228,8 @@ class Page:
         if "|" not in self.text:
             return False
         heads = {id(head): head for head in self.columns._lines[1] if head}
-        return any(col and self.names_someone(col) for head in heads.values() for col in head)
+        cols = {col for head in heads.values() for col in set(head) if col}
+        return any(self.names_someone(col) for col in cols)
 
     @cached_property
     def has_any_money_clue(self) -> bool:

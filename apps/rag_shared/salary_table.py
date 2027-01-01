@@ -36,11 +36,17 @@ class _Cell(NamedTuple):
 type _Rows = list[list[_Cell]]
 
 
+class _Block(NamedTuple):
+    rows: _Rows
+    widths: list[int]
+    end: int
+
+
 class Tables:
     """글 하나의 표들. 자리를 물으면 그 자리가 든 표의 성격을 답함."""
 
     def __init__(self, text: str, who: People) -> None:
-        self._tables = [_Table(rows, who) for rows in _blocks(text)]
+        self._tables = [_Table(block, who) for block in _blocks(text)]
         self._starts = [table.rows[0][0].start for table in self._tables]
 
     def _at(self, place: int) -> "list[_Table]":
@@ -74,9 +80,8 @@ class Tables:
 
 
 class _Table:
-    def __init__(self, rows: _Rows, who: People) -> None:
-        self.rows, self._who = rows, who
-        self.end = rows[-1][-1].start + len(rows[-1][-1].text)
+    def __init__(self, block: _Block, who: People) -> None:
+        self.rows, self._widths, self.end, self._who = block.rows, block.widths, block.end, who
 
     @cached_property
     def has_pay(self) -> bool:
@@ -95,7 +100,7 @@ class _Table:
         clear_seen: dict[tuple[str, str], bool] = {}
         if any(PERSON_LABEL.fullmatch(label) for label in labels) or any(_heads_are_people(row, self._who, clear_seen) for row in self.rows):
             return True
-        return len(self.rows) > 1 and any(_holds_people(column, self._who, clear_seen) for column in _columns(self.rows))
+        return len(self.rows) > 1 and any(_holds_people(column, self._who, clear_seen) for column in _columns(self.rows, self._widths))
 
     def is_about_people(self, place: int) -> bool:
         return self.names_people and not self.is_a_number(place)
@@ -120,36 +125,58 @@ class _Table:
         return flags[bisect_right(starts, place) - 1]
 
 
-def _blocks(text: str) -> Iterator[_Rows]:
+def _blocks(text: str) -> Iterator[_Block]:
     """`|` 가 든 줄이 이어진 묶음을 표 하나로 봄."""
     rows: _Rows = []
+    widths: list[int] = []
     labels: dict[str, str] = {}
-    parsed: dict[str, list[tuple[int, str, str]]] = {}
-    offset = 0
+    parsed: dict[str, tuple[list[tuple[int, str, str]], int]] = {}
+    offset, end = 0, 0
     for line in (*text.split("\n"), ""):
         if "|" in line:
-            rows.append(_row_cells(line, offset, parsed, labels))
+            cells, width = _row_cells(line, offset, parsed, labels)
+            rows.append(cells)
+            widths.append(width)
+            end = offset + len(line)
         elif rows:
-            yield rows
-            rows = []
+            yield _Block(rows, widths, end)
+            rows, widths = [], []
         offset += len(line) + 1
 
 
-def _row_cells(line: str, offset: int, parsed: dict[str, list[tuple[int, str, str]]], labels: dict[str, str]) -> list[_Cell]:
+def _row_cells(
+    line: str,
+    offset: int,
+    parsed: dict[str, tuple[list[tuple[int, str, str]], int]],
+    labels: dict[str, str],
+) -> tuple[list[_Cell], int]:
     if line not in parsed:
         parsed[line] = _parse_cells(line, labels)
-    return [_Cell(offset + start, cell_text, label) for start, cell_text, label in parsed[line]]
+    cells, width = parsed[line]
+    return [_Cell(offset + start, cell_text, label) for start, cell_text, label in cells], width
 
 
-def _parse_cells(line: str, labels: dict[str, str]) -> list[tuple[int, str, str]]:
-    parts = _SPLIT.split(line) if "\\|" in line else line.split("|")
+def _split_cells(line: str) -> tuple[list[str], int]:
+    if "\\|" not in line:
+        trimmed = line.rstrip(" \t\r|")
+        width = line.count("|") + 1 - int(not line[:line.find("|")].strip())
+        return (trimmed.split("|") if trimmed else [""]), width
+    parts = _SPLIT.split(line)
+    width = len(parts) - int(len(parts) > 1 and not parts[0].strip())
+    while len(parts) > 1 and not parts[-1].strip():
+        parts.pop()
+    return parts, width
+
+
+def _parse_cells(line: str, labels: dict[str, str]) -> tuple[list[tuple[int, str, str]], int]:
+    parts, width = _split_cells(line)
     cells, start = [], 0
     for text in parts:
         if text not in labels:
             labels[text] = _label(text)
         cells.append((start, text, labels[text]))
         start += len(text) + 1
-    return cells[1:] if len(cells) > 1 and not cells[0][1].strip() else cells
+    return (cells[1:] if len(cells) > 1 and not cells[0][1].strip() else cells), width
 
 
 def _label(text: str) -> str:
@@ -201,14 +228,15 @@ def _cached_is_clear_name(cell: _Cell, who: People, seen: dict[tuple[str, str], 
     return seen[key]
 
 
-def _columns(rows: _Rows) -> Iterator[list[_Cell]]:
+def _columns(rows: _Rows, widths: Sequence[int]) -> Iterator[list[_Cell]]:
     """열마다 이름표와 그 아래의 칸. 이름표는 `이름` · `대상자` 이거나, 급여 이름표가 처음 나온 줄(없으면 첫 줄)의 칸."""
     head = next((r for r, row in enumerate(rows) if any(_is_pay(cell.label) for cell in row)), 0)
     totals = [_is_total(row) for row in rows]
     for c in range(max(map(len, rows))):
         top = next((r for r, row in enumerate(rows) if c < len(row) and _is_label(row[c], _NAME_LABELS | _MAYBE_PERSON)), head)
-        if c < len(rows[top]):
-            yield [rows[top][c], *(row[c] for r, row in enumerate(rows[top + 1:], top + 1) if c < len(row) and not totals[r])]
+        if c < widths[top]:
+            top_cell = rows[top][c] if c < len(rows[top]) else _Cell(0, "", "")
+            yield [top_cell, *(row[c] for r, row in enumerate(rows[top + 1:], top + 1) if c < len(row) and not totals[r])]
 
 
 def _holds_people(column: Sequence[_Cell], who: People, clear_seen: dict[tuple[str, str], bool]) -> bool:
