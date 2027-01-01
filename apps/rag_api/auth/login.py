@@ -214,29 +214,35 @@ class LoginService:
                 status = account["status"]
                 if status == "inactive" or (not application and status != "active"):
                     error = ApiError(403, "ACCOUNT_UNAVAILABLE", "이 계정은 현재 이용할 수 없습니다.")
-                elif not application and account["expired"]:
-                    await conn.execute(_REVOKE_USER_SQL, account["user_id"])
-                    error = closed("ACCOUNT_EXPIRED")
                 elif reauth is not None:
-                    # Reuse login throttling and bcrypt without issuing or revoking a login session.
-                    if account["user_id"] != reauth[0] or not await conn.fetchval(
-                        f"""SELECT EXISTS (
-                            SELECT FROM upmutok_auth.session s JOIN public.user_account a USING (user_id)
-                            WHERE s.user_id=$1 AND s.token_hash=$2 AND s.revoked_at IS NULL
-                              AND s.expires_at > clock_timestamp() AND ($4::text IS NULL OR a.role=$4)
-                              AND {usable('a')} AND a.auth_provider='local' AND a.password_hash=$3
-                        )""", *reauth, stored, reauth_role,
-                    ):
-                        raise ApiError(403, "REAUTH_REQUIRED", "관리자 재인증이 필요합니다.")
+                    error = await self._check_reauth(conn, account, (reauth, stored, reauth_role))
                 elif application:
                     result = {"status": status, "can_edit": status == "revision_requested"}
                 else:
-                    result, error = await self._issue_session(conn, account["user_id"], stored, trace_id, address)
+                    result, error = await self._issue_session(conn, account["user_id"], stored, (trace_id, address))
         if error:
             raise error
         return result
 
-    async def _issue_session(self, conn, user_id, stored, trace_id, address):
+    async def _check_reauth(self, conn, account, details):
+        reauth, stored, reauth_role = details
+        if account["expired"]:
+            await conn.execute(_REVOKE_USER_SQL, account["user_id"])
+            return closed("ACCOUNT_EXPIRED")
+        # Reuse login throttling and bcrypt without issuing or revoking a login session.
+        if account["user_id"] != reauth[0] or not await conn.fetchval(
+            f"""SELECT EXISTS (
+                SELECT FROM upmutok_auth.session s JOIN public.user_account a USING (user_id)
+                WHERE s.user_id=$1 AND s.token_hash=$2 AND s.revoked_at IS NULL
+                  AND s.expires_at > clock_timestamp() AND ($4::text IS NULL OR a.role=$4)
+                  AND {usable('a')} AND a.auth_provider='local' AND a.password_hash=$3
+            )""", *reauth, stored, reauth_role,
+        ):
+            raise ApiError(403, "REAUTH_REQUIRED", "관리자 재인증이 필요합니다.")
+        return None
+
+    async def _issue_session(self, conn, user_id, stored, audit_meta):
+        trace_id, address = audit_meta
         await conn.fetchval("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", f"upmutok-login-user:{user_id}")
         row = await conn.fetchrow(
             f"""SELECT u.status = 'active' AS active, {expired('u')} AS expired
