@@ -120,10 +120,9 @@ async def _pick(conn, order: _Order) -> Chosen:
     return Chosen(dict.fromkeys(order.picked, Leave(order.now, by_hand=True)))
 
 
-async def _choose(conn, order: _Order, enabled_since: datetime) -> Chosen:
+async def _choose(conn, order: _Order, rule: Rule) -> Chosen:
     if order.picked or order.by:
         return await _pick(conn, order)
-    rule = Rule.of(order.policy, order.since or enabled_since, order.now)
     records = {row["user_id"]: row for row in await conn.fetch(accounts.RECORDS_SQL)}
     events = await last_account_events(conn, min([rule.since, *(row["deactivated_at"] for row in records.values())]))
     return choose(records, events, await _statuses(conn, {*records, *(event.user_id for event in events)}), rule)
@@ -201,35 +200,64 @@ WHERE p.user_id = ANY($1::uuid[]) AND i.object_version_id IS NOT NULL
 """
 
 
-async def _unmark_tx(conn, row) -> None:
+async def _has_original(store, row, timeout_s: float) -> bool:
+    async with asyncio.timeout(timeout_s):
+        return await asyncio.to_thread(store.has_version, row["doc_lineage_key"], row["object_version_id"])
+
+
+async def _present_intakes(store, rows, timeout_s: float) -> list[UUID]:
+    return [row["intake_id"] for row in rows if await _has_original(store, row, timeout_s)]
+
+
+async def _no_originals(_user: UUID) -> list[UUID]:
+    return []
+
+
+async def _reconcile_user(conn, user: UUID, present_intakes: Collection[UUID], rule: Rule) -> None:
     async with conn.transaction():
         await lock_accounts(conn)
-        if await conn.fetchval("SELECT status = 'inactive' FROM user_account WHERE user_id = $1", row["user_id"]):
+        status = await conn.fetchval("SELECT status FROM user_account WHERE user_id = $1", user)
+        record = await conn.fetchrow(accounts.RECORDS_SQL + " WHERE user_id = $1", user)
+        since = min(rule.since, record["deactivated_at"]) if record else rule.since
+        events = await last_account_events(conn, since, [user])
+        fresh_rule = Rule(await job_setting(conn, "offboarding_purge"), rule.since, rule.today)
+        if accounts.is_target(record, events[0] if events else None, status, fresh_rule):
             return
-        await conn.execute(UNREMOVE_SQL, [row["user_id"]], row["intake_id"])
-        await conn.execute(UNMARK_SQL, row["intake_id"])
+        for intake_id in present_intakes:
+            await conn.execute(UNREMOVE_SQL, [user], intake_id)
+            await conn.execute(UNMARK_SQL, intake_id)
+        await conn.execute(accounts.STATE_SQL, [user], accounts.REACTIVATED)
 
 
-async def _unmark_if_present(conn, store, row, timeout_s: float) -> None:
-    async with lock_offboarding_users(conn, [row["user_id"]]):
-        async with asyncio.timeout(timeout_s):
-            present = await asyncio.to_thread(store.has_version, row["doc_lineage_key"], row["object_version_id"])
-        if present:
-            await _unmark_tx(conn, row)
+async def _reconcile_locked(conn, user: UUID, rule: Rule, check_present) -> None:
+    async with lock_offboarding_users(conn, [user]):
+        present = await check_present(user)
+        await _reconcile_user(conn, user, present, rule)
 
 
-async def _reconcile_reactivated(conn, users: Collection[UUID]) -> None:
-    """중단 뒤 되살아난 계정의 원본 삭제 표시가 실제 저장소와 어긋나면(파일이 남아 있으면) 표시를 되돌림."""
-    rows = await conn.fetch(_REACTIVATED_REMOVALS_SQL, list(users)) if users else ()
-    if not rows:
-        return
+async def _reconcile_with_store(conn, users: Collection[UUID], rows, rule: Rule) -> None:
+    by_user: dict[UUID, list] = {}
+    for row in rows:
+        by_user.setdefault(row["user_id"], []).append(row)
     cfg = job_config()
     store = build_original_store(cfg)
     try:
-        for row in rows:
-            await _unmark_if_present(conn, store, row, cfg.s3_io_timeout_s)
+        for user in users:
+            await _reconcile_locked(conn, user, rule, lambda u: _present_intakes(store, by_user.get(u, ()), cfg.s3_io_timeout_s))
     finally:
         store.close()
+
+
+async def _reconcile_reactivated(conn, users: Collection[UUID], rule: Rule) -> None:
+    """중단 뒤 대상에서 빠진 계정의 원본 삭제 표시가 실제 저장소와 어긋나면 되돌리고 상태를 갱신함."""
+    if not users:
+        return
+    rows = await conn.fetch(_REACTIVATED_REMOVALS_SQL, list(users))
+    if not rows:
+        for user in users:
+            await _reconcile_locked(conn, user, rule, _no_originals)
+        return
+    await _reconcile_with_store(conn, users, rows, rule)
 
 
 async def purge_offboarded(conn, tally, **asked) -> None:
@@ -238,10 +266,11 @@ async def purge_offboarded(conn, tally, **asked) -> None:
         raise JobConfigError("증분 20261227_11 · 20261229_01 과 user_account 의 칸 읽기 권한(rag-v2.4.31.prepare.sql)이 있어야 합니다")
     policy, now = await job_setting(conn, "offboarding_purge"), await conn.fetchval("SELECT now()")
     order = _Order(policy, now, asked["since"], asked["account"] or (), asked["by"], asked["nightly_at"], asked["dry_run"])
-    chosen = await _choose(conn, order, await _enabled_since(conn, order))
+    enabled_since = await _enabled_since(conn, order)
+    rule = Rule.of(order.policy, order.since or enabled_since, order.now)
+    chosen = await _choose(conn, order, rule)
     if not order.dry_run:  # 꺼 둔 동안에도: 되살아난 것을 놓치면 감사가 떼어진 뒤에 다시 고르게 됨
-        await _reconcile_reactivated(conn, chosen.back)
-        await conn.execute(accounts.STATE_SQL, chosen.back, accounts.REACTIVATED)
+        await _reconcile_reactivated(conn, chosen.back, rule)
     if not policy.enabled and not order.dry_run:
         if order.picked:
             raise JobConfigError("퇴사자 폐기(offboarding_purge)가 꺼져 있습니다")

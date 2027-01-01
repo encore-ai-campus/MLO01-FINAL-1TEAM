@@ -30,6 +30,11 @@ async def _check_not_locked(locked: Locked, managed_conn: Any) -> None:
         raise _conflict("ACCOUNT_LOCKED", "일시 잠금된 계정은 잠금 해제 절차로만 변경할 수 있습니다.")
 
 
+async def _check_not_purging(locked: Locked) -> None:
+    if not await try_lock_offboarding_user_xact(locked.conn, locked.row["user_id"]):
+        raise _conflict("PURGE_IN_PROGRESS", "퇴사자 정보 삭제가 진행 중입니다. 잠시 뒤 다시 시도해 주세요.")
+
+
 # --- 역할 ------------------------------------------------------------------------------------------------------
 async def _check_role_exists(conn, role: str, roles: RolesPolicy) -> None:
     if role not in roles.roles or not await conn.fetchval("SELECT EXISTS (SELECT FROM account_role WHERE role_id = $1)", role.lower()):
@@ -103,7 +108,10 @@ async def _deactivation(locked: Locked, cause: Cause, managed_conn: Any = None) 
     detail = {"reason": cause, "note": locked.reason}
     if locked.row["status"] != "active":
         await _check_not_locked(locked, managed_conn)
-        return None if await closing_reason(locked.conn, locked.row["user_id"]) == cause else Edit(None, (), "deactivate", detail)
+        if await closing_reason(locked.conn, locked.row["user_id"]) == cause:
+            return None
+        await _check_not_purging(locked)
+        return Edit(None, (), "deactivate", detail)
     check_other(locked)
     if locked.row["usable"]:
         await keep_one(locked, ONLY_ONE)
@@ -122,8 +130,7 @@ async def _reactivation(locked: Locked, last_day: date | None, managed_conn: Any
     if last_day is not None and last_day < today_kst():  # 되살리자마자 다시 막힘
         raise invalid("access_end_date", "오늘이나 그 뒤여야 합니다.")
     await _check_not_locked(locked, managed_conn)
-    if not await try_lock_offboarding_user_xact(locked.conn, locked.row["user_id"]):
-        raise _conflict("PURGE_IN_PROGRESS", "퇴사자 정보 삭제가 진행 중입니다. 잠시 뒤 다시 시도해 주세요.")
+    await _check_not_purging(locked)
     return Edit(REACTIVATE_SQL, (last_day,), "reactivate", {"access_end_date": _written(last_day)})
 
 

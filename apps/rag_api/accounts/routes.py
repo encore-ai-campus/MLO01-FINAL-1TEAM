@@ -81,7 +81,7 @@ async def put_access_end_date(body: EndDateRequest, asked: Annotated[frame.Asked
 
 @router.post("/accounts/{user_id}/deactivate", summary="계정을 그 자리에서 끄기(꺼진 계정이면 까닭 고치기)", responses=_answers(
     "이 역할의 계정을 끌 수 없음", "없거나 승인된 적이 없는 계정",
-    f"OWN_ACCOUNT(자기 계정) · {_LAST} · ACCOUNT_LOCKED(일시 잠금 계정은 잠금 해제로만 변경) · LOCK_STATE_UNVERIFIED(일시 잠금 원장을 확인할 수 없어 보류)", "없는 까닭"))
+    f"OWN_ACCOUNT(자기 계정) · {_LAST} · ACCOUNT_LOCKED(일시 잠금 계정은 잠금 해제로만 변경) · LOCK_STATE_UNVERIFIED(일시 잠금 원장을 확인할 수 없어 보류) · PURGE_IN_PROGRESS(퇴사자 정보 삭제가 진행 중)", "없는 까닭"))
 async def post_deactivate(request: Request, body: DeactivateRequest, asked: Annotated[frame.Asked, Depends(_changer(DEACTIVATE))]) -> AccountItem:
     return await changes.deactivate(asked, body, getattr(request.app.state, "managed_account_pool", None))
 
