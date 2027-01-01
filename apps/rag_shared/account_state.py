@@ -50,8 +50,7 @@ async def _wait_uninterruptible(awaitable) -> tuple[asyncio.Future, asyncio.Canc
         except asyncio.CancelledError as exc:
             cancelled = exc
         except Exception:
-            if cancelled is None:
-                raise
+            break
     return fut, cancelled
 
 
