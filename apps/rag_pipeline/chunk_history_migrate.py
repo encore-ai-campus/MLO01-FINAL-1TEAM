@@ -28,7 +28,6 @@ from rag_shared import logs
 from rag_shared.chunking import Chunk, ChunkTokenLimitExceeded, Cut, TooManyChunks, chunk_markdown
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS, count_embed_tokens
 from rag_shared.embedding import embed_text
-from rag_shared.index_lock import lock_index_profile
 from rag_shared.policy.protection import GRADE_A, withheld
 from rag_shared.source_check import is_nonempty_title
 from rag_shared.tokenize import tsv_source
@@ -249,7 +248,9 @@ async def migrate_chunk_history(
                 vectors = await _embed_chunks(conn, embedder, embed_slots, chunks)
                 async with conn.transaction():
                     await lock_dictionary(conn)
-                    await lock_index_profile(conn, shared=True)
+                    if not await settle(conn, cut.sizes if source_kind == "raw" else None):
+                        report.add_skip(doc_id, vid, doc_version, "state_changed")
+                        continue
                     doc = await conn.fetchrow(
                         "SELECT doc_id, title, knowledge_pack, allowed_depts, security_level, current_version_id "
                         "FROM document WHERE doc_id = $1 FOR UPDATE",
@@ -262,7 +263,7 @@ async def migrate_chunk_history(
                         STILL_BACKFILL_CANDIDATE_SQL,
                         doc_id, vid, row["raw_markdown"], source_kind == "raw", *keep,
                     )
-                    if not still_candidate or not await settle(conn, cut.sizes if source_kind == "raw" else None):
+                    if not still_candidate:
                         report.add_skip(doc_id, vid, doc_version, "state_changed")
                         continue
                     dictionary = await IndexDictionary.load(conn)

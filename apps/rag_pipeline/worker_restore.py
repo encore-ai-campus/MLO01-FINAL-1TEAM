@@ -22,7 +22,6 @@ from rag_shared.chunking import Chunk
 from rag_shared.embed_tokens import count_embed_tokens
 from rag_shared.embedding import embed_text
 from rag_shared.engine_health import EMBEDDING
-from rag_shared.index_lock import lock_index_profile
 from rag_shared.policy import ACCESS_KEYS, restored_access
 from rag_shared.review_tasks import Decision, DocTask, close_task, refresh_flags
 from rag_shared.source_check import CLASSIFICATION_METHODS, DOC_TYPES, approval_scope_fits, is_valid_title, validate_header_fields
@@ -222,7 +221,7 @@ async def run_restore(worker, conn, job) -> None:
         await hook(conn, job, target)
     async with conn.transaction():
         await lock_dictionary(conn)
-        await lock_index_profile(conn, shared=True)
+        await settle(conn)
         doc, ready = await restore_state(conn, job, request)
         if restore_target_key(ready) != restore_target_key(target):
             raise _job_error("SKIP:STATE_CHANGED")
@@ -238,7 +237,6 @@ async def run_restore(worker, conn, job) -> None:
         if in_history:
             await promote_version_chunks(conn, job.doc_id, vid, head, doc)
         else:
-            await settle(conn)
             ready_pin = (ready["chunk_archive_uri"], ready["chunk_archive_version_id"], ready["chunk_archive_sha256"])
             if ready_pin != read_pin:
                 raise _job_error("SKIP:STATE_CHANGED")

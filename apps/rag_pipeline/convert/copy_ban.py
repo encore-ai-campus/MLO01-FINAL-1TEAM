@@ -12,7 +12,7 @@ from rag_pipeline.convert.pdf_lines import Line, repeated_in_margins
 
 def check_marks(marks: Iterable[str], words: Collection[str]) -> None:
     """Word · 한글은 머리글 · 바닥글이 따로 적혀 있음."""
-    wanted = [_closed(word) for word in words]
+    wanted = [w for word in words if (w := _closed(word))]
     if any(word in _closed(mark) for mark in marks for word in wanted):
         raise ConvertError("COPY_FORBIDDEN")
 
@@ -20,7 +20,7 @@ def check_marks(marks: Iterable[str], words: Collection[str]) -> None:
 def check_pages(pages: list[list[Line]], words: Collection[str]) -> None:
     """PDF 와 스캔본은 자리로 가림: 머리글 · 바닥글이 놓이는 높이에 있고, 다른 쪽의 같은 높이에도 있거나 같은 금지어가 두 쪽 이상 여백에 나오거나 그 줄이 그 말뿐일 때.
     shortcut: 한 쪽뿐인 PDF 의 `대외비 · 복사 금지` 와 비스듬히 찍은 글은 보지 못함, 그런 문서가 오면 회사가 그 줄을 말의 목록에 더함."""
-    wanted = {_closed(word) for word in words}
+    wanted = {w for word in words if (w := _closed(word))}
     if not wanted:
         return
     found = [(number, line) for number, lines in enumerate(pages) for line in lines if line.in_margin and any(word in _closed(line.text) for word in wanted)]

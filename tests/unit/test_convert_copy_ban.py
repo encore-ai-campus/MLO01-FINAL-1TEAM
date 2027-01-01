@@ -113,3 +113,9 @@ def test_invisible_chars_varying_headers_and_margin_tables_cannot_bypass_copy_ba
     # 여백 대역 안의 표 칸에 든 복사 금지 문구도 차단
     header_table = grid(60, 825, (200, 200), [["보안등급", "복사 금지"]], height=20)
     assert answer(pdf(header_table + lines(*BODY))) == REFUSED
+
+
+def test_empty_after_normalization_copy_ban_words_are_ignored():
+    limits = replace(LIMITS, copy_ban=("\u200b\u200b",))
+    assert "제1조" in answer(docx(*BODY, header1=p("보안 지침")), "docx", limits)
+    assert "제1조" in answer(pdf(text(60, 805, "보안 지침") + lines(*BODY)), "pdf", limits)

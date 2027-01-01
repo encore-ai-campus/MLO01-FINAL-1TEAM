@@ -12,7 +12,7 @@ from typing import Any
 from uuid import uuid4
 
 from rag_pipeline.candidate_answer import Dropped, Found, explained, surface, surfaces, written
-from rag_shared.cleanse import Bars, Finding, hide, hide_pii
+from rag_shared.cleanse import Bars, Finding, cleanse, hide, hide_pii, without_format_characters
 from rag_shared.concept_candidates import (
     CONCEPT_TASK,
     TASK_TYPES,
@@ -117,6 +117,7 @@ async def waiting(conn, today: date, done: Iterable[str]) -> list[Mapping[str, A
 
 def _mask_document(title: str, body: str, bars: Bars, staff: Staff | None) -> tuple[str, str]:
     """번호와 문맥 · 직원 명부 기반 급여까지 가려 LLM 에 보낼 (제목, 본문)을 돌려줌."""
+    title = cleanse(without_format_characters(title))
     title, body = hide_pii(title, bars)[0], hide_pii(body, bars)[0]
     in_title, in_body = pay_scores(title, body, people(bars.titles), staff)
     title = hide(title, [Finding("salary", one.start, one.end, one.score) for one in in_title if one.score >= bars.pay])
