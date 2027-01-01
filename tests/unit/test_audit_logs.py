@@ -379,7 +379,7 @@ def test_redactor_masks_bundle6_and_upload_actions():
 
     async def run():
         assert (await redactor.redact("doc_upload", {"doc_id": "DOC-OK", "reason": "보임"}))["reason"] == "보임"
-        assert (await redactor.redact("doc_upload", {"doc_id": "DOC-SECRET", "reason": "가림"}))["reason"] is None
+        assert (await redactor.redact("doc_upload", {"doc_id": "DOC-SECRET", "reason": "유지"}))["reason"] == "유지"
 
         pub_ok = {"doc_id": "DOC-OK", "source_doc_ids": ["DOC-OK-2"], "reason": "근거 보임"}
         pub_bad = {"doc_id": "DOC-OK", "source_doc_ids": ["DOC-OK-2", "DOC-SECRET"], "reason": "근거 숨김"}

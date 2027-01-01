@@ -135,9 +135,13 @@ def test_refused_departments():
         w.set()
         assert await w.refused("admin", "PATCH", f"{DEPARTMENTS}/COMMON", {"is_active": False}) == (409, "COMMON_DEPT")
         # 이관하다 보류한 문서를 두는 부서를 끄면 이관이 멈춤: 설정에서 다른 부서로 바꾼 뒤에
-        w.set(auto_classify=DEFAULTS["auto_classify"].model_copy(update={"hold_dept": "TF_X"}))
+        held = DEFAULTS["auto_classify"].model_copy(update={"hold_dept": "TF_X"})
+        await w.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('auto_classify', $1::jsonb)"
+                              " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value", held.model_dump_json())
+        w.set(auto_classify=held)
         assert await w.refused("admin", "PATCH", f"{DEPARTMENTS}/TF_X", {"is_active": False}) == (409, "HOLD_DEPT")
         assert (await w.call("admin", "PATCH", f"{DEPARTMENTS}/TF_X", {"default_name": "보류함"}))[0] == 200
+        await w.owner.execute("DELETE FROM system_setting WHERE setting_key = 'auto_classify'")
         w.set()
         assert await w.refused("admin", "PATCH", f"{DEPARTMENTS}/NONE", {"is_active": False}) == (404, "NOT_FOUND")
         for body in ({"default_name": None}, {"is_active": None}, {"focus_concept_ids": None}, {"pack_labels": {"other": "이름"}}, {"dept_code": "TF_Y"}):

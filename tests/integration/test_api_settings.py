@@ -821,15 +821,22 @@ async def _install_local_auth(owner) -> None:
                 END IF;
             END $$;
         """)
-        await owner.execute((infra / "rehearsal/fixtures/prepare-local-auth.sql").read_text())
-        await owner.execute("""
-            GRANT USAGE ON SCHEMA upmutok_auth TO rag_auth,rag_batch;
-            GRANT SELECT (user_id,login_id,password_hash,status,auth_provider,name,dept_code,extra_depts,role)
-                ON public.user_account TO rag_auth;
-            SET LOCAL ROLE rag_db_migrator;
-            SET LOCAL search_path = pg_catalog, pg_temp;
-        """)
-        await owner.execute((infra / "database/proposals/local-auth/local-auth.sql").read_text())
+        if not await owner.fetchval("SELECT to_regclass('upmutok_auth.session') IS NOT NULL"):
+            await owner.execute((infra / "rehearsal/fixtures/prepare-local-auth.sql").read_text())
+            await owner.execute("""
+                GRANT USAGE ON SCHEMA upmutok_auth TO rag_auth,rag_batch;
+                GRANT SELECT (user_id,login_id,password_hash,status,auth_provider,name,dept_code,extra_depts,role,access_end_date)
+                    ON public.user_account TO rag_auth;
+                SET LOCAL ROLE rag_db_migrator;
+                SET LOCAL search_path = pg_catalog, pg_temp;
+            """)
+            await owner.execute((infra / "database/proposals/local-auth/local-auth.sql").read_text())
+        else:
+            await owner.execute("""
+                GRANT USAGE ON SCHEMA upmutok_auth TO rag_auth,rag_batch;
+                GRANT SELECT (user_id,login_id,password_hash,status,auth_provider,name,dept_code,extra_depts,role,access_end_date)
+                    ON public.user_account TO rag_auth;
+            """)
 
 
 def _local_auth_env(db) -> dict[str, str]:

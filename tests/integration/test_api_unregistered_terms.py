@@ -18,9 +18,9 @@ def test_terms_of_the_documents_one_may_see_that_the_dictionary_lacks():
     async def run():
         async with world() as w:
             for concept_id, term, synonyms, status, level, depts in (
-                ("K-1", "품의 번호", ["품의서번호"], "approved", "C", "{ALL_EMP}"),
-                ("K-2", "옛말", [], "revoked", "C", "{ALL_EMP}"),
-                ("K-3", "인사비공개용어", [], "approved", "B", "{HR}"),
+                ("K-1", "품의 번호", ["품의서번호"], "approved", "C", ["ALL_EMP"]),
+                ("K-2", "옛말", [], "revoked", "C", ["ALL_EMP"]),
+                ("K-3", "인사비공개용어", [], "approved", "B", ["HR"]),
             ):
                 await w.owner.execute("INSERT INTO ontology_concept (concept_id, canonical_term, synonyms, description, term_type, security_level, allowed_depts, status)"
                                       " VALUES ($1, $2, $3, '', 'jargon', $4, $5::text[], $6)", concept_id, term, synonyms, level, depts, status)

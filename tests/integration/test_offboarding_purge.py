@@ -298,7 +298,7 @@ def test_a_cause_corrected_during_the_run_stops_it(scene, monkeypatch, was, to, 
             await real(self, item)
             if not answers:
                 r = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(
-                    k.s.admin.post(f"/admin/v1/accounts/{LEAVER}/deactivate", json={"cause": to}, headers={"x-actor": "admin"}), loop))
+                    k.s.admin.post(f"/admin/v1/accounts/{LEAVER}/deactivate", json={"cause": to}, headers={"x-actor": "company_admin"}), loop))
                 answers.append((r.status_code, r.json().get("personal_data_removal_on")))
         with monkeypatch.context() as patched:
             patched.setattr(walk.Run, "_one", corrected)

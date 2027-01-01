@@ -18,7 +18,7 @@ CONCEPT_TEXT_KEYS = frozenset({"canonical_term", "synonyms", "description", "rel
 DOC_REASON_ACTIONS = frozenset({
     "doc_reject", "doc_approve", "doc_abandon", "doc_unpublish", "doc_extend", "doc_expire",
     "doc_rollback", "doc_reactivate", "doc_acl_update", "doc_acl_rollback",
-    "doc_upload", "builder_publish",
+    "builder_publish",
 })
 RELATION_ACTIONS = frozenset({"relation_update", "review_revoke"})
 _CONCEPT_SQL = """

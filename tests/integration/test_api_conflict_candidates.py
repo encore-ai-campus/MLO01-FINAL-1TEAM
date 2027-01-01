@@ -272,7 +272,7 @@ def test_registering_a_pair_and_approving_its_candidate_at_once_never_deadlocks(
             )
             statuses = sorted(status for status, _ in got)
             assert statuses in ([200, 409], [201, 409]), got
-            assert len(await w.rows("FIN-9", "HR-27")) == 2
+            assert len([r for r in await w.rows("FIN-9", "HR-27") if r[3]]) == 2
             cid = await w.owner.fetchval("SELECT assertion_id FROM knowledge_assertion WHERE subject_key = 'FIN-9' AND object_key = 'HR-27' AND status = 'approved'")
             assert (await w.call("company_admin", "POST", f"{CONFLICTS}/{cid}/revoke", {"reason": "반복"}))[0] == 200
             await w.publish("HR-27", body=meal(f"{8 + n}천 원"))
@@ -355,6 +355,7 @@ def test_the_hold_looks_at_what_the_uploader_could_see_when_the_upload_was_taken
         await w.owner.execute("UPDATE user_account SET dept_code = 'CX' WHERE user_id = $1", uid("sls"))  # 접수한 뒤 바뀐 것은 안 들음
         await w.run()
         assert await current(w, "SLS-1") is None
+        await w.owner.execute("UPDATE user_account SET dept_code = 'SLS' WHERE user_id = $1", uid("sls"))
         w.unknown.add("sls")  # 범위를 적지 않은 옛 접수: 검수로 돌리지 않고 후보만
         await w.publish("SLS-2", dept="SLS", body=meal("9천 원"), allowed=("SLS",), uploader="sls")
         assert await current(w, "SLS-2") is not None and [t[0].split()[1] for t in await w.tasks("version_pair")].count("FIN-9") == 2

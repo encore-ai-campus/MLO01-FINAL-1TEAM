@@ -9,7 +9,7 @@ from account_rules import Person, may_touch
 from integration_common import keep_process_dictionary  # noqa: F401 (저절로 도는 fixture)
 from roles_common import add, audits, put, roles_with, two_apps, uid
 from test_api_account_ends import back, day, end, found, people
-from test_api_accounts import GIVEN_BACK, HEAD, LEAD, RULES, change, code, only
+from test_api_accounts import DEFAULT_RULES, GIVEN_BACK, HEAD, LEAD, RULES, change, code, only
 from test_api_deactivate import close
 from test_api_dept_access import field, lend, reads, take_back
 
@@ -114,9 +114,9 @@ def test_the_same_department_lent_for_a_time_is_taken_back_with_it(monkeypatch):
     """남겨 두면 겸직을 빼도 B급이 계속 보임(검토 P3-4). 다른 부서의 것은 그대로."""
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await people(owner, ("admin", "admin"), ("hr", "dept_manager"))
+            await people(owner, ("company_admin", "company_admin"), ("hr", "dept_manager"))
             await add(owner, "staff", "employee", "FIN")
-            lent = [(await lend(client, "admin", "staff", dept, last=last, valid_from=first))[1]["dept_grants"][-1]["grant_id"] for dept, first, last in (("LGL", day(0), day(2)), ("LGL", day(5), day(6)), ("OPS", day(7), day(8)))]
+            lent = [(await lend(client, "company_admin", "staff", dept, last=last, valid_from=first))[1]["dept_grants"][-1]["grant_id"] for dept, first, last in (("LGL", day(0), day(2)), ("LGL", day(5), day(6)), ("OPS", day(7), day(8)))]
             assert [g["dept_code"] for g in (await also(client, "hr", "staff", ["LGL"]))[1]["dept_grants"]] == ["OPS"]
             assert (await audits(owner, "role_dept_change"))[-1]["revoked_grant_ids"] == lent[:2]
             assert await owner.fetchval("SELECT array_agg(revoked_by) FROM user_dept_grant WHERE revoked_at IS NOT NULL") == [uid("hr")] * 2
@@ -159,7 +159,7 @@ def test_an_appointment_does_not_open_grade_a_through_an_earlier_second_departme
             # 전사 관리자가 연 뒤: 낮추고 빼는 것은 되고, 다른 부서를 더하거나 낮춘 것을 되돌리는 것은 다시 전사 관리자의 일
             assert code(*await change(client, "company_admin", "one", "DEPT_MANAGER")) == "ok" and await reads(client, "one", A) == 200
             assert code(*await also(client, "hr", "one", ["OPS"])) == "OPENS_EXTRA_A"
-            assert code(*await end(client, "admin", "one", day(9))) == "ok"  # 끝을 앞당기는 것은 그대로
+            assert code(*await end(client, "company_admin", "one", day(9))) == "ok"  # 끝을 앞당기는 것은 그대로
             assert code(*await change(client, "hr", "one", "EMPLOYEE")) == "ok" and code(*await change(client, "hr", "one", "DEPT_MANAGER")) == "OPENS_EXTRA_A"
     asyncio.run(run())
 
@@ -169,6 +169,8 @@ def test_bringing_an_account_back_opens_its_departments_again(monkeypatch):
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
             await people(owner, ("company_admin", "company_admin"), ("admin", "admin"), ("hr", "dept_manager"))
+            admin_ends = {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"], "actions": ["set_end_date", "reactivate"]}, *DEFAULT_RULES["rules"]]}
+            assert (await put(client, "company_admin", "account_permissions", admin_ends))[0] == 200
             for name in ("one", "two", "late"):
                 await add(owner, name, "dept_manager", "FIN", extra=("LGL",))
             await owner.execute("UPDATE user_account SET status = 'inactive' WHERE user_id = ANY($1::uuid[])", [uid("one"), uid("two")])
@@ -186,6 +188,7 @@ def test_the_last_day_somebody_set_is_not_taken_away_by_another(monkeypatch):
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
             await people(owner, ("company_admin", "company_admin"), ("admin", "admin"), ("hr", "dept_manager"))
+            assert (await put(client, "company_admin", "account_permissions", GIVEN_BACK))[0] == 200
             await add(owner, "mgr", "dept_manager", "FIN", extra=("LGL", "OPS"))
             await add(owner, "plain", "dept_manager", "FIN")
             await add(owner, "staff", "employee", "FIN", extra=("LGL",))
@@ -203,6 +206,8 @@ def test_someone_stopped_is_told_what_to_do_and_a_stopped_change_is_not_counted(
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
             await people(owner, ("company_admin", "company_admin"), ("admin", "admin"), ("hr", "dept_manager"))
+            admin_ends = {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"], "actions": ["set_end_date"]}, *DEFAULT_RULES["rules"]]}
+            assert (await put(client, "company_admin", "account_permissions", admin_ends))[0] == 200
             assert (await put(client, "company_admin", "roles", roles_with(OPENER=GATED["roles"]["OPENER"])))[0] == 200
             await add(owner, "mgr", "dept_manager", "FIN", extra=("OPS", "LGL"))
             await add(owner, "staff", "employee", "FIN", extra=("LGL",))
@@ -239,7 +244,7 @@ def test_an_account_past_its_last_day_takes_no_new_department(monkeypatch):
             assert ["set_extra_depts" in listed[name]["can"] for name in ("bare", "held")] == [False, True]
             assert [code(*await also(client, who, name, ["LGL"])) for who in ("hr", "company_admin") for name in ("bare", "held")] == ["ACCOUNT_EXPIRED"] * 4
             assert (await also(client, "hr", "held", (), ["OPS"]))[1]["extra_depts"] == []
-            assert await extras(owner, "bare") == [] and code(*await end(client, "admin", "bare", day(0))) == code(*await also(client, "hr", "bare", ["LGL"])) == "ok"
+            assert await extras(owner, "bare") == [] and code(*await end(client, "company_admin", "bare", day(0))) == code(*await also(client, "hr", "bare", ["LGL"])) == "ok"
     asyncio.run(run())
 
 
@@ -254,7 +259,7 @@ def test_no_order_of_changes_by_people_without_the_work_opens_grade_a_elsewhere(
             assert (await put(client, "setter", "roles", GATED))[0] == 200
             assert (await put(client, "setter", "document_view_permissions", SEEN))[0] == 200  # 아니면 만든 역할은 문이 없어도 A급을 못 봄
             await people(owner, ("a1", "admin"), ("a2", "admin"), ("hr", "dept_manager"), ("lead", "team_lead"))
-            assert (await put(client, "a1", "account_permissions", WIDEST))[0] == 200
+            assert (await put(client, "setter", "account_permissions", WIDEST))[0] == 200
             for name in ("x", "y"):
                 await add(owner, name, "employee", "FIN")
             asks = {

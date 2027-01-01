@@ -64,9 +64,10 @@ for item in plan(times):
     with DAG(dag_id=item.dag_id, schedule=timetable, catchup=False, max_active_runs=1, is_paused_upon_creation=True,
              default_args=DEFAULTS, tags=["rag"]) as dag:
         calls = {name: run_job.override(task_id=name, trigger_rule=TriggerRule.ALL_DONE, retries=0 if name in ONCE else DEFAULTS["retries"])(name, JOBS[name][1], options(name, times)) for name in item.jobs}
-        for dep in ("archive_quarters", "detach_lineage_quarters"):
-            if "ensure_partitions" in calls and dep in calls:
-                calls["ensure_partitions"] >> calls[dep]
+        if "ensure_partitions" in calls and "archive_quarters" in calls:
+            calls["ensure_partitions"] >> calls["archive_quarters"]
+        if "ensure_partitions" in calls and "detach_lineage_quarters" in calls:
+            calls["ensure_partitions"] >> calls["detach_lineage_quarters"]
         if LAST in calls and len(calls) > 1:
             [call for name, call in calls.items() if name != LAST] >> calls[LAST]
         if item.dag_id == "rag_nightly":

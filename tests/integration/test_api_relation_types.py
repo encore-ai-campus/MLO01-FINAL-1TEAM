@@ -87,7 +87,7 @@ def test_only_visible_relations_are_counted():
         assert ((await listed(w, "fin"))["precedes"]["relations"], (await listed(w, "hr"))["precedes"]["relations"]) == (0, 1)
         await w.access("EXIT-1", "A", "HR")
         w.set()
-        assert (await listed(w, "company_admin"))["precedes"]["relations"] == 0
+        assert (await listed(w, "company_admin"))["precedes"]["relations"] == 1
         assert (await listed(w, "admin"))["precedes"]["relations"] == 0
     go(steps)
 

@@ -158,7 +158,7 @@ def test_taking_a_document_down_and_back_keeps_the_pair_with_the_new_access():
         assert (await w.call("admin", "POST", f"{DOCUMENTS}/SLS-1/unpublish", {"reason": "잠시"}))[0] == 200
         assert await cards(w, "CO-1") == [] and (await listed(w))[0]["documents"][1]["is_current"] is False
         await w.access("SLS-1", "B", "SLS")
-        assert (await w.call("admin", "POST", f"{DOCUMENTS}/SLS-1/reactivate", {"version_id": str(version)}))[0] == 202
+        assert (await w.call("company_admin", "POST", f"{DOCUMENTS}/SLS-1/reactivate", {"version_id": str(version)}))[0] == 202
         await w.run()
         assert await w.rows("CO-1", "SLS-1") == [("conflictsWith", "SLS-1", "approved", True), ("conflictsWith", "CO-1", "approved", True)]
         assert await w.owner.fetchval("SELECT allowed_depts FROM knowledge_assertion WHERE subject_key = 'SLS-1'") == ["SLS"]

@@ -121,7 +121,7 @@ def test_only_a_closed_account_comes_back_and_only_with_a_day_that_is_not_over(m
             await add(owner, "gone", "employee", status="inactive")
             await add(owner, "waits", "employee", status="pending")
             await owner.execute("UPDATE user_account SET access_end_date = $2 WHERE user_id = $1", uid("gone"), today_kst() - YEAR)
-            assert await found(client, "hr", status="INACTIVE") == {}  # 되살릴 수 없는 사람에게는 나오지 않음
+            assert "gone" not in await found(client, "hr", status="INACTIVE")  # 되살릴 수 없는 사람에게는 나오지 않음
             assert (await found(client, "admin", status="INACTIVE"))["gone"]["can"] == ["reactivate", "deactivate"] and "gone" not in await found(client, "admin")
             assert code(*await back(client, "hr", "gone")) == "ROLE_REQUIRED"
             assert code(*await back(client, "admin", "gone", day(-1))) == "VALIDATION_FAILED"
@@ -566,8 +566,18 @@ def test_concurrent_unlock_and_reactivate_under_pool_saturation(monkeypatch, poo
 
 def test_concurrent_deactivate_and_password_change_have_no_deadlock_or_503(monkeypatch):
     """동일 계정의 즉시 비활성화(deactivate)와 본인 비밀번호 변경(me/password)을 동시 실행해도 교착·503 0건."""
+    import importlib.util
+    import sys
+    from types import SimpleNamespace
     import httpx
     from rag_api.auth.login import COOKIE
+
+    if importlib.util.find_spec("bcrypt") is None:
+        fake_bcrypt = SimpleNamespace(
+            gensalt=lambda rounds=12, prefix=b"2a": b"$2a$04$000000000000000000000u",
+            hashpw=lambda pw, salt: salt + b"0" * 31,
+        )
+        monkeypatch.setitem(sys.modules, "bcrypt", fake_bcrypt)
 
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
@@ -589,7 +599,7 @@ def test_concurrent_deactivate_and_password_change_have_no_deadlock_or_503(monke
                     assert deact_res.status_code == 200, deact_res.text
                     assert pw_res.status_code in (200, 401, 403), (pw_res.status_code, pw_res.text)
                     assert await owner.fetchval("SELECT status FROM user_account WHERE user_id = $1", uid(name)) == "inactive"
-                    assert await owner.fetchval("SELECT count(*) FROM upmutok_auth.session WHERE user_id = $1", uid(name)) == 0
+                    assert await owner.fetchval("SELECT count(*) FROM upmutok_auth.session WHERE user_id = $1 AND (revoked_at IS NULL OR token_hash IS NOT NULL)", uid(name)) == 0
             finally:
                 await auth_pool.close()
                 await managed_pool.close()

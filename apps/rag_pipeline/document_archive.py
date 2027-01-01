@@ -13,7 +13,6 @@ from rag_pipeline.reconcile import RECONCILE_PERIOD_S
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock, connection_lost
 from rag_pipeline.storage import ArchiveStore, archive_key, storage_error_name
 from rag_shared import metrics
-from rag_shared.account_state import run_to_finish
 from rag_shared.chunking import archive_json
 
 log = logging.getLogger(__name__)
@@ -98,7 +97,7 @@ async def archive_version(conn, archive_store: ArchiveStore, doc_id, version_id,
         digest = hashlib.sha256(data).hexdigest()
         try:
             async with asyncio.timeout(io_timeout):
-                ref = await run_to_finish(archive_store.put_once, version_id, data, digest)
+                ref = await asyncio.to_thread(archive_store.put_once, version_id, data, digest)
         except (Exception, asyncio.CancelledError):
             _put_unknown(version_id, key)
             raise

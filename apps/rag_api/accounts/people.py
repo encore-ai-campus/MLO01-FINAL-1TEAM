@@ -85,7 +85,9 @@ class Display:
     lock_check: LockCheck = LockCheck()
 
     def _lock_blocked(self, row: Mapping[str, Any]) -> bool:
-        return row["status"] == "inactive" and (not self.lock_check.verified or row["user_id"] in self.lock_check.locked)
+        if row["status"] != "inactive":
+            return False
+        return not self.lock_check.verified or row["user_id"] in self.lock_check.locked
 
     async def items(self, conn, rows: list[Mapping[str, Any]]) -> list[AccountItem]:
         """값이 지워지는 날과 살아 있는 한시 열람은 한 쪽의 사람들 것을 한 번에 읽음."""
@@ -103,6 +105,11 @@ class Display:
         status = row["status"].upper()
         return [action for action in BY_STATUS[status][1] if self.may.may(action, role) and self._gets_through(action, row, lent)]
 
+    def _can_add_extra(self, row: Mapping[str, Any], role: str, takes_more: bool) -> bool:
+        if not takes_more or not row["usable"]:
+            return False
+        return self._may_open_a(self.roles.extra_opens_a(role))
+
     def _gets_through(self, action: AccountAction, row: Mapping[str, Any], lent: bool) -> bool:
         """설정이 허락한 일이 지나갈 수 있는지: 시스템 관리자와 꺼진 계정은 남은 부서를 거두기만, 겸직으로 A급이 열리는 쪽은 `open_extra_a` 가 있는 사람만."""
         role = row["role"].upper()
@@ -110,7 +117,7 @@ class Display:
         if action == GRANT_DEPT:
             return lent or takes_more
         if action == SET_EXTRA_DEPTS and not row["extra_depts"]:
-            return takes_more and row["usable"] and self._may_open_a(self.roles.extra_opens_a(role))
+            return self._can_add_extra(row, role, takes_more)
         if action in (REACTIVATE, DEACTIVATE) and self._lock_blocked(row):
             return False
         if action == REACTIVATE:

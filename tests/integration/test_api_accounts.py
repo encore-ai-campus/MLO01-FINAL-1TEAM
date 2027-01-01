@@ -174,7 +174,7 @@ def test_by_default_appointments_belong_to_the_hr_manager_and_not_to_the_adminis
 def test_the_last_holder_and_the_own_role_are_kept(monkeypatch):
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await only(owner, client, account_permissions=GIVEN_BACK)
+            await only(owner, client)
             for name, role in (("company_admin", "company_admin"), ("admin", "admin"), ("mgr", "dept_manager")):
                 await add(owner, name, role)
             await add(owner, "waiting", "admin", status="pending")  # 승인된 계정만 셈
