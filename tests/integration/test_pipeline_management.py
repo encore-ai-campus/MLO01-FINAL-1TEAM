@@ -437,10 +437,11 @@ def test_conditional_archive_and_late_put_after_offboarding(tokenizer, caplog, m
             assert (r8["outcome"], r8["result_code"]) == ("done", None)
             await owner.execute("UPDATE document_version SET created_at = NOW() - INTERVAL '4 years' WHERE version_id = $1", second)
 
-            release, wrote = Event(), Event()
+            started, release, wrote = Event(), Event(), Event()
             original_put = s3.put_object
 
             def late_put(**kwargs):
+                started.set()
                 assert release.wait(5)
                 try:
                     return original_put(**kwargs)
@@ -450,13 +451,22 @@ def test_conditional_archive_and_late_put_after_offboarding(tokenizer, caplog, m
             monkeypatch.setattr(s3, "put_object", late_put)
             monkeypatch.setattr(archives, "ARCHIVE_IO_TIMEOUT_S", 0.15)
             archive_store = ArchiveStore(S3Storage(s3, bucket))
-            async with pool.acquire() as conn:
-                with pytest.raises(TimeoutError):
-                    await archives.archive_version(conn, archive_store, DOC, second)
+            async with pool.acquire() as conn, pool.acquire() as probe:
                 with caplog.at_level("WARNING"):
-                    assert await conn.fetchval("SELECT fn_redact_offboarded_version($1,$2,$3)", second, "[fixture redacted]", "0"*64)
-                release.set()
+                    archiving = asyncio.create_task(archives.archive_version(conn, archive_store, DOC, second))
+                    assert await asyncio.to_thread(started.wait, 3)
+                    await asyncio.sleep(0.35)
+                    assert not archiving.done()
+                    with pytest.raises(asyncpg.LockNotAvailableError):
+                        await probe.fetchval(
+                            "SELECT 1 FROM document_version WHERE doc_id=$1 AND version_id=$2 FOR UPDATE NOWAIT",
+                            DOC, second,
+                        )
+                    release.set()
+                    with pytest.raises(TimeoutError):
+                        await archiving
                 assert await asyncio.to_thread(wrote.wait, 3)
+                assert await conn.fetchval("SELECT fn_redact_offboarded_version($1,$2,$3)", second, "[fixture redacted]", "0"*64)
                 obj = await asyncio.to_thread(s3.head_object, Bucket=bucket, Key=archive_key(second))
                 assert obj["ContentLength"] > 0
                 await archives.archive_document(conn, archive_store, DOC)

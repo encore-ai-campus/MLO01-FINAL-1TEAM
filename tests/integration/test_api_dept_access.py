@@ -13,6 +13,7 @@ from test_api_accounts import GIVEN_BACK, HR_MANAGER, MADE, RULES, change, code,
 
 from rag_api.audit import later
 from rag_shared.current_version import today_kst
+from rag_shared.policy_settings import DEFAULTS
 
 DOC = "/api/v1/documents/V-LGL-B"
 EACH = {**RULES, "나눔": {"rules": [{"who": {"roles": ["TEAM_LEAD"]}, "roles": ["*"], "actions": ["grant_dept"]}]}}
@@ -194,4 +195,17 @@ def test_requests_at_the_same_time_stand_in_line(monkeypatch):
                 await add(owner, f"up{n}", "employee")
                 raised, lent = await asyncio.gather(change(client, "company_admin", f"up{n}", "ADMIN"), lend(client, "company_admin2", f"up{n}"))
                 assert (code(*raised), code(*lent)) in (("ok", "SYSTEM_ADMIN"), ("HAS_DEPT_GRANTS", "ok"))
+    asyncio.run(run())
+
+
+def test_hold_dept_cannot_be_granted(monkeypatch):
+    async def run():
+        async with two_apps(monkeypatch) as (owner, client, _):
+            await people(owner, ("company_admin", "company_admin"), ("hr", "dept_manager"), ("staff", "employee"))
+            await owner.execute("INSERT INTO department (dept_code, default_name, layer_group) VALUES ('TF_HOLD', '보류함', 'common')")
+            base = DEFAULTS["auto_classify"].model_dump(mode="json")
+            assert (await put(client, "company_admin", "auto_classify", base | {"hold_dept": "TF_HOLD"}))[0] == 200
+            status, body = await lend(client, "hr", "staff", "TF_HOLD")
+            assert (status, body["error"]["code"], body["error"]["detail"]["reason"]) == (409, "CONFLICT", "HOLD_DEPT")
+            assert await owner.fetchval("SELECT count(*) FROM user_dept_grant WHERE user_id = $1", uid("staff")) == 0
     asyncio.run(run())

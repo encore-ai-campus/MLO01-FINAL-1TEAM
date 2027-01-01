@@ -354,3 +354,57 @@ def test_a_conflict_is_answered_on_its_own_screen():
             assert await w.refused("sls", *ask) == (404, "NOT_FOUND")
         assert await w.refused("admin", "GET", f"{TASKS}/{uid('none')}") == (404, "NOT_FOUND")
     go(steps)
+
+
+def test_concurrent_department_deactivation_and_hold_dept_save_never_deadlock_or_leave_inactive_hold_dept(monkeypatch):
+    """부서 비활성화와 auto_classify.hold_dept 저장이 동시에 와도 교착·불일치가 없어야 한다(최초 저장 포함)."""
+    from integration_common import apply_increment
+    from test_api_policy_settings import POLICIES_URL
+    from test_api_request_limits import ADMIN, running
+
+    base = DEFAULTS["auto_classify"].model_dump(mode="json")
+
+    async def run():
+        async with running(monkeypatch) as (owner, _app, client, _):
+            await apply_increment(owner, "20261209_01_review_task_update_grant")
+            for idx, (dept, expected_ver) in enumerate((("INBOX_ZERO", 0), ("INBOX_NEXT", 1))):
+                await owner.execute(
+                    "INSERT INTO department (dept_code, default_name, layer_group) VALUES ($1, $1, 'common')",
+                    dept,
+                )
+                if idx == 1:
+                    await owner.execute(
+                        "INSERT INTO department (dept_code, default_name, layer_group) VALUES ('INBOX_SEED', 'INBOX_SEED', 'common')"
+                    )
+                    r0 = await client.put(
+                        f"{POLICIES_URL}/auto_classify",
+                        headers=ADMIN,
+                        json={"version": 0, "value": base | {"hold_dept": "INBOX_SEED"}, "reason": "초기 저장"},
+                    )
+                    assert r0.status_code == 200, r0.text
+
+                async def deactivate():
+                    return await client.patch(f"{DEPARTMENTS}/{dept}", headers=ADMIN, json={"is_active": False})
+
+                async def set_hold():
+                    return await client.put(
+                        f"{POLICIES_URL}/auto_classify",
+                        headers=ADMIN,
+                        json={"version": expected_ver, "value": base | {"hold_dept": dept}, "reason": "보류함 지정"},
+                    )
+
+                r_dept, r_pol = await asyncio.gather(deactivate(), set_hold())
+                assert (r_dept.status_code, r_pol.status_code) in ((200, 422), (409, 200)), (
+                    dept, r_dept.status_code, r_dept.text, r_pol.status_code, r_pol.text,
+                )
+                is_active = await owner.fetchval("SELECT is_active FROM department WHERE dept_code = $1", dept)
+                saved_hold = await owner.fetchval(
+                    "SELECT setting_value ->> 'hold_dept' FROM system_setting WHERE setting_key = 'auto_classify'"
+                )
+                if r_pol.status_code == 200:
+                    assert is_active is True and saved_hold == dept
+                else:
+                    assert is_active is False and saved_hold != dept
+                await owner.execute("DELETE FROM system_setting WHERE setting_key = 'auto_classify'")
+
+    asyncio.run(run())

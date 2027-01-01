@@ -21,7 +21,7 @@ from rag_api.settings.policy_names import PERMISSION_KEYS
 from rag_api.settings.snapshot import refresh_app_snapshot
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
-from rag_shared.account_state import usable
+from rag_shared.account_state import lock_auto_classify, usable
 from rag_shared.policy.features import FEATURES, Features
 from rag_shared.policy.who import has_role
 from rag_shared.policy_settings import (DEFAULTS, KEYS, MOVED, MOVED_TO, PIPE_KEYS, STORED_SQL, parse_setting,
@@ -166,6 +166,10 @@ async def _prepare(conn, key: str, after: dict, ctx: AuthContext) -> None:
         actor = await current_actor(conn, ctx)
         if actor is None or not may_edit(actor, await _jobs_now(conn, actor, key), key):
             raise not_editable()
+    elif key == "auto_classify":
+        await lock_accounts(conn)
+    if key == "auto_classify":
+        await lock_auto_classify(conn)
     await policy_names.check_depts(conn, key, after)
     await policy_names.check_roles(conn, key, after)
     await models.check_saved(conn, key, after)

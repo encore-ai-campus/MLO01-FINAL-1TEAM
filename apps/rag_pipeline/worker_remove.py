@@ -48,10 +48,10 @@ async def run_remove(worker, conn, job) -> None:
     gone = await _removed(worker, conn, job.lineage)
     async with conn.transaction():
         await lock_dictionary(conn)
+        current = await conn.fetchrow(CURRENT_SQL, job.lineage)
         policy = await job_policy(conn, "original_reconcile", getattr(worker, "last_policy", {}), job.trace_id)
         if not policy.close_removed:
             raise JobError("SKIP:STATE_CHANGED")
-        current = await conn.fetchrow(CURRENT_SQL, job.lineage)
         if current is None or current["current_version_id"] is None:  # 그 사이 관리자가 내림
             raise JobError("SKIP:STATE_CHANGED")
         if current["current_version_id"] != job.target_version_id:

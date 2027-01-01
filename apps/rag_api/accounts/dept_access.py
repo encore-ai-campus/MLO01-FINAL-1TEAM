@@ -3,7 +3,7 @@
 한시 열람은 그 부서의 B급까지만 연다(판정은 `rag_shared.policy.document_view`). 줄은 지우지 않고 거둔 때와 거둔 사람을 적는다.
 겸직은 역할에 따라 A급까지 연다. 그런 바꾸기를 누가 하는지는 틀이 본다. 일반 직원과 인사팀장의 겸직은 막지 않는다(12-27 사용자, 25차 39 · 40줄과 다름).
 """
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import replace
 from datetime import date
 from typing import Any
@@ -15,7 +15,7 @@ from rag_api.contracts.common import ApiError
 from rag_api.contracts.documents_admin import OptionalReasonRequest
 from rag_api.documents.admin.common import _conflict
 from rag_api.settings.departments import active_codes
-from rag_shared.account_state import kept_grant
+from rag_shared.account_state import kept_grant, lock_auto_classify
 from rag_shared.current_version import today_kst
 from rag_shared.policy import ADMIN
 from rag_shared.policy_settings import read_policy
@@ -43,10 +43,22 @@ def _not_for_the_administrator(locked: Locked) -> None:
 
 async def _check_real(conn, field: str, codes: list[str]) -> None:
     """있고 폐지되지 않은 업무 부서만. 전사 공통은 부서가 아님(서비스 기획서 v2.0 106줄)."""
+    if not codes:
+        return
+    await lock_auto_classify(conn)
     active = await active_codes(conn, codes)
     for code in codes:
         if code not in active or code == COMMON_DEPT:
             raise invalid(field, f"'{code}' 은(는) 열 수 있는 부서가 아닙니다.")
+
+
+async def _check_not_hold_dept(conn, depts: Collection[str]) -> None:
+    if not depts:
+        return
+    await lock_auto_classify(conn)
+    hold = (await read_policy(conn, "auto_classify")).hold_dept
+    if hold and hold in depts:
+        raise _conflict("HOLD_DEPT", "자동 분류 보류 부서에는 권한을 부여할 수 없습니다.")
 
 
 # --- 한시 열람 ---------------------------------------------------------------------------------------------------
@@ -74,6 +86,7 @@ async def _granting(locked: Locked, body: DeptGrantRequest) -> Edit:
     check_other(locked)
     _not_for_the_administrator(locked)
     await _check_real(locked.conn, "dept_code", [body.dept_code])
+    await _check_not_hold_dept(locked.conn, [body.dept_code])
     first, last = await _days(locked.conn, body)
     own = body.dept_code in (locked.row["dept_code"], *locked.row["extra_depts"])
     if own or await locked.conn.fetchval(OVERLAPS_SQL, locked.row["user_id"], body.dept_code, first, last):
@@ -121,6 +134,7 @@ async def _extra_depts(locked: Locked, body: ExtraDeptsRequest) -> Edit | None:
     if new and not locked.row["usable"]:  # 남이 종료일을 늦출 때 모르고 함께 열지 않게
         raise _conflict("ACCOUNT_EXPIRED", "이용 종료일이 지난 계정에는 겸직을 더할 수 없습니다. 종료일을 먼저 늦춰 주세요.")
     await _check_real(locked.conn, "add", new)
+    await _check_not_hold_dept(locked.conn, new)
     after = [code for code in before if code not in body.remove] + new
     if after == before:
         return None

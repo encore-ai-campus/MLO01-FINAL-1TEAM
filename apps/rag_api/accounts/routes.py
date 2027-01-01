@@ -94,7 +94,8 @@ async def post_reactivate(request: Request, body: ReactivateRequest, asked: Anno
 
 
 @router.patch("/accounts/{user_id}/extra-depts", summary="겸직 부서 더하고 빼기(꺼진 계정에서는 빼기만)", responses=_answers(
-    "이 역할의 계정의 겸직을 바꿀 수 없음" + _EXTRA_A, "없거나 승인되지 않은 계정", "OWN_ACCOUNT(자기 계정) · SYSTEM_ADMIN(시스템 관리자는 겸직할 수 없음) · ACCOUNT_EXPIRED(종료일이 지난 계정에는 빼기만)",
+    "이 역할의 계정의 겸직을 바꿀 수 없음" + _EXTRA_A, "없거나 승인되지 않은 계정",
+    "OWN_ACCOUNT(자기 계정) · SYSTEM_ADMIN(시스템 관리자는 겸직할 수 없음) · ACCOUNT_EXPIRED(종료일이 지난 계정에는 빼기만) · HOLD_DEPT(자동 분류 보류 부서에는 부여 불가)",
     "없거나 폐지된 부서, 주 부서, 둘 다 비었거나 양쪽에 적힌 부서"))
 async def patch_extra_depts(request: Request, body: ExtraDeptsRequest, asked: Annotated[frame.Asked, Depends(_changer(SET_EXTRA_DEPTS))]) -> AccountItem:
     return await dept_access.set_extra_depts(asked, body, getattr(request.app.state, "managed_account_pool", None))
@@ -102,7 +103,7 @@ async def patch_extra_depts(request: Request, body: ExtraDeptsRequest, asked: An
 
 @router.post("/accounts/{user_id}/dept-grants", summary="다른 부서의 B급을 정한 날까지 열기", responses=_answers(
     "이 역할의 계정에 한시 열람을 줄 수 없음", "없거나 승인되지 않은 계정",
-    "OWN_ACCOUNT(자기 계정) · SYSTEM_ADMIN(시스템 관리자는 받을 수 없음) · ALREADY_OPEN(주 부서나 겸직 부서이거나 기간이 겹치는 한시 열람이 있음)",
+    "OWN_ACCOUNT(자기 계정) · SYSTEM_ADMIN(시스템 관리자는 받을 수 없음) · ALREADY_OPEN(주 부서나 겸직 부서이거나 기간이 겹치는 한시 열람이 있음) · HOLD_DEPT(자동 분류 보류 부서에는 부여 불가)",
     "없거나 폐지된 부서, 지난 시작일, 시작보다 앞서거나 너무 먼 끝날"))
 async def post_dept_grant(body: DeptGrantRequest, asked: Annotated[frame.Asked, Depends(_changer(GRANT_DEPT))]) -> AccountItem:
     return await dept_access.grant_dept(asked, body)

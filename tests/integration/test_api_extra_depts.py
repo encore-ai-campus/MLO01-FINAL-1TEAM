@@ -16,6 +16,7 @@ from test_api_dept_access import field, lend, reads, take_back
 from rag_api.audit import later
 from rag_shared import metrics
 from rag_shared.current_version import today_kst
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.policy_settings.document_view_permissions import VIEW_WORDS
 
 B, A = "/api/v1/documents/V-LGL-B", "/api/v1/documents/V-LGL-A"
@@ -294,4 +295,20 @@ def test_the_company_gives_the_work_to_another_role(monkeypatch):
             assert (await put(client, "company_admin", "roles", given))[0] == 200
             assert code(*await also(client, "admin", "mgr", ["LGL"])) == "ok" and await reads(client, "mgr", A) == 200
             assert code(*await take_back(client, "admin", "mgr", str(uid("x")))) == "NOT_FOUND"
+    asyncio.run(run())
+
+
+def test_hold_dept_cannot_be_added_to_extra_depts(monkeypatch):
+    async def run():
+        async with two_apps(monkeypatch) as (owner, client, _):
+            await people(owner, ("company_admin", "company_admin"), ("hr", "dept_manager"))
+            await add(owner, "staff", "employee", "FIN", extra=("OPS",))
+            await owner.execute("INSERT INTO department (dept_code, default_name, layer_group) VALUES ('TF_HOLD', '보류함', 'common')")
+            base = DEFAULTS["auto_classify"].model_dump(mode="json")
+            assert (await put(client, "company_admin", "auto_classify", base | {"hold_dept": "TF_HOLD"}))[0] == 200
+            status, body = await also(client, "hr", "staff", ["TF_HOLD"])
+            assert (status, body["error"]["code"], body["error"]["detail"]["reason"]) == (409, "CONFLICT", "HOLD_DEPT")
+            assert await extras(owner, "staff") == ["OPS"]
+            assert (await also(client, "hr", "staff", (), ["OPS"]))[0] == 200
+            assert await extras(owner, "staff") == []
     asyncio.run(run())

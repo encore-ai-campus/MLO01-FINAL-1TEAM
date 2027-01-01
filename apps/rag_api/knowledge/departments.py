@@ -15,6 +15,7 @@ from rag_api.knowledge.recommend import recommend
 from rag_api.settings.departments import pack_label
 from rag_api.settings.ontology_admin import _concepts
 from rag_api.shared.column_update import changed
+from rag_shared.account_state import lock_auto_classify
 from rag_shared.concept_input import invalid
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import view_sql
@@ -36,7 +37,6 @@ INSERT INTO department (dept_code, default_name, layer_group, ad_group_name, mis
 _LOCK_SQL = """
 SELECT default_name, pack_labels_json::text AS labels, ad_group_name, mission_profile, focus_concept_ids, is_active FROM department WHERE dept_code = $1 FOR UPDATE
 """
-_AUTO_CLASSIFY_LOCK_SQL = "SELECT 1 FROM system_setting WHERE setting_key = 'auto_classify' FOR SHARE"
 _UPDATE_SQL = """
 UPDATE department SET default_name = $2, pack_labels_json = $3::jsonb, ad_group_name = $4, mission_profile = $5, focus_concept_ids = $6, is_active = $7 WHERE dept_code = $1
 """
@@ -138,7 +138,7 @@ async def update_department(keeper: Keeper, dept_code: str, body: DepartmentUpda
     sent, warnings = _checked(keeper, body.model_dump(exclude_unset=True))
     async with keeper.writing() as conn:
         if sent.get("is_active") is False:
-            await conn.execute(_AUTO_CLASSIFY_LOCK_SQL)
+            await lock_auto_classify(conn)
             _check_closable(dept_code, (await read_policy(conn, "auto_classify")).hold_dept)
         if await _apply(conn, keeper, dept_code, sent) & _RECOMMENDED_BY:
             await recommend(conn, dept_code, settings.ontology)

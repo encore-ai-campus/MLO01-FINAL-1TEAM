@@ -155,6 +155,14 @@ def test_review_again_batch_branch_respects_auto_classify_and_changes():
     account = {"role": "employee", "dept_code": "IT", "extra_depts": []}
     new = {"doc_type": "official_policy", "dept_owner": "IT", "allowed_depts": ["IT"], "security_level": "B"}
     now = {"doc_type": "official_policy", "security_level": "B"}
+    fresh_job = SimpleNamespace(
+        uploaded_by=uuid.UUID(int=1),
+        trace_id="t-batch-new",
+        from_batch=True,
+        accepted_role="employee",
+        accepted_doc_type=None,
+        accepted_scope={"security_level": "B", "allowed_depts": ["IT"]},
+    )
     job = SimpleNamespace(
         uploaded_by=uuid.UUID(int=1),
         trace_id="t-batch",
@@ -164,10 +172,12 @@ def test_review_again_batch_branch_respects_auto_classify_and_changes():
         accepted_scope={"security_level": "B", "allowed_depts": ["IT"]},
     )
 
-    assert asyncio.run(review_is_on(_Conn(account, {"auto_classify": base_policy}), job, new, None)) is False
+    assert asyncio.run(review_is_on(_Conn(account, {"auto_classify": base_policy}), fresh_job, new, None)) is False
+    assert asyncio.run(review_is_on(_Conn(account, {"auto_classify": base_policy}), fresh_job, new, now)) is True
+    assert asyncio.run(review_is_on(_Conn(account, {"auto_classify": base_policy}), job, new, None)) is True
     assert asyncio.run(review_is_on(_Conn(account, {"auto_classify": base_policy}), job, new, now)) is False
-    assert asyncio.run(review_is_on(_Conn(None, {"auto_classify": base_policy}), job, new, None)) is True
-    assert asyncio.run(review_is_on(_Conn(account, {"auto_classify": base_policy | {"publish_clear": False}}), job, new, None)) is True
-    assert asyncio.run(review_is_on(_Conn(account, {"auto_classify": base_policy}), job, new | {"dept_owner": "HR"}, None)) is True
+    assert asyncio.run(review_is_on(_Conn(None, {"auto_classify": base_policy}), fresh_job, new, None)) is True
+    assert asyncio.run(review_is_on(_Conn(account, {"auto_classify": base_policy | {"publish_clear": False}}), fresh_job, new, None)) is True
+    assert asyncio.run(review_is_on(_Conn(account, {"auto_classify": base_policy}), fresh_job, new | {"dept_owner": "HR"}, None)) is True
     assert asyncio.run(review_is_on(_Conn(account, {"auto_classify": base_policy}), job, new, now | {"doc_type": "ojt_guide"})) is True
     assert asyncio.run(review_is_on(_Conn(account, {"auto_classify": base_policy}), job, new, now | {"security_level": "A"})) is True

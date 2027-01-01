@@ -50,11 +50,9 @@ async def _batch_review_is_on(conn, job, new: Mapping[str, Any], now: Mapping[st
         return True
     if new["dept_owner"] in auto_classify.sensitive_depts:
         return True
-    if now is None:
-        return False
-    if job.accepted_doc_type is not None and job.accepted_doc_type != now["doc_type"]:
+    if job.accepted_doc_type != (now and now["doc_type"]):
         return True
-    return (job.accepted_scope or {}).get("security_level") != now["security_level"]
+    return now is not None and (job.accepted_scope or {}).get("security_level") != now["security_level"]
 
 
 def _changed_since_intake(job, role: str, now: Mapping[str, Any] | None) -> bool:

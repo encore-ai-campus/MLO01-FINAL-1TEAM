@@ -545,3 +545,26 @@ def test_two_workers_take_one_removal_once(on_s3):
         assert await c.waiting() == 1 and await recent_missing(c.owner, c.store) == ([], False)
         assert await c.work() == 1 and await c.state(doc_id) == DOWN
     on_s3(go)
+
+
+def test_disabling_close_removed_during_store_check_keeps_document_published(on_s3, monkeypatch):
+    async def go(c):
+        doc_id, *_ = await c.some(3)
+        c.remove(doc_id)
+        await c.cycle()
+        assert await c.waiting() == 1
+        loop = asyncio.get_running_loop()
+        real_removed = OriginalStore.removed
+
+        def flip_and_check(self, d, v):
+            asyncio.run_coroutine_threadsafe(c.setting(close_removed=False), loop).result()
+            return real_removed(self, d, v)
+
+        with monkeypatch.context() as m:
+            m.setattr(OriginalStore, "removed", flip_and_check)
+            assert await c.work() == 1
+        assert await c.state(doc_id) == UP
+        assert await c.owner.fetchval("SELECT current_version_id IS NOT NULL FROM document WHERE doc_id = $1", doc_id) is True
+        assert await c.owner.fetchval("SELECT result_code FROM pipeline_job_result WHERE job_type = 'delete'") == "SKIP:STATE_CHANGED"
+        assert await c.audits() == []
+    on_s3(go)
