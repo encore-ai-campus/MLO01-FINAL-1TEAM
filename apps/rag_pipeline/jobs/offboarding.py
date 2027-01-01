@@ -201,20 +201,23 @@ WHERE p.user_id = ANY($1::uuid[]) AND i.object_version_id IS NOT NULL
 """
 
 
+async def _unmark_if_present(conn, store, row) -> None:
+    if not await asyncio.to_thread(store.has_version, row["doc_lineage_key"], row["object_version_id"]):
+        return
+    async with conn.transaction():
+        await conn.execute(UNREMOVE_SQL, [row["user_id"]], row["intake_id"])
+        await conn.execute(UNMARK_SQL, row["intake_id"])
+
+
 async def _reconcile_reactivated(conn, users: Collection[UUID]) -> None:
     """중단 뒤 되살아난 계정의 원본 삭제 표시가 실제 저장소와 어긋나면(파일이 남아 있으면) 표시를 되돌림."""
-    if not users:
-        return
-    rows = await conn.fetch(_REACTIVATED_REMOVALS_SQL, list(users))
+    rows = await conn.fetch(_REACTIVATED_REMOVALS_SQL, list(users)) if users else ()
     if not rows:
         return
     store = build_original_store(job_config())
     try:
         for row in rows:
-            if await asyncio.to_thread(store.has_version, row["doc_lineage_key"], row["object_version_id"]):
-                async with conn.transaction():
-                    await conn.execute(UNREMOVE_SQL, [row["user_id"]], row["intake_id"])
-                    await conn.execute(UNMARK_SQL, row["intake_id"])
+            await _unmark_if_present(conn, store, row)
     finally:
         store.close()
 
