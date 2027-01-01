@@ -4,6 +4,8 @@ import logging
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
+from fakes import settings_snapshot
+
 from rag_api import main as api_main
 from rag_api.settings import snapshot
 from rag_pipeline import main as pipe_main, settings_snapshot as pipe_snapshot
@@ -45,7 +47,7 @@ def _timeouts(caplog, event: str) -> list:
 
 def test_app_settings_refresh_retries_after_a_stuck_connection(monkeypatch, caplog):
     async def load(conn, *, current=None):
-        return SimpleNamespace(active_pack="base", conn=conn)
+        return settings_snapshot(active_pack="base", conn=conn)
     monkeypatch.setattr(snapshot, "load_app_snapshot", load)
     app = SimpleNamespace(state=SimpleNamespace(settings_snapshot=None))
     with caplog.at_level(logging.WARNING):
@@ -61,7 +63,7 @@ def test_app_ontology_refresh_retries_after_a_stuck_connection(monkeypatch, capl
         seen.append(conn)
     monkeypatch.setattr(api_main.ontology, "reload_if_changed", reload)
     with caplog.at_level(logging.WARNING):
-        _run_until(api_main._refresh_ontology(HangingPool(), 0.01, 0.05), lambda: bool(seen))
+        _run_until(api_main._refresh_ontology(HangingPool(), 0.01, 0.05, api_main._nothing), lambda: bool(seen))
     assert len(_timeouts(caplog, "ontology.refresh_failed")) == 1
 
 
@@ -95,7 +97,7 @@ def test_a_stuck_read_does_not_hold_up_the_next_save_and_is_dropped_when_it_ends
     async def load(conn, *, current=None):
         if conn == "stuck":
             await gate.wait()
-        return SimpleNamespace(active_pack="base", conn=conn)
+        return settings_snapshot(active_pack="base", conn=conn)
     monkeypatch.setattr(snapshot, "load_app_snapshot", load)
     cfg = SimpleNamespace(settings_refresh_s=1, db_connect_timeout_s=0.01)
     app = SimpleNamespace(state=SimpleNamespace(cfg=cfg, settings_snapshot=None))

@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 from typing import get_args
 
-from rag_api.contracts.ontology import ConceptCreateRequest, ConceptLevel, Pack
 from rag_api.settings import ontology_admin
+from rag_shared.concept_input import ConceptCreateRequest, ConceptLevel, Pack
 from rag_shared.errors import ApiError
 from rag_shared.policy import GRADE_A
 from rag_shared.source_check import COMMON_DEPT, KNOWLEDGE_PACKS, SECURITY_LEVELS

@@ -17,6 +17,7 @@ from rag_shared.errors import ApiError
 from rag_shared.policy.features import FEATURES
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.auth_context import AuthContext
+from rag_shared.current_version import KST
 
 
 def request(rules=None):
@@ -71,7 +72,7 @@ def test_the_active_pack_is_checked_after_the_right():
 
 class Conn:
     """붙은 정규 파티션(`audit.partition_ranges`)은 2026 Q4 하나, 신고 상세 조회는 행 없음(404)."""
-    kept = [(datetime(2026, 10, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC))]
+    kept = [(datetime(2026, 10, 1, tzinfo=KST), datetime(2027, 1, 1, tzinfo=KST))]
 
     async def fetch(self, sql, *args):
         assert "pg_inherits" in sql and args == ("public.answer_feedback",)
@@ -86,7 +87,7 @@ def test_review_scope_is_each_attached_regular_partition():
     where = asyncio.run(review_scope(Conn(), "all"))
     assert (where.text, where.args) == ("(FALSE OR (f.created_at >= $? AND f.created_at < $?))", tuple(Conn.kept[0]))
     gap = Conn()
-    gap.kept = [(datetime(2025, 10, 1, tzinfo=UTC), datetime(2026, 1, 1, tzinfo=UTC)), Conn.kept[0]]  # 가운데 2026 Q1 ~ Q3 없음
+    gap.kept = [(datetime(2025, 10, 1, tzinfo=KST), datetime(2026, 1, 1, tzinfo=KST)), Conn.kept[0]]  # 가운데 2026 Q1 ~ Q3 없음
     where = asyncio.run(review_scope(gap, "all"))
     assert where.text.count(" OR (f.created_at >= $? AND f.created_at < $?)") == 2
     assert where.args == (*gap.kept[0], *gap.kept[1])

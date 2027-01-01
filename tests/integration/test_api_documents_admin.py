@@ -370,6 +370,24 @@ def test_read_routes_scope_rejections_and_grade_a_as_real_rag_app():
                     assert vmap["v1.2"]["rejection"] == {"reason": None, "superseded": True}
                     assert det["restore_job"] == {"job_id": str(new_job), "state": "processing"}
 
+                    # 분기를 떼면 그때 만든 판의 반려는 "밀려남"이 아니라 "옮겨짐". 누가 반려했는지는 여기서 모름
+                    async def rejections(doc_id):
+                        versions = (await client.get(f"{DOCS}/{doc_id}", headers=_as("admin"))).json()["versions"]
+                        return [v["rejection"] for v in versions if v["version_status"] == "rejected"]
+                    before = await rejections("ADM-DRF-C")
+                    assert [r["reason"] for r in before] == ["C급 반려 사유"] and before[0]["rejected_by"]
+                    oldest, bound = await owner.fetchrow(
+                        "SELECT c.relname, pg_get_expr(c.relpartbound, c.oid) FROM auth_audit_log a JOIN pg_class c ON c.oid = a.tableoid"
+                        " WHERE a.action = 'doc_reject' AND a.detail_json->>'doc_id' = 'ADM-DRF-C' LIMIT 1")
+                    made = await owner.fetchval("SELECT created_at FROM document_version WHERE doc_id = 'ADM-DRF-C' AND version_status = 'rejected'")
+                    set_made = "UPDATE document_version SET created_at = $1 WHERE doc_id = 'ADM-DRF-C'"
+                    await owner.execute(set_made, datetime(2020, 1, 1, tzinfo=UTC))
+                    assert await rejections("ADM-DRF-C") == before
+                    await owner.execute(f"ALTER TABLE auth_audit_log DETACH PARTITION {oldest}")
+                    assert await rejections("ADM-DRF-C") == [{"reason": None, "archived": True}]
+                    await owner.execute(f"ALTER TABLE auth_audit_log ATTACH PARTITION {oldest} {bound}")
+                    await owner.execute(set_made, made)
+
                     # 3.2 상세: 부서 관리자 소관 밖 404, 22차 3-1(C급 보임 / 열람 부서에 없는 B급 404 와 감사)
                     assert (await client.get(f"{DOCS}/ADM-REV-001", headers=_as("hr"))).status_code == 404
                     det_c = (await client.get(f"{DOCS}/ADM-DRF-C", headers=_as("hr"))).json()

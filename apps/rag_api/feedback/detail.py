@@ -14,7 +14,7 @@ from uuid import UUID
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback_review import DeptHiddenEvidence, FeedbackDetailResponse, HiddenEvidence, VisibleEvidence
 from rag_api.documents.service import Opened, audit_later, denial_detail, locate
-from rag_api.feedback import review
+from rag_api.feedback import labels, review
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs
 from rag_shared.chunking import Chunk, archive_json
 from rag_shared.current_version import KST
@@ -30,7 +30,7 @@ from rag_shared.version_header import body_of, header_or_empty
 DETAIL_SQL = """
 SELECT to_jsonb(f) ->> 'trace_id' AS answer_trace_id, f.feedback_id, f.created_at, f.feedback_type, f.review_status, f.dept_code, f.query_text, f.comment,
        f.answer_snapshot, f.cited_chunk_ids, f.cited_version_ids, f.resolved_by, f.resolved_at, f.resolution_note,
-       f.is_golden_candidate, f.golden_candidate_at, u.user_id AS reporter_id, u.name AS reporter_name
+       f.is_golden_candidate, f.golden_candidate_at, f.evidence_label, f.useful_chunk_ids, f.labeled_by, f.labeled_at, u.user_id AS reporter_id, u.name AS reporter_name
 FROM answer_feedback f LEFT JOIN user_account u ON u.user_id = f.user_id
 WHERE {where} AND f.feedback_id = {feedback_id}
 ORDER BY f.created_at DESC
@@ -75,6 +75,7 @@ class Loaded:
     row: dict
     cited: list  # (chunk_id, 판 행 또는 None, Judgment), 저장 순서. 번호 없는 근거는 chunk_id 가 None
     bodies: dict  # chunk_id → BODIES_SQL 행(볼 수 있는 인용만)
+    offered: labels.Choices = labels.Choices()  # 표시할 수 있는 후보
     at: datetime | None = None  # 읽은 시각(현행 판 판정 · 처리 시각이 같은 값을 씀)
 
     def text_of(self, chunk_id: str | None):
@@ -106,7 +107,8 @@ async def load(conn, feedback_id: UUID, caller: Caller, *, lock: bool = False) -
         gone = [dict(body) for body in bodies.values() if body["content"] is None]
         if gone:
             bodies |= await asyncio.to_thread(_cut_again, gone, caller.split)
-    return Loaded(dict(row), cited, bodies, at)
+    offered = await labels.choices(conn, caller.who, row["answer_trace_id"], row["useful_chunk_ids"])
+    return Loaded(dict(row), cited, bodies, offered, at)
 
 
 def _archive_sha256(version: Mapping, cut: Mapping[str, Chunk]) -> str:
@@ -142,6 +144,8 @@ def detail_fields(loaded: Loaded, departments: Mapping[str, str], hide_levels: C
     fields["answer"] = None if any(judgment.hides_answer(hide_levels) for *_, judgment in loaded.cited) else loaded.row["answer_snapshot"]
     fields["can_finish"] = loaded.can_finish(hide_levels)
     fields["answer_trace_id"] = loaded.row["answer_trace_id"]
+    fields |= {"evidence_label": loaded.row["evidence_label"], "useful_chunk_ids": loaded.offered.shown(loaded.row["useful_chunk_ids"]),
+               "labeled_by": loaded.row["labeled_by"], "labeled_at": review.kst(loaded.row["labeled_at"]), "candidates": loaded.offered.rows}
     fields["evidence"] = [_evidence(cite, loaded.text_of(cite[0]), departments) for cite in loaded.cited if cite[0] is not None]
     return fields
 

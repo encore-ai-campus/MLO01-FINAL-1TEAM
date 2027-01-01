@@ -118,7 +118,12 @@ def _has_titled_name(unit: str) -> bool:
 
 def _has_person(unit: str) -> bool:
     """사람을 가리키는 말: 씨·님·사번, 이름 + 직함, 직함 + 이름. 직함만 있는 급여 기준표(직급별 금액)는 사람이 아님."""
-    if _HONORIFIC.search(unit) or _has_titled_name(unit):
+    return _HONORIFIC.search(unit) is not None or names_a_person(unit)
+
+
+def names_a_person(unit: str) -> bool:
+    """이름 + 직함이나 직함 + 이름."""
+    if _has_titled_name(unit):
         return True
     return any(m[1] not in _NOT_NAMES for m in _NAMED_TITLE.finditer(unit))
 

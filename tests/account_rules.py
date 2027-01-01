@@ -20,12 +20,14 @@ def opens_other(roles: Mapping[str, Any], role: str) -> bool:
     return opened == "all" or any(dept not in ("own_dept", "extra_depts") for dept in opened)
 
 
-def _rule_reaches(rules: Mapping[str, Any], roles: Mapping[str, Any], who: Person, role: str) -> bool:
+def _rule_reaches(rules: Mapping[str, Any], roles: Mapping[str, Any], who: Person, role: str, action: str = "change_role") -> bool:
     if opens_other(roles, role):
         return False
     if any(work not in roles["roles"][who.role].get("can", []) for work in roles["roles"][role].get("can", [])):  # 자기에게 없는 일은 주지도 거두지도 못함
         return False
     for line in rules["rules"]:
+        if action not in line.get("actions", ["change_role"]):
+            continue
         depts = line["who"].get("depts", ["*"])
         if who.role in line["who"]["roles"] and (depts == ["*"] or who.dept in depts) and (line["roles"] == ["*"] or role in line["roles"]):
             return True
@@ -54,3 +56,8 @@ def answer(rules, roles, people: list[Person], actor: Person, target: Person, af
     if after == "ADMIN" and target.extra:
         return "HAS_EXTRA_DEPTS"
     return "ok"
+
+
+def may_touch(rules, roles, actor: Person, target: Person, action: str) -> bool:
+    """종료일 바꾸기 · 되살리기: 전사 관리자는 모두, 그 밖은 그 일이 적힌 줄의 역할만(23차 75줄). 다른 부서 A급이 열리는 역할의 계정은 전사 관리자만."""
+    return actor.role == "COMPANY_ADMIN" or _rule_reaches(rules, roles, actor, target.role, action)

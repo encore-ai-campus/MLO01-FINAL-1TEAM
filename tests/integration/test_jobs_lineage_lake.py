@@ -1,8 +1,12 @@
-"""새벽 작업 `purge_lineage_lake`: 답변 기록의 몫만, 회사가 정한 날까지만 레이크에 둠."""
+"""새벽 작업 둘. `purge_lineage_lake`: 답변 기록의 몫만, 회사가 정한 날까지만 레이크에 둠. `compact_lineage_lake`: 문서 이력의 작은 파일을 날짜마다 하나로."""
 import asyncio
+import io
 import json
 from datetime import timedelta
 
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
 from jobs_common import caller
 from test_api_rate_limits import isolated_db
 from test_ingest_reservation_recovery import rustfs
@@ -48,6 +52,53 @@ def test_only_old_answer_runs_are_deleted(monkeypatch, capsys):
 
     with rustfs() as fixture:
         s3, bucket = fixture
+        monkeypatch.setenv("S3_ENDPOINT_URL", s3.meta.endpoint_url)
+        monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+        asyncio.run(go(s3, bucket))
+
+
+def _put_rows(s3, bucket, name, *numbers) -> None:
+    body = io.BytesIO()
+    pq.write_table(pa.table({"lsn": pa.array(numbers, pa.int64())}), body)
+    s3.put_object(Bucket=bucket, Key=name, Body=body.getvalue())
+
+
+def _rows(s3, bucket, folder) -> list[int]:
+    """조회가 보는 것: 지금 있는 객체의 줄."""
+    found = s3.list_objects_v2(Bucket=bucket, Prefix=folder).get("Contents", ())
+    return sorted(n for item in found for n in pq.read_table(io.BytesIO(s3.get_object(Bucket=bucket, Key=item["Key"])["Body"].read()))["lsn"].to_pylist())
+
+
+@pytest.mark.parametrize("versioning", ["Enabled", "Suspended"])
+def test_small_files_become_one_and_no_old_version_comes_back(monkeypatch, capsys, versioning):
+    day, today, answers = _name("document_version", 1, ""), _name("document_version", 0, ""), _name("answer_run", 1, "")
+
+    async def go(s3, bucket):
+        async with isolated_db() as db:
+            call = caller(db, monkeypatch, capsys)
+            assert await call("compact_lineage_lake") == (jobs.OK, 0, 0)  # 버킷을 정하지 않은 회사
+            monkeypatch.setenv("LINEAGE_LAKE_BUCKET", bucket)
+            monkeypatch.setenv("RAW_BUCKET", bucket)
+            assert await call("compact_lineage_lake") == (jobs.MISCONFIGURED, 0, 0)
+            monkeypatch.setenv("RAW_BUCKET", "raw")
+            for folder in (day, today, answers):
+                _put_rows(s3, bucket, folder + "part-a", 1, 2)
+                _put_rows(s3, bucket, folder + "part-b", 3)
+            _put_rows(s3, bucket, day + "part-b", 4)  # 덮어쓴 지난 판은 지금의 줄이 아님
+            _put_rows(s3, bucket, day + "part-gone", 9)
+            s3.delete_object(Bucket=bucket, Key=day + "part-gone")  # 판을 남기는 버킷에서는 지운 표시만 붙음
+            assert await call("compact_lineage_lake") == (jobs.OK, 1, 0)
+            assert _rows(s3, bucket, day) == [1, 2, 4] and _rows(s3, bucket, today) == _rows(s3, bucket, answers) == [1, 2, 3]
+            [merged] = [name for name in _left(s3, bucket) if name.startswith(day) and not name.endswith("part-gone")]
+            assert merged.startswith(day + "merged-")
+            assert await call("compact_lineage_lake") == (jobs.OK, 0, 0)
+            s3.put_object(Bucket=bucket, Key=day + "part-c", Body=b"broken")
+            _put_rows(s3, bucket, day + "part-d", 5)
+            assert await call("compact_lineage_lake") == (jobs.FAILED, 0, 1) and merged in _left(s3, bucket)
+
+    with rustfs() as fixture:
+        s3, bucket = fixture
+        s3.put_bucket_versioning(Bucket=bucket, VersioningConfiguration={"Status": versioning})
         monkeypatch.setenv("S3_ENDPOINT_URL", s3.meta.endpoint_url)
         monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
         asyncio.run(go(s3, bucket))

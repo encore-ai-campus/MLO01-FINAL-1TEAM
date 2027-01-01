@@ -9,6 +9,7 @@ from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
 from test_api_rate_limits import NOW, http, isolated_db, user
 
 from rag_api.main import create_app
+from rag_shared import account_state
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.errors import ApiError
 
@@ -37,7 +38,8 @@ def assert_error(response, status, code):
     ("missing_uuid", 503, "SERVICE_UNAVAILABLE"),
     ("missing_status", 503, "SERVICE_UNAVAILABLE"),
 ])
-def test_pack_list_auth_stops_before_select(actor, status, code):
+def test_pack_list_auth_stops_before_select(monkeypatch, actor, status, code):
+    monkeypatch.setattr(account_state, "read_account", AsyncMock(return_value={"approved": True, "expired": False}))
     contexts = {
         "system": AuthContext(principal_type="system", active_pack="it_service", snapshot_at=NOW),
         "pending": user(role=None, status="PENDING"),

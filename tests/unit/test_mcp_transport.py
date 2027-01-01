@@ -3,6 +3,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import json
 import logging
+from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -20,6 +21,9 @@ from rag_api.contracts.common import trace_id
 from rag_api.contracts.qa import QARequest
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.search import SearchRequest
+from rag_shared import account_state
+
+pytestmark = pytest.mark.usefixtures("open_accounts")
 
 
 @pytest.fixture
@@ -276,6 +280,21 @@ def test_mcp_checks_credentials_and_bound_subject_before_input_or_service(fixtur
         (traces["missing-id"], "CheckFailed", "CheckFailed"),
         (traces["provider-down"], "RuntimeError", "RuntimeError"),
         (traces["provider-connect"], "ConnectError", "ConnectError")])
+
+
+def test_an_expired_person_is_stopped_and_the_system_token_is_not_asked(fixture, monkeypatch):
+    run, _ = fixture
+    read = AsyncMock(return_value={"approved": True, "expired": True, "access_end_date": date(2027, 1, 1)})
+    monkeypatch.setattr(account_state, "read_account", read)
+
+    async def scenario(client):
+        body, headers = wire(method="tools/list")
+        r = await client.post(URL, json=body, headers={**headers, "X-User-Token": "fin"})
+        assert (r.status_code, r.json()["error"]["code"]) == (403, "ACCOUNT_EXPIRED")
+        read.assert_awaited_once()
+        assert (await client.post(URL, json=body, headers=headers)).status_code == 200
+        read.assert_awaited_once()
+    run(scenario)
 
 
 def test_qa_tool_enforces_active_before_validating_arguments(fixture, monkeypatch):

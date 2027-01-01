@@ -9,6 +9,7 @@ from fastapi import APIRouter, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
+from rag_shared.account_state import lock_accounts, try_lock_offboarding_user_xact, usable
 from rag_shared.auth_context import unauthenticated
 from rag_shared.errors import ApiError
 
@@ -78,9 +79,9 @@ async def reconfirm(request, actor, password, conn):
 async def pin(conn, request, actor):
     uid = actor["user_id"]
     await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", f"upmutok-login-user:{uid}")
-    ok = await conn.fetchval("""
+    ok = await conn.fetchval(f"""
         SELECT true FROM public.user_account u JOIN public.department d USING(dept_code)
-        WHERE u.user_id=$1 AND u.role=$2 AND u.dept_code=$3 AND u.status='active'
+        WHERE u.user_id=$1 AND u.role=$2 AND u.dept_code=$3 AND {usable('u')}
           AND u.auth_provider='local' AND d.is_active FOR SHARE OF u,d
     """, uid, actor["role"], actor["dept_code"])
     live = await request.app.state.login_service.session(request.cookies[COOKIE], observe=True)
@@ -209,6 +210,7 @@ async def provision(c, ctl, request, actor, key=None, recipient=None):
 
 async def transition(c, ctl, actor, target, action):
     allowed(actor["user_id"] != target)
+    await lock_accounts(c)
     await c.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", f"upmutok-login-user:{target}")
     row = await c.fetchrow("""
         SELECT status FROM public.user_account WHERE user_id=$1 AND auth_provider='local' FOR UPDATE
@@ -222,6 +224,7 @@ async def transition(c, ctl, actor, target, action):
     else:
         require(locked or (action == "deactivate" and row["status"] == "active"))
         if action == "unlock":
+            require(await try_lock_offboarding_user_xact(c, target))
             require(await c.fetchval("""
                 SELECT true FROM upmutok_accounts.current_personnel h JOIN public.user_account u
                   ON u.user_id=h.recipient AND u.role=h.role AND u.dept_code=h.department
@@ -256,7 +259,10 @@ async def operate(c, ctl, actor, request, path):
         new = data["new_password"]
         require(type(ctl.minimum_length) is int and 1 <= ctl.minimum_length <= len(new) and new == data["confirmation"] and new != data["password"])
         hashed = await asyncio.to_thread(bcrypt.hashpw, new.encode(), bcrypt.gensalt(rounds=12, prefix=b"2a"))
+    is_transition = path.rsplit("/", 1)[-1] in ("lock", "unlock", "deactivate")
     async with c.transaction():
+        if is_transition:
+            await lock_accounts(c)
         await pin(c, request, actor)
         require(await ctl.authorized(c) is True)
         if change:
@@ -280,6 +286,7 @@ def install(app, pool, controls):
             or getattr(app.state, "account_writes_enabled", False)
             or not getattr(app.state, "login_origin", "").startswith("https://")):
         raise RuntimeError("Reviewed LOCAL configuration required")
+    app.state.managed_account_pool = pool
     app.include_router(consumer(pool, controls))
     router = APIRouter(prefix=BASE, include_in_schema=False)
 

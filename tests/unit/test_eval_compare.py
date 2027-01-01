@@ -23,6 +23,9 @@ QUESTIONS = {"Q1": "정산 기한", "Q2": "정산 한도", "N1": "정산 없는 
 
 
 class Pool:
+    async def fetch(self, sql):
+        return []  # 법령 번호
+
     async def fetchval(self, sql):
         return "20000"
 

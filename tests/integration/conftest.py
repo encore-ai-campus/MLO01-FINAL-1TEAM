@@ -18,6 +18,7 @@ import asyncpg
 import httpx
 import openapi_check
 import pytest
+import shared_db
 from fakes import FakeLLM, tiny_tokenizer_path, tiny_tokenizer_sha256
 from integration_accounts import ACCOUNTS
 from integration_common import CONCEPTS, DOCS, LAWS, FakeEmbedder, apply_increment, chunk_embed_text, fake_vec
@@ -79,7 +80,7 @@ async def _load_laws(conn) -> None:
 
 
 @pytest.fixture(scope="session")
-def test_dsn():
+def shared_dsn():
     url, init_sql = os.environ.get("RAG_TEST_DATABASE_URL"), os.environ.get("RAG_INIT_SQL")
     if not url or not init_sql:
         pytest.skip("RAG_TEST_DATABASE_URL·RAG_INIT_SQL 이 없음")
@@ -113,7 +114,9 @@ def test_dsn():
         await apply_increment(conn, "20261226_04_answer_record")  # 답변마다 두 줄을 씀
         for increment in ("20261225_02_scheduled_jobs", "20261227_01_document_permissions", "20261227_02_upload_review_permissions",
                           "20261227_03_admin_without_extra_depts", "20261227_04_document_view_permissions", "20261227_05_account_roles",
-                          "20261227_06_doc_align"):  # 06: 접수가 작업 행에 남기고 워커가 게시 직전에 견주는 두 칸
+                          "20261227_06_doc_align", "20261227_11_original_gone",
+                          "20261228_03_model_artifact", "20261228_04_answer_label", "20261228_05_model_gate",
+                          "20261228_06_training_data", "20261229_01_offboarding_purge", "20261231_02_account_end_date"):
             await apply_increment(conn, increment)
         await conn.executemany(
             "INSERT INTO user_account (login_id, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"
@@ -139,6 +142,24 @@ def test_dsn():
     asyncio.run(setup())
     yield dsn
     asyncio.run(teardown())
+
+
+@pytest.fixture(scope="session")
+def test_dsn(shared_dsn):
+    return shared_dsn
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _shared_db_as_found(request):
+    """함께 쓰는 DB 의 권한과 설정은 시험이 실패해도 파일마다 처음대로."""
+    uses = any("test_dsn" in getattr(item, "fixturenames", ()) for item in request.session.items if item.path == request.path)
+    if not uses or not os.environ.get("RAG_TEST_DATABASE_URL") or not os.environ.get("RAG_INIT_SQL"):
+        yield
+        return
+    dsn = request.getfixturevalue("shared_dsn")
+    before = asyncio.run(shared_db.look(dsn))
+    yield
+    asyncio.run(shared_db.put_back(dsn, before))
 
 
 @pytest.fixture

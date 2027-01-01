@@ -15,10 +15,11 @@ from test_feature_rules_before import CANDIDATE_IDS, CANDIDATES, CONCEPTS, seed_
 from test_view_rules_db import loaded
 from view_rules import COMPANIES, COMPANY_PEOPLE, MINE, PEOPLE, random_roles, random_settings, rule, settings
 
-from rag_api.contracts.ontology import ConceptCreateRequest, ConceptListQuery, ConceptUpdateRequest
+from rag_api.contracts.ontology import ConceptListQuery, ConceptUpdateRequest
 from rag_api.contracts.ontology_candidates import CandidateApproveRequest, CandidateListQuery, CandidateRejectRequest
 from rag_api.settings import ontology_admin, ontology_candidates
 from rag_shared.concept_access import concept_in_view, concept_view_sql
+from rag_shared.concept_input import ConceptCreateRequest
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import reader, viewer
 from rag_shared.policy_settings import DEFAULTS
@@ -31,7 +32,7 @@ SECRET = ["인사말", "인사문서말", "올라간말", "R-A-IN", "R-A-OUT", "
 
 
 def edit(pool, ctx) -> ontology_admin.Edit:
-    return ontology_admin.Edit(pool, default_reader(ctx), "t", None, DEFAULTS["ontology_policy"], DEFAULTS["input_pii_policy"].block_types, DEFAULTS["request_limits"])
+    return ontology_admin.Edit(pool, default_reader(ctx), "t", None, DEFAULTS["ontology_policy"], DEFAULTS["input_pii_policy"].block_types, DEFAULTS["request_limits"], DEFAULTS["document_view_permissions"])
 
 
 @asynccontextmanager

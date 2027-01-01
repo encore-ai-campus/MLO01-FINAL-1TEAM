@@ -14,15 +14,15 @@ from pydantic import BaseModel, Field, ValidationError, create_model
 
 from rag_api.contracts.common import cursor_stamp, page_cursor
 from rag_api.contracts.feedback_review import review_cursor
-from rag_api.contracts.ontology import ConceptCreateRequest
-from rag_api.contracts.ontology_candidates import SOURCE_TYPES, CandidatePayload, CandidateScope, CandidateUpdate, candidate_key
 from rag_api.main import create_app
 from rag_api.ontology_requests import service as requests
 from rag_api.ontology_requests.contracts import UpdateChange
 from rag_api.ontology_requests.routes import require_requester
 from rag_api.settings import ontology_candidates
-from rag_api.settings.ontology_candidates import CONCEPT_FIELDS, PAYLOAD_FIELDS, _fields, _shown, request_scope
+from rag_api.settings.ontology_candidates import CONCEPT_FIELDS, PAYLOAD_FIELDS, _fields, _shown
 from rag_shared.auth_context import AuthContext, get_auth_context
+from rag_shared.concept_candidates import CandidatePayload, CandidateScope, CandidateUpdate, SOURCE_TYPES, candidate_key, request_scope
+from rag_shared.concept_input import ConceptCreateRequest
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
 from rag_shared.term_overlap import term_key

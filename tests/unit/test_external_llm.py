@@ -15,7 +15,7 @@ from rag_api.main import create_app
 from rag_api.qa.prompt import CITATION_RETRY, LLMAnswer
 from rag_api.qa.service import term_stats
 from rag_api.shared.config import Config
-from rag_api.shared.llm import InputScope, LLMClient, LLMFailed
+from rag_shared.llm import InputScope, LLMClient, LLMFailed
 from test_llm import Out, completion, hang
 from rag_shared.tokenize import load_dictionary
 from test_qa import DEPTS, QA, QA_DEPTS, RULES, FakeEngine, chunk, conflict, result, user
@@ -256,7 +256,7 @@ def test_startup_rejects_invalid_configuration(provider, change, match):
 
 
 def test_openai_reasoning_profile_omits_sampling_options():
-    from rag_api.shared.llm_options import request_options
+    from rag_shared.llm_options import request_options
 
     cfg = config("openai", llm_model="gpt-5.1", llm_options_profile="reasoning", llm_reasoning_effort="low")
     assert request_options(cfg) == {"max_completion_tokens": 4096, "store": False, "reasoning_effort": "low"}
@@ -264,7 +264,7 @@ def test_openai_reasoning_profile_omits_sampling_options():
 
 @pytest.mark.parametrize("mode", ["disabled", "adaptive"])
 def test_anthropic_thinking_option_is_config_driven(mode):
-    from rag_api.shared.llm_options import request_options
+    from rag_shared.llm_options import request_options
 
     cfg = config("anthropic", llm_thinking=mode)
     opts = request_options(cfg)
@@ -372,7 +372,7 @@ def test_generation_scoped_wire_logs_are_sanitized(caplog):
 ])
 def test_measurement_requires_header_completion_or_provider_response(scenario, sent, reason, monkeypatch):
     from eval_qa import Recording, provider_observations
-    from rag_api.shared import llm_transport
+    from rag_shared import llm_transport
 
     monkeypatch.setattr(llm_transport, "monotonic", iter((10.0, 20.0, 30.0)).__next__)
 
@@ -440,7 +440,7 @@ def test_measurement_requires_header_completion_or_provider_response(scenario, s
 
 @pytest.mark.parametrize("responds", [False, True])
 def test_mock_transport_confirmation_uses_response_without_header_events(responds, monkeypatch):
-    from rag_api.shared import llm_transport
+    from rag_shared import llm_transport
 
     monkeypatch.setattr(llm_transport, "monotonic", iter((10.0, 30.0)).__next__)
 
@@ -470,7 +470,7 @@ def test_mock_transport_confirmation_uses_response_without_header_events(respond
 
 def test_parse_per_request_overrides_respect_provider_options():
     from rag_api.qa.rewrite import RewriteOutput
-    from rag_api.shared.llm_policy import REWRITE_FIELDS
+    from rag_shared.llm_policy import REWRITE_FIELDS
 
     rewrite_json = RewriteOutput(standalone_query="법인카드 한도", is_followup=True).model_dump_json()
 

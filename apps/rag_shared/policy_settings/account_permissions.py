@@ -1,14 +1,16 @@
-"""누가 누구의 역할을 바꿀 수 있는지. 앞의 역할과 뒤의 역할이 둘 다 `roles` 에 있어야 한다.
+"""누가 누구의 계정에 무슨 일을 하는지: 역할 바꾸기 · 이용 종료일 · 되살리기(23차 75줄). 역할을 바꿀 때는 앞의 역할과 뒤의 역할이 둘 다 `roles` 에 있어야 한다.
 
-- 다른 부서 A급이 열리는 역할은 전사 관리자만 주고 거둔다. A급이 걸린 일(`can`)이 든 역할은 그 일이 모두 자기에게도 있는 사람만 주고 거둔다: 안 그러면 동료에게 준 일로
-  남의 부서 A급이 열린다.
-- `*` 는 그 사람이 주고 거둘 수 있는 역할 모두라, 회사가 만든 역할을 따로 적지 않아도 된다. 그 밖의 역할은 이름으로 적어도 듣지 않는다.
-- 규칙이 0줄이면 전사 관리자만 바꾼다. 전사 관리자 계정이 하나도 없을 때(상태와 관계없이) 시스템 관리자가 한 명을 정하는 길은 이 설정과 상관없이 열린다.
+- 다른 부서 A급이 열리는 역할의 계정은 세 일 모두 전사 관리자만 한다: 되살리는 것은 그 역할을 다시 주는 것과 같다. A급이 걸린 일(`can`)이 든 역할은 그 일이 모두 자기에게도 있는 사람만
+  다룬다: 안 그러면 동료에게 준 일로 남의 부서 A급이 열린다.
+- `*` 는 그 사람이 다룰 수 있는 역할 모두라, 회사가 만든 역할을 따로 적지 않아도 된다. 그 밖의 역할은 이름으로 적어도 듣지 않는다.
+- `actions` 를 적지 않은 줄은 역할 바꾸기다: 이 칸이 생기기 전에 저장한 줄이 새 일을 열지 않는다.
+- 규칙이 0줄이면 전사 관리자만 한다. 전사 관리자 계정이 하나도 없을 때(상태와 관계없이) 시스템 관리자가 한 명을 정하는 길은 이 설정과 상관없이 열린다.
 """
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
-from pydantic import AfterValidator
+from pydantic import AfterValidator, model_serializer
 
 from rag_shared.auth_context import AuthContext
 from rag_shared.policy import ADMIN
@@ -16,21 +18,34 @@ from rag_shared.policy.who import ANY, COMPANY_ADMIN, PolicyModel, RoleName, Who
 from rag_shared.policy_settings.roles import RolesPolicy
 
 
+AccountAction = Literal["change_role", "set_end_date", "reactivate"]
+CHANGE_ROLE, SET_END_DATE, REACTIVATE = ACTIONS = get_args(AccountAction)
+
+
 class AccountRule(PolicyModel):
     who: Who
     roles: Annotated[tuple[Literal["*"] | RoleName, ...], AfterValidator(listed)]
+    actions: Annotated[tuple[AccountAction, ...], AfterValidator(listed)] = (CHANGE_ROLE,)
+
+    @model_serializer(mode="wrap")
+    def _written_only(self, dump):
+        """기본값과 같은 `actions` 는 저장할 값에 적지 않음: 이 칸을 모르는 옛 APP 은 적힌 줄을 거부하고, 되돌리기 SQL 도 멈춤."""
+        written = dump(self)
+        if self.actions == (CHANGE_ROLE,):
+            written.pop("actions", None)
+        return written
 
 
 class AccountPermissions(PolicyModel):
     rules: tuple[AccountRule, ...]
 
-    def changeable(self, ctx: AuthContext, roles: RolesPolicy) -> frozenset[str]:
-        """이 사람이 주고 거둘 수 있는 역할."""
+    def changeable(self, ctx: AuthContext, roles: RolesPolicy, action: AccountAction) -> frozenset[str]:
+        """이 사람이 그 일을 할 수 있는 계정의 역할."""
         if has_role(ctx):
             return frozenset(roles.roles)
         mine = roles.abilities(ctx)
         shared = {key for key, role in roles.roles.items() if not roles.opens_other_depts(key) and mine.issuperset(role.can)}
-        lines = [rule.roles for rule in self.rules if who_is(rule.who, ctx)]
+        lines = [rule.roles for rule in self.rules if action in rule.actions and who_is(rule.who, ctx)]
         return frozenset(shared if ANY in lines else shared & {role for line in lines for role in line})
 
 
@@ -39,42 +54,58 @@ SOLE_HOLDERS = (COMPANY_ADMIN, ADMIN)  # 마지막 한 사람의 역할은 바�
 
 @dataclass(frozen=True)
 class Reach:
-    """한 사람이 바꿀 수 있는 역할."""
-    shared: frozenset[str]  # 앞의 역할도 뒤의 역할도 될 수 있음
-    everyone: bool = False  # 전사 관리자: 앞의 역할을 가리지 않음. 설정에서 빠진 역할에 남은 사람도 찾고 바꿈
+    """한 사람이 할 수 있는 일마다 어느 역할의 계정인지."""
+    by_action: Mapping[AccountAction, frozenset[str]]
+    everyone: bool = False  # 전사 관리자: 역할을 가리지 않음. 설정에서 빠진 역할에 남은 사람도 찾고 바꿈
     first: frozenset[str] = frozenset()  # 첫 전사 관리자로 올릴 수 있는 앞의 역할. 전사 관리자 계정이 있으면 비어 있음
 
     @property
-    def take(self) -> frozenset[str]:
-        return self.shared | self.first
+    def shared(self) -> frozenset[str]:
+        """앞의 역할도 뒤의 역할도 될 수 있는 것."""
+        return self.by_action[CHANGE_ROLE]
 
     @property
     def give(self) -> frozenset[str]:
         return self.shared | {COMPANY_ADMIN} if self.first else self.shared
 
+    def take(self, *actions: AccountAction) -> frozenset[str]:
+        """이 일들 가운데 하나라도 할 수 있는 계정의 역할."""
+        roles = frozenset[str]().union(*(self.by_action[action] for action in actions))
+        return roles | self.first if CHANGE_ROLE in actions else roles
+
+    def may(self, action: AccountAction, role: str) -> bool:
+        return self.everyone or role in self.take(action)
+
     def allows(self, before: str, after: str) -> bool:
         """앞뒤가 모두 허락된 것이어야 함: 앞을 안 보면 시스템 관리자가 전사 관리자를 사원으로 내리고 새로 정할 수 있음."""
         if self.everyone or {before, after} <= self.shared:
             return True
-        return after == COMPANY_ADMIN and before in self.first
+        return self.names_first(after) and before in self.first
+
+    def names_first(self, after: str) -> bool:
+        """전사 관리자가 한 명도 없을 때 그 한 명을 정하는 것인지."""
+        return after == COMPANY_ADMIN and bool(self.first)
 
 
-NOBODY = Reach(frozenset())
+NOBODY = Reach(dict.fromkeys(ACTIONS, frozenset()))
 
 
 def reach(ctx: AuthContext, roles: RolesPolicy, rules: AccountPermissions, *, chiefs: int) -> Reach:
     """`chiefs` 는 상태와 관계없이 센 전사 관리자 계정의 수. 0일 때만 시스템 관리자가 한 명을 정함(12-26 사용자): 처음 설치 때 필요하고, 규칙이 0줄이어도 열림."""
-    shared = rules.changeable(ctx, roles)
     alone = chiefs == 0 and has_role(ctx, (ADMIN,))
-    return Reach(shared, has_role(ctx), frozenset(key for key in roles.roles if not roles.opens_other_depts(key)) if alone else frozenset())
+    return Reach({action: rules.changeable(ctx, roles, action) for action in ACTIONS}, has_role(ctx),
+                 frozenset(key for key in roles.roles if not roles.opens_other_depts(key)) if alone else frozenset())
 
 
-def changes_any(ctx: AuthContext, roles: RolesPolicy, rules: AccountPermissions) -> bool:
-    """설정만으로 보아 바꿀 수 있는 역할이 하나라도 있는지. 전사 관리자 계정이 없을 때만 열리는 길은 열린 것으로 치고, 정확한 판정은 DB 를 읽는 쪽이 함."""
-    return bool(reach(ctx, roles, rules, chiefs=0).take)
+def changes_any(ctx: AuthContext, roles: RolesPolicy, rules: AccountPermissions, *actions: AccountAction) -> bool:
+    """설정만으로 보아 이 일(안 적으면 아무 일이나)을 할 수 있는 계정이 하나라도 있는지. 전사 관리자 계정이 없을 때만 열리는 길은 열린 것으로 치고, 정확한 판정은 DB 를 읽는 쪽이 함."""
+    return bool(reach(ctx, roles, rules, chiefs=0).take(*(actions or ACTIONS)))
 
 
-# 회사가 안 바꿨을 때(12-31 사용자, #237 검토 4): 계정 일은 인사팀장(부서 관리자까지, 12-27 사용자 결정). 시스템 관리자 · 전사 관리자 계정은 전사 관리자만(처음 설치 때 첫 전사 관리자 한 명만 `reach` 가 엶)
+# 회사가 안 바꿨을 때(12-31 사용자, #237 검토 4): 계정 일은 인사팀장(부서 관리자까지 역할 바꾸기, 사원 · 신입 이용 종료일).
+# 시스템 관리자 · 전사 관리자 계정과 되살리기는 전사 관리자만(처음 설치 때 첫 전사 관리자 한 명만 `reach` 가 엶)
+_HR_MANAGER = {"roles": ["DEPT_MANAGER"], "depts": ["HR"]}
 DEFAULT_ACCOUNT_PERMISSIONS = AccountPermissions.model_validate({"rules": [
-    {"who": {"roles": ["DEPT_MANAGER"], "depts": ["HR"]}, "roles": ["EMPLOYEE", "NEW_HIRE", "DEPT_MANAGER"]},
+    {"who": _HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE", "DEPT_MANAGER"], "actions": [CHANGE_ROLE]},
+    {"who": _HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE"], "actions": [SET_END_DATE]},
 ]})

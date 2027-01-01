@@ -175,6 +175,21 @@ INCREMENTS = {
     "20261227_08_answer_rules": "SELECT to_regprocedure('public.fn_check_setting_answer_texts(jsonb)') IS NOT NULL",
     "20261227_09_lineage_tables": "SELECT to_regclass('public.doc_lineage_event') IS NOT NULL",
     "20261227_10_search_tuning": "SELECT to_regprocedure('public.fn_check_setting_search_tuning(jsonb)') IS NOT NULL",
+    "20261227_11_original_gone": (
+        "SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('public.document_intake')"
+        " AND attname = 'original_gone_at' AND NOT attisdropped)"
+    ),
+    "20261228_01_quarter_kst": "SELECT prosrc LIKE '%Asia/Seoul%' FROM pg_proc WHERE oid = 'public.fn_ensure_next_quarter_partitions()'::regprocedure",
+    "20261228_02_batch_checkpoint": "SELECT has_table_privilege('rag_batch', 'public.pipeline_checkpoint', 'INSERT, UPDATE')",
+    "20261228_03_model_artifact": "SELECT to_regclass('public.model_artifact') IS NOT NULL",
+    "20261228_04_answer_label": "SELECT to_regprocedure('public.fn_answer_candidates(text)') IS NOT NULL",
+    "20261228_05_model_gate": "SELECT to_regprocedure('public.fn_check_setting_model_gate(jsonb)') IS NOT NULL",
+    "20261228_06_training_data": "SELECT to_regprocedure('public.fn_training_answers()') IS NOT NULL",
+    "20261229_01_offboarding_purge": "SELECT to_regclass('public.offboarding_purge') IS NOT NULL",
+    "20261230_01_candidate_extraction": "SELECT to_regprocedure('public.fn_check_setting_candidate_extraction(jsonb)') IS NOT NULL",
+    "20261230_02_llm_term_access": "SELECT to_regprocedure('public.fn_term_has_old_words(text,uuid)') IS NOT NULL",
+    "20261231_01_embedding_swap": "SELECT to_regprocedure('public.fn_stored_embedding_model()') IS NOT NULL",
+    "20261231_02_account_end_date": "SELECT to_regprocedure('public.fn_deactivate_expired_accounts()') IS NOT NULL",
 }
 FORMATS = "20261226_01_upload_formats"
 # 소유자 역할로 넣는 증분(소유자 확인 문이 지금 함수 · 표의 소유자 = 실행 역할을 봄)
@@ -184,10 +199,19 @@ OWNER_INCREMENTS = ("20261208_04_pipeline_intake_audit", "20261220_02_audit_poli
                     "20261226_03_narrow_document_access", "20261226_04_answer_record", "20261227_01_document_permissions",
                     "20261227_02_upload_review_permissions", "20261227_03_admin_without_extra_depts", "20261227_04_document_view_permissions",
                     "20261227_05_account_roles", "20261227_06_doc_align", "20261227_07_feature_permissions", "20261227_08_answer_rules",
-                    "20261227_09_lineage_tables", "20261227_10_search_tuning")
+                    "20261227_09_lineage_tables", "20261227_10_search_tuning", "20261227_11_original_gone", "20261228_01_quarter_kst",
+                    "20261228_02_batch_checkpoint", "20261228_03_model_artifact", "20261228_04_answer_label", "20261228_05_model_gate",
+                    "20261228_06_training_data", "20261229_01_offboarding_purge", "20261230_01_candidate_extraction", "20261230_02_llm_term_access",
+                    "20261231_01_embedding_swap", "20261231_02_account_end_date")
 SETTING_CHECKS = "20261223_02_system_setting_checks"
 VALUE_CHECKS = "20261223_05_stored_value_checks"
 LIMIT_CHECKS = "20261225_01_request_limits_check"
+
+
+async def own_partitions(conn, owner: str) -> None:
+    for row in await conn.fetch("SELECT c.oid::regclass::text AS name FROM pg_class c WHERE c.oid = 'auth_audit_log'::regclass"
+                                " OR c.oid IN (SELECT inhrelid FROM pg_inherits WHERE inhparent = 'auth_audit_log'::regclass)"):
+        await conn.execute(f'ALTER TABLE {row["name"]} OWNER TO "{owner}"')
 
 
 async def apply_increment(conn, name: str) -> bool:
@@ -218,6 +242,10 @@ async def apply_increment(conn, name: str) -> bool:
                 if name == "20261223_01_retention_policy":
                     # 서버는 20261209_03 을 이 역할이 넣어 system_setting 소유자가 같음. 도우미는 postgres 로 넣었으므로 맞춤
                     await conn.execute(f'ALTER TABLE public.system_setting OWNER TO "{quoted}"')
+                if name in ("20261228_01_quarter_kst", "20261231_02_account_end_date"):  # 서버는 rag-v2.4.8.prepare.sql 이 감사 표의 주인을 옮김
+                    await own_partitions(conn, quoted)
+                if name == "20261229_01_offboarding_purge":  # 서버는 rag-v2.4.31.prepare.sql 이 줌
+                    await conn.execute("GRANT SELECT (user_id, login_id, email, employee_no, status) ON public.user_account TO rag_pipeline")
                 if name == VALUE_CHECKS:
                     # 서버는 20261209_01 전에 review_task 를 이 역할로 옮김(rag-v2.4.2.prepare.sql). 기준 덤프는 postgres 라 맞춤
                     await conn.execute(f'ALTER TABLE public.review_task OWNER TO "{quoted}"')

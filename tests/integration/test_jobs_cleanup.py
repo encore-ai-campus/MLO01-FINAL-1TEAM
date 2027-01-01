@@ -162,11 +162,12 @@ def test_incidents_go_after_the_days_the_company_set_and_a_wrong_value_deletes_n
 def test_partitions_need_one_owner_and_come_back_after_one_is_removed(scenario):
     async def go(owner, call):
         # 칸이 다 있어도 주인이 다르면 알림
+        await owner.execute("ALTER TABLE auth_audit_log OWNER TO postgres")
         assert await call("ensure_partitions") == (jobs.MISCONFIGURED, 0, 0)
         await prepare_release(owner)
         await call("ensure_partitions")  # 받은 덤프의 분기와 오늘이 어긋나도 여기서 다 채워짐
         assert await call("ensure_partitions") == (jobs.OK, 0, 0)
-        label = await owner.fetchval("SELECT to_char(NOW() AT TIME ZONE 'UTC' + interval '6 months', 'YYYY\"_q\"Q')")
+        label = await owner.fetchval("SELECT to_char(NOW() AT TIME ZONE 'Asia/Seoul' + interval '6 months', 'YYYY\"_q\"Q')")
         for table in ("auth_audit_log", "answer_feedback"):
             await owner.execute(f"DROP TABLE {table}_{label}")
         await owner.execute(f"DROP TABLE doc_lineage_event_{label}")

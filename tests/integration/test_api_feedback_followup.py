@@ -30,7 +30,7 @@ from rag_shared.embed_tokens import load_tokenizer
 
 BASE = "/admin/v1/feedback/"
 EXPORT = BASE + "golden-candidates/export"
-# KST 는 다음 분기에 들어갔지만 PostgreSQL 보관 분기는 아직 UTC 4분기(목록 시험과 같은 시각)
+# 한국 시각으로 새 분기(2027 Q1)의 첫 아홉 시간(목록 시험과 같은 시각)
 STAMP = datetime(2026, 12, 31, 17, tzinfo=UTC)
 DENIALS = """
 SELECT detail_json->>'doc_id' AS doc_id, detail_json->>'reason' AS reason, detail_json->>'doc_version' AS doc_version
@@ -202,7 +202,7 @@ def test_detail_scope_evidence_and_denial_audit(clock):
                     assert body["error"]["code"] == "NOT_FOUND"
                 api.ctx = user(role="ADMIN")
                 assert (await get(hr_only))["cited"][0]["doc_id"] is None  # FIN ADMIN 은 HR 전용 FB-B 를 못 봄(12-31 사용자)
-                assert (await get(old, 404))["error"]["code"] == "NOT_FOUND"  # UTC 4분기 밖
+                assert (await get(old, 404))["error"]["code"] == "NOT_FOUND"  # 붙은 분기 밖
                 await later.drain()
                 assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == before + 1  # FIN ADMIN 이 HR 전용 FB-B 를 열며 dept_forbidden 1건
                 views = await owner.fetch("SELECT detail_json->>'doc_id', detail_json->>'doc_version', detail_json->>'feedback_id' FROM auth_audit_log WHERE action = 'doc_view' AND detail_json->>'via' = 'feedback'")

@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import os
+from argparse import ArgumentParser
 
 import asyncpg
 
@@ -41,6 +42,7 @@ WHERE i.indrelid = ANY($1::text[]::regclass[]) ORDER BY is_vector, name
 STATEMENT_LIMIT_S = 3600  # 표 하나 정비 · 보통 색인 하나
 VECTOR_INDEX_LIMIT_S = 3 * 3600  # 벡터 색인 하나. 끊기면 못 쓰는 색인이 남아 DBA 가 지워야 하므로 넉넉히
 MAINTAIN_LIMIT_S = 10 * 3600.0
+PARTITION_LOCK_TIMEOUT = "5s"  # 분기 칸 만들기가 운영 쓰기 · 분기 이관과 오래 맞물리지 않게
 SUNDAY = 6
 
 
@@ -86,13 +88,21 @@ async def purge_rate_counters(conn, tally) -> None:
     tally.done = await conn.fetchval("SELECT api_rate.purge_expired_counters()")
 
 
+async def check_partition_owner(conn) -> None:
+    if await conn.fetchval(PARTITION_OWNER_SQL, [f"public.{table}" for table in RETENTION_TABLES]):
+        raise JobConfigError("분기 칸이 있는 표의 주인이 칸을 만들고 떼는 함수의 주인과 다릅니다(릴리스 준비 파일 확인)")
+
+
 async def ensure_partitions(conn, tally) -> None:
     """칸이 다 있어도 주인부터 봄: 주인이 다르면 새 칸을 만들어야 하는 날에야 실패하므로 미리 알림."""
-    if await conn.fetchval(PARTITION_OWNER_SQL, [f"public.{table}" for table in RETENTION_TABLES]):
-        raise JobConfigError("분기 칸이 있는 표의 주인이 칸을 만드는 함수의 주인과 다릅니다(릴리스 준비 파일 확인)")
-    tally.done = len(await conn.fetchval("SELECT fn_ensure_next_quarter_partitions()"))
+    await check_partition_owner(conn)
+    async with conn.transaction():
+        await conn.execute(f"SET LOCAL lock_timeout = '{PARTITION_LOCK_TIMEOUT}'")
+        tally.done = len(await conn.fetchval("SELECT fn_ensure_next_quarter_partitions()"))
     with skip_failed(conn, tally, "doc_lineage_event 의 다음 분기 칸을"):  # 문서 이력의 칸. 함수가 없는 옛 DB 에서도 감사의 칸은 위에서 이미 만들어짐
-        tally.done += len(await conn.fetchval("SELECT fn_ensure_doc_lineage_partitions()"))
+        async with conn.transaction():
+            await conn.execute(f"SET LOCAL lock_timeout = '{PARTITION_LOCK_TIMEOUT}'")
+            tally.done += len(await conn.fetchval("SELECT fn_ensure_doc_lineage_partitions()"))
 
 
 async def prune_graph(conn, tally) -> None:
@@ -133,7 +143,11 @@ async def _maintain_one(conn, tally, statement: str, limit_s: int) -> bool:
     return not problems
 
 
-async def maintain(conn, tally) -> None:
+def maintain_arguments(parser: ArgumentParser) -> None:
+    parser.add_argument("--reindex", action="store_true", help="일요일이 아니어도 청크 색인을 다시 만듦(임베딩 모델을 바꾼 뒤)")
+
+
+async def maintain(conn, tally, reindex: bool = False) -> None:
     """정리로 줄이 많이 지워지는 표의 자리 거두기 · 통계. 한국 날짜로 일요일이면 청크 색인 다시 만들기."""
     for table in VACUUM_TABLES:
         await _maintain_one(conn, tally, f"VACUUM (ANALYZE) {table}", STATEMENT_LIMIT_S)
@@ -141,7 +155,7 @@ async def maintain(conn, tally) -> None:
         tally.failed += 1
         log.error("못 쓰는 색인이 남아 있음(DBA 가 지워야 함). 지울 때까지 색인을 다시 만들지 않음", extra={"event": "job.invalid_index"})
         return
-    if today_kst().weekday() != SUNDAY:
+    if not reindex and today_kst().weekday() != SUNDAY:
         return
     for index in await conn.fetch(INDEXES_SQL, list(REINDEX_TABLES)):
         limit_s = VECTOR_INDEX_LIMIT_S if index["is_vector"] else STATEMENT_LIMIT_S

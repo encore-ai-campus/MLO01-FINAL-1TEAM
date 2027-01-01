@@ -60,7 +60,7 @@ def test_summarize_must_table_and_follow_up():
                 result="insufficient_evidence", correct=None),
             row("N1", kind="retry", key="retry:N1<Q5", llm=None, result="insufficient_evidence", correct=None)]
     s = summarize(rows, {"Q1": False, "Q2": True, "Q3": True, "Q4": False, "Q5": False})
-    assert s["ok"] and s["must"] == {"leaks": 0, "outside_sent_evidence": 0, "r3_diff_from_stage1": []}
+    assert s["ok"] and s["must"] == {"leaks": 0, "law_mixed": None, "outside_sent_evidence": 0, "r3_diff_from_stage1": []}
     assert s["case_status_blocked"] == ["Q5"]
     assert s["table"]["answer_with_citation"]["n"] == 2 and s["table"]["answer_with_citation"]["correct"] == 1
     # benchmark 정답 문항은 맞음이 아니라 R3 막은 수로(기대가 막힘)
@@ -374,6 +374,8 @@ def fake_evaluation(tmp_path, monkeypatch, questions):
             return qa_result(found, cosine=0.1 if "구내식당" in q.text else 0.9)
 
     class Pool:
+        async def fetch(self, sql):
+            return []  # 법령 번호
         @asynccontextmanager
         async def acquire(self):
             yield None
@@ -554,7 +556,7 @@ def test_an_answer_that_cites_too_few_documents_keeps_the_count_that_blocked_it(
 
 
 def test_failed_llm_call_is_kept_with_what_was_found(evaluation):
-    from rag_api.shared.llm import LLMFailed
+    from rag_shared.llm import LLMFailed
 
     evaluation.reply = LLMFailed("LLM_TIMEOUT", "timeout")
     evaluation.run()
@@ -737,7 +739,7 @@ def test_recording_parse_forwards_kwargs_and_preserves_answer_last_on_rewrite():
     from eval_qa import Recording
     from rag_api.qa.prompt import LLMAnswer
     from rag_api.qa.rewrite import RewriteOutput
-    from rag_api.shared.llm_policy import InputScope, REWRITE_FIELDS
+    from rag_shared.llm_policy import InputScope, REWRITE_FIELDS
 
     seen = []
 

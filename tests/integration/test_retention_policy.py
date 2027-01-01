@@ -5,7 +5,9 @@ import json
 import re
 
 import asyncpg
+import pytest
 from integration_common import apply_increment
+from quarters_common import change_functions
 from test_api_policy_settings import POLICIES_URL, _policy_audits, _resolver
 from test_api_rate_limits import http, isolated_db
 from test_api_settings import ADMIN_ID, _base_app_env, _seed_base
@@ -20,9 +22,11 @@ BEFORE_RETENTION = (
     "20261209_03_settings", "20261210_01_document_workflow_review", "20261220_01_ingest_accepted_scope",
     "20261220_02_audit_policy_ojt_actions",
 )
+# 몇 분기 앞의 이름. 떼는 함수가 쓰는 시간대로 셈: 증분 20261228_01 앞의 DB 는 UTC, 뒤는 한국 시각
 QUARTER_SQL = """
-SELECT to_char(q AT TIME ZONE 'UTC', 'YYYY') || '_q' || to_char(q AT TIME ZONE 'UTC', 'Q')
-FROM (SELECT date_trunc('quarter', NOW(), 'UTC') - make_interval(months => $1 * 3) AS q) s
+SELECT to_char(date_trunc('quarter', NOW() AT TIME ZONE CASE WHEN prosrc LIKE '%Asia/Seoul%' THEN 'Asia/Seoul' ELSE 'UTC' END)
+               - make_interval(months => $1 * 3), 'YYYY"_q"Q')
+FROM pg_proc WHERE oid = 'public.fn_detach_archived_partition(text, text)'::regprocedure
 """
 # 문서 넷: 판 수 · 나이가 5판 · 3년 경계를 넘나들고, 보관 고정 없음 · 퇴사자 가림 · 반려 · 현행 없음이 섞임
 FIXTURE_SQL = """
@@ -48,9 +52,8 @@ SELECT doc_id || '::' || doc_version, doc_id, version_id, 1, 's', 'c', to_tsvect
        ('[' || repeat('0,', 1023) || '0]')::halfvec
 FROM document_version WHERE doc_id LIKE 'ret-%' AND version_status <> 'active';
 INSERT INTO pipeline_checkpoint (pipeline_name, metadata_json)
-SELECT 'parquet_archive_auth_audit_log_' || to_char(q AT TIME ZONE 'UTC', 'YYYY') || '_q' || to_char(q AT TIME ZONE 'UTC', 'Q'),
-       '{"row_count_verified": true}'
-FROM (SELECT date_trunc('quarter', NOW(), 'UTC') - make_interval(months => n * 3) q FROM generate_series(1, 8) n) s
+SELECT 'parquet_archive_auth_audit_log_' || to_char(NOW() - make_interval(months => n * 3), 'YYYY"_q"Q'), '{"row_count_verified": true}'
+FROM generate_series(0, 9) n  -- 어느 시간대로 세든 1 ~ 8분기 앞이 듦
 ON CONFLICT DO NOTHING;
 """
 
@@ -96,6 +99,23 @@ def test_default_retention_picks_the_same_rows_as_before_the_increment():
         assert [b for b, r in detach if "최근 4분기" in r] == [1, 2, 3, 4]
         assert [b for b, r in detach if r in ("DETACHED", "ALREADY_ABSENT")] == [5, 6, 7, 8]
 
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("now", ["2026-12-31 23:59+09", "2027-01-01 03:00+09", "2027-01-01 09:00+09"])
+@pytest.mark.parametrize("increments", [(BEFORE_RETENTION + (RETENTION,),), ()], ids=["utc", "seoul"])
+def test_the_quarter_names_of_this_file_hold_in_the_first_hours_of_a_year(increments, now):
+    async def go():
+        fixed = f"'{now}'::timestamptz"
+        async with isolated_db(*increments) as db:
+            await change_functions(db.owner, ("NOW()", fixed))
+            refused = []
+            for back in range(1, 7):
+                label = await db.owner.fetchval(QUARTER_SQL.replace("NOW()", fixed), back)
+                with pytest.raises(asyncpg.RaiseError) as e:
+                    await db.owner.fetchval("SELECT fn_detach_archived_partition('auth_audit_log', $1)", label)
+                refused.append("최근 4분기" in str(e.value))
+        assert refused == [True] * 4 + [False] * 2
     asyncio.run(go())
 
 

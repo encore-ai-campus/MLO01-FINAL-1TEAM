@@ -34,14 +34,12 @@ from rag_api.settings import ojt, packs
 from rag_api.settings.snapshot import request_departments
 from rag_api.shared.csv_export import CsvResponse
 from rag_shared.audit import client_ip
-from rag_shared.errors import error_responses
+from rag_shared.errors import ACCOUNT_403, error_responses
 from rag_shared.policy_settings import DEFAULTS, request_policy, request_reader, view_policy
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 
 router = APIRouter()
-_REVIEW_403 = "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ROLE_REQUIRED: 검수 권한 필요"
-_FEEDBACK_REVIEW_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ACCOUNT_INACTIVE: 막힌 계정 · "
-                        "ROLE_REQUIRED: 검수 권한 필요")
+_REVIEW_403 = ACCOUNT_403 + " · ROLE_REQUIRED: 검수 권한 필요"
 _FEEDBACK_404 = "NOT_FOUND: 없는 신고, PG 보관 분기 밖 신고 또는 검수 범위(주 부서 소관) 밖 신고"
 
 
@@ -104,18 +102,18 @@ async def export_golden_candidates(request: Request, response: Response, query: 
 @router.get("/feedback/{feedback_id}", summary="신고 상세",
             responses={
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
-                **error_responses({401: None, 403: _FEEDBACK_REVIEW_403, 404: _FEEDBACK_404, 422: None, 500: None, 503: None}),
+                **error_responses({401: None, 403: _REVIEW_403, 404: _FEEDBACK_404, 422: None, 500: None, 503: None}),
             })
 async def get_feedback_detail(request: Request, feedback_id: UUID, caller: ReviewCaller) -> FeedbackDetailResponse:
     return await detail.get_feedback(request.app.state.pool, feedback_id, caller)
 
 
-@router.patch("/feedback/{feedback_id}", summary="신고 처리 · Golden QA 후보 표시",
+@router.patch("/feedback/{feedback_id}", summary="신고 처리 · Golden QA 후보와 근거 표시",
               responses={
                   200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                   **error_responses({
                       400: f"VALIDATION_FAILED: 처리 메모에 {pii_phrase(DEFAULTS['input_pii_policy'].block_types)}가 있음",
-                      401: None, 403: _FEEDBACK_REVIEW_403, 404: _FEEDBACK_404,
+                      401: None, 403: _REVIEW_403, 404: _FEEDBACK_404,
                       409: "CONFLICT: detail.reason = LIKE_NOT_REVIEWABLE(좋아요 처리) · FEEDBACK_CLOSED(끝난 신고의 상태 · 메모) · "
                            "FEEDBACK_TRANSITION_INVALID(허용되지 않는 전이) · FEEDBACK_ANSWER_HIDDEN(볼 권한이 없어 답변이 가려진 신고를 끝냄) · GOLDEN_EVIDENCE_UNVERIFIED(근거를 확인할 수 없는 후보 표시)",
                       413: None, 422: None, 500: None,
@@ -192,8 +190,7 @@ async def put_public_ojt_questions(
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                 **error_responses({
                     401: None,
-                    403: "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
-                         "ACCOUNT_INACTIVE: 중지된 계정 · ROLE_REQUIRED: 이 기능의 권한 필요",
+                    403: _FEATURE_403,
                     500: None, 503: None,
                 }),
             })

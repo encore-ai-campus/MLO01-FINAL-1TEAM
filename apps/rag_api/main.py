@@ -9,8 +9,10 @@ qa 부서 정보, 검색 통계(뒤에서 주기 갱신), 임베딩 클라이언
 import asyncio
 import logging
 import os
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from functools import partial
+from typing import Any
 
 import asyncpg
 from fastapi import FastAPI
@@ -26,21 +28,23 @@ from rag_api.knowledge_engine.pg_backend import build_search
 from rag_api.knowledge_engine.ports import KeywordIndex
 from rag_api.qa.versions import app_versions
 from rag_api.rules import values as rules
-from rag_api.settings import ontology
+from rag_api.settings import models, ontology
 from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_api.settings.snapshot import load_app_snapshot, reload_app_snapshot
 from rag_api.shared.config import Config
 from rag_api.shared.embed_egress import ClosedEmbedder, PolicyCheckedEmbedder
+from rag_api.shared.stored_model import follow_stored_model
 from rag_shared.embedding import OpenAIEmbeddingClient
-from rag_api.shared.llm import ApproveTransfer, LLMClient
-from rag_api.shared.llm_options import origin
-from rag_api.shared.llm_policy import TransferPolicy
 from rag_shared import logs, metrics
+from rag_shared.account_state import check_readable
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.chunking import version_chunks
 from rag_shared.embed_check import Reference, load_reference, same_model_at_start
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
+from rag_shared.llm import ApproveTransfer, LLMClient
+from rag_shared.llm_options import origin
+from rag_shared.llm_policy import TransferPolicy
 from rag_shared.rate_settings import settings_path, startup_settings
 from rag_shared.rate_limits import create_limiter, watch_policy, watch_settings
 from rag_shared.policy_settings import reject_retired_env
@@ -78,13 +82,18 @@ async def _refresh_term_stats(keyword_index: KeywordIndex, every_s: float, limit
                         extra={"event": "term_stats.refresh_failed", "code": type(e).__name__})
 
 
-async def _refresh_ontology(pool, every_s: float, limit_s: float) -> None:
+async def _nothing(conn, at_start: bool = False) -> None:
+    """벡터 채널을 쓰지 않는 서버: 저장된 벡터의 모델을 볼 것이 없음."""
+
+
+async def _refresh_ontology(pool, every_s: float, limit_s: float, look_first: Callable[[Any], Awaitable[None]]) -> None:
     """온톨로지 지문을 ONTOLOGY_REFRESH_S 마다 읽어 올린 사전과 다르면 다시 올림(경계 계약 2.6). 워커 프로세스마다 돎: 사전은 프로세스 메모리.
-    실패 · 시간 초과(limit_s)여도 다음 주기에(예외 글은 남기지 않음: 종류만)."""
+    `look_first(conn)` 는 같은 주기에 먼저 볼 것(저장된 벡터의 모델). 실패 · 시간 초과(limit_s)여도 다음 주기에(예외 글은 남기지 않음: 종류만)."""
     while True:
         await asyncio.sleep(every_s)
         try:
             async with asyncio.timeout(limit_s), pool.acquire() as conn:
+                await look_first(conn)
                 await ontology.reload_if_changed(conn)
         except Exception as e:
             log.warning("사전 다시 읽기 실패, 다음 주기에 다시: %s", type(e).__name__,
@@ -166,21 +175,25 @@ async def lifespan(app: FastAPI):
         async with pool.acquire() as conn:
             if cfg.graph_backend == "age":
                 await verify_age_ready(conn, cfg.age_graph_name)
+            await check_readable(conn)
             await ontology.reload_if_changed(conn)  # 시작 때 한 번, 뒤로는 `_refresh_ontology` 가 지문을 봄
             snap = await load_app_snapshot(conn)
         embed_approval = policy.approval(app.state.llm_approval)
         if cfg.vector_channel_enabled and not await asyncio.to_thread(_embeds_as_promised, cfg, embed_reference, embed_approval, snap.active_pack):
-            embedder = ClosedEmbedder()
+            embedder, look_at_model = ClosedEmbedder(), _nothing
         else:
             raw_embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
             embedder = PolicyCheckedEmbedder(raw_embedder, cfg, approve=embed_approval)
+            look_at_model = partial(follow_stored_model, embedder=embedder, reference_sha256=embed_reference.digest) if cfg.vector_channel_enabled else _nothing
+        async with pool.acquire() as conn:
+            await look_at_model(conn, at_start=True)
         search = build_search(pool, embedder, cfg)
         await term_stats.refresh(search.keyword)
 
         def on_pack_change(new_pack: str) -> None:
             _warn_llm_egress(cfg, policy, app.state.llm_approval, new_pack)
             _warn_embed_egress(cfg, policy, app.state.llm_approval, new_pack)
-        app.state.cfg, app.state.pool = cfg, pool
+        app.state.cfg, app.state.pool, app.state.account_timeout_s = cfg, pool, cfg.db_connect_timeout_s
         app.state.split_version = partial(version_chunks, tok=tokenizer, max_tokens=cfg.embed_max_tokens)  # 신고 상세: 정리된 근거 조각
         app.state.versions = await asyncio.to_thread(app_versions, cfg)  # 답변 기록에 적음
         app.state.settings_snapshot = snap
@@ -192,6 +205,8 @@ async def lifespan(app: FastAPI):
             owned_pipe_sync = PipeSyncClient.from_config(cfg)
             app.state.pipe_sync_client = owned_pipe_sync
         app.state.engine, app.state.archive = search.engine, search.archive
+        async with pool.acquire() as conn:
+            await models.follow(app.state, conn)
         app.state.llm = llm = LLMClient(cfg, approve=policy.approval(app.state.llm_approval)) if cfg.llm_url else None
         on_pack_change(snap.active_pack)
         if llm and cfg.llm_is_local:  # 첫 답변이 모델 올리기로 20초를 넘겨 대체 응답이 되지 않게 미리 부름(4단계 검토 P2-2). 실패해도 시작
@@ -201,7 +216,7 @@ async def lifespan(app: FastAPI):
             asyncio.create_task(_refresh_term_stats(search.keyword, cfg.term_stats_refresh_s,
                                                     max(cfg.term_stats_refresh_s, cfg.db_connect_timeout_s))),
             asyncio.create_task(_refresh_ontology(pool, cfg.ontology_refresh_s,
-                                                  max(cfg.ontology_refresh_s, cfg.db_connect_timeout_s))),
+                                                  max(cfg.ontology_refresh_s, cfg.db_connect_timeout_s), look_at_model)),
             asyncio.create_task(_refresh_settings(app, pool, cfg.settings_refresh_s,
                                                   max(cfg.settings_refresh_s, cfg.db_connect_timeout_s))),
         ))

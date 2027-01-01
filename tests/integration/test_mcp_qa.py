@@ -27,8 +27,8 @@ from rag_api import main
 from rag_api.contracts.qa import QARequest
 from rag_api.audit.later import drain
 from rag_api.qa import service
-from rag_api.shared.llm import LLMClient
-from rag_api.shared.llm_policy import BASE_FIELDS
+from rag_shared.llm import LLMClient
+from rag_shared.llm_policy import BASE_FIELDS
 from rag_shared.tokenize import tokenize_ko
 
 QA = "/api/v1/qa/answers"

@@ -11,7 +11,7 @@ from test_pipeline_management import one, upload, versions
 from test_pipeline_worker import CountingEmbedder, doc as published_doc
 
 from rag_pipeline import worker
-from rag_pipeline.storage import S3OriginalStore
+from rag_pipeline.storage import OriginalStore, S3Storage
 from rag_shared.auth_context import get_auth_context
 from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.review_tasks import refresh_flags
@@ -44,7 +44,7 @@ def test_a_waiting_version_has_one_open_task_until_it_is_decided_or_replaced(tok
             await _prepare_both(owner)
             app = _make_app(app_pool)
             app.dependency_overrides[get_auth_context] = lambda: _ctx(ADMIN_UID, "ADMIN", "FIN")
-            task = worker.Worker(pipe, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer)
+            task = worker.Worker(pipe, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer)
             reason = "sensitive_dept"
 
             async def classify(job, source):
@@ -111,7 +111,7 @@ def test_a_failed_publication_leaves_no_task(tokenizer):
     async def go(s3, raw):
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pipe:
             await _prepare_both(db.owner)
-            task = worker.Worker(pipe, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer)
+            task = worker.Worker(pipe, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer)
 
             async def classify(job, source):
                 return {"doc_id": DOC, "title": "검수 제안", "doc_type": "official_policy", "source_tier": 1, "knowledge_pack": "it_service",

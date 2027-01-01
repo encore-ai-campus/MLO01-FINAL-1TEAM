@@ -35,7 +35,7 @@ from rag_shared import audit
 from rag_shared.auth_context import AuthContext, current_auth_context, repin_settings_snapshot, require_active
 from rag_shared.cleanse import reason_pii as pii
 from rag_shared.current_version import quarter  # noqa: F401
-from rag_shared.errors import NOT_ALLOWED, ApiError, ErrorDetail, error_responses
+from rag_shared.errors import ACCOUNT_403, NOT_ALLOWED, ApiError, ErrorDetail, error_responses
 from rag_shared.policy.document_view import Reader, can_view, can_view_doc_and_version
 from rag_shared.policy.permission import UPLOADS, Action, Granted, granted, permitted
 from rag_shared.policy.who import has_role
@@ -263,14 +263,14 @@ UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-dat
     400: (f"VALIDATION_FAILED: 머리말 글 값 · 업로드 사유에 {_PII_BLOCK_TEXT} 모양이 있음", IssuesError),
     401: None,
     403: "ROLE_REQUIRED: 워크플로우 정책상 허용되지 않은 역할·업로드 방식·문서 유형·보안 등급·소관 부서 · "
-         "ACCOUNT_PENDING · ACCOUNT_REJECTED · ACCOUNT_INACTIVE",
+         + ACCOUNT_403,
     404: "NOT_FOUND: mode=new_version 인데 그 문서가 없거나 볼 수 없음, 열람 부서에 들지 않은 A급 문서의 새 판",
     409: "CONFLICT: mode=new 인데 그 문서 ID가 이미 등록됐거나, 같은 문서 ID의 업로드가 처리 중이거나, 검수 대기 판이 이미 있음",
     413: "파일이 크기 상한을 넘음. 받는 도중에 끊으므로 본문 모양이 다를 수 있음",
     422: ("VALIDATION_FAILED: 입력·머리말 검사에 걸림(error.issues 에 오류 코드 목록)", IssuesError),
     429: None,
     500: None,
-    503: "SERVICE_UNAVAILABLE: 원본 S3 저장에 실패했거나, 일시 오류 재시도 후에도 PostgreSQL 접수 확정을 확인하지 못했습니다. "
+    503: "SERVICE_UNAVAILABLE: 원본 저장에 실패했거나, 일시 오류 재시도 후에도 PostgreSQL 접수 확정을 확인하지 못했습니다. "
          "마지막 커밋 응답이 유실된 경우 실제 접수가 기록되어 있을 수 있습니다. "
          "호출 한도를 확인하지 못한 경우에도 반환합니다.",
 }))
@@ -434,7 +434,7 @@ OpenedJob = Annotated[tuple[Job, dict[str, Any]], Depends(_opened_job)]
 
 JOB_ERRORS = error_responses({  # 경로 인자(job_id 문자열)뿐이라 422 는 나올 수 없음(FastAPI 가 넣는 기본 422 는 main.create_app 에서 뺌)
     401: None,
-    403: "ROLE_REQUIRED · ACCOUNT_PENDING · ACCOUNT_REJECTED · ACCOUNT_INACTIVE",
+    403: "ROLE_REQUIRED · " + ACCOUNT_403,
     404: "NOT_FOUND: 없는 job_id, 볼 수 없는 남의 job_id, 작업 결과 보관 기간(기본 90일, 회사 설정)이 지난 job_id",
     500: None, 503: None})
 JOB_EVENTS_PATH = "/admin/v1/ingestion/uploads/{job_id}/events"

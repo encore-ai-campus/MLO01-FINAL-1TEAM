@@ -16,15 +16,11 @@ from uuid import UUID
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.ontology import (
     Concept,
-    ConceptCreateRequest,
-    ConceptLevel,
     ConceptListQuery,
     ConceptListResponse,
     ConceptResponse,
     ConceptRevokeRequest,
     ConceptUpdateRequest,
-    cleaned,
-    invalid,
 )
 from rag_api.documents.admin.common import _conflict, _escape_like, _validate_grade_depts
 from rag_api.settings import departments as dept_store
@@ -32,10 +28,12 @@ from rag_api.shared.column_update import RowUpdate, update_changed
 from rag_api.shared.reasons import check_reason, normalize_reason
 from rag_shared import audit
 from rag_shared.concept_access import concept_in_view, concept_view_sql
+from rag_shared.concept_input import ConceptCreateRequest, ConceptLevel, cleaned, invalid
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader, view_sql
 from rag_shared.source_check import COMMON_DEPT, WHOLE
+from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.sql import Sql, render
@@ -78,7 +76,8 @@ NEW_CONCEPT = {"stored_related_doc_ids": [], "related_doc_ids": [], "allowed_dep
 @dataclass(frozen=True)
 class Edit:
     """쓰기 요청 묶음. `policy` · `pii_block` 은 요청에 고정한 스냅샷의 `ontology_policy` · `input_pii_policy.block_types`,
-    `limits` 는 `request_limits`."""
+    `limits` 는 `request_limits`, `view` 는
+    `document_view_permissions`."""
     pool: object
     who: Reader
     trace_id: str
@@ -86,6 +85,7 @@ class Edit:
     policy: OntologyPolicy
     pii_block: tuple[str, ...]
     limits: RequestLimitsPolicy
+    view: DocumentViewPermissions
     audit: dict = field(default_factory=dict)  # dict_update 에 더할 키(후보 승인의 task_id · origin)
 
     @property

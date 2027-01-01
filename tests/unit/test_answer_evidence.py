@@ -15,7 +15,7 @@ from rag_api.contracts.qa import QARequest
 from rag_api.knowledge_engine import term_stats
 from rag_api.qa import evidence, service
 from rag_api.qa.trail import AnswerTrail
-from rag_api.shared.llm import LLMFailed
+from rag_shared.llm import LLMFailed
 from rag_shared.policy.who import PolicyModel
 from rag_shared.policy_settings import DEFAULTS, parse_setting
 

@@ -20,7 +20,7 @@ from rag_api.qa.evidence import Piece, Question, judge
 from rag_api.qa.prompt import LLMAnswer
 from rag_api.qa.trail import AnswerTrail, number
 from rag_api.shared.config import Config
-from rag_api.shared.llm import LLMClient, LLMFailed
+from rag_shared.llm import LLMClient, LLMFailed
 from rag_shared.policy_settings import DEFAULTS, parse_setting
 
 QUESTION = "출장비 정산"

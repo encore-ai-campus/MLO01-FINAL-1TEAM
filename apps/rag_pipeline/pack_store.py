@@ -19,8 +19,9 @@ from rag_pipeline.pack_departments import map_departments, parse_map
 from rag_pipeline.pack_kind import Kind, Run
 from rag_pipeline.pack_vectors import lowest_cosine, vector_text
 from rag_pipeline.reservation_locks import LOCK_SESSION, RECONCILE_LOCK, advisory_lock
+from rag_pipeline.swap_gate import require_stored_model, writing
 from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, validate_graph_backend, verify_age_ready
-from rag_shared.embed_check import MIN_COSINE, require_model
+from rag_shared.embed_check import BATCH, MIN_COSINE, EmbeddingModelMismatch, load_reference, require_model
 from rag_shared.embedding import OpenAIEmbeddingClient
 
 DEFAULT_PACK_EMBED_TIMEOUT_S = 30.0
@@ -47,6 +48,16 @@ class Vectors:
             return await embed_law(conn, [{"embed_text": text} for text in texts], self.embedder, self.slots)
         except LawEmbeddingError as e:
             raise InstallError(str(e).removeprefix("law ")) from None
+        except EmbeddingModelMismatch as e:
+            raise InstallError(str(e)) from None
+
+
+async def _require_model(conn, reference_sha256: str) -> None:
+    try:
+        await require_stored_model(conn, reference_sha256)
+    except EmbeddingModelMismatch:
+        raise InstallError("the stored vectors come from another embedding model: set RAG_PACK_EMBED_BASE_URL and RAG_PACK_EMBED_REFERENCE_PATH"
+                           " to the model in use") from None
 
 
 async def _choose_vectors(conn, pack, embedder, slots) -> Vectors:
@@ -59,6 +70,7 @@ async def _choose_vectors(conn, pack, embedder, slots) -> Vectors:
             raise InstallError("embedding settings required for packs without vectors")
         return server
     if embedder is None:
+        await _require_model(conn, load_reference().digest)  # 팩의 벡터는 앱에 든 기준 파일의 모델이 만든 것
         return Vectors("pack (not compared: no embedding server)", pack.vectors)
     try:
         lowest = await lowest_cosine(conn, [(row, text) for text, row in pack.vectors.items()], embedder, server.slots)
@@ -96,6 +108,13 @@ async def _write_units(run: Run, kind: Kind, vectors: Vectors, pending: set[str]
 
 async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1, graph_sync: GraphSync = PgGraphSync()) -> dict:
     await _check_target(conn, target)
+    async with writing(conn) as may_write:
+        if not may_write:
+            raise InstallError("the embedding model is being changed; run the same pack again after the swap has finished")
+        return await _apply(conn, pack, embedder_factory, slots, graph_sync)
+
+
+async def _apply(conn, pack, embedder_factory, slots, graph_sync: GraphSync) -> dict:
     kind = KINDS[pack.manifest.kind]
     units = kind.units(pack)
     async with advisory_lock(conn, RECONCILE_LOCK, INSTALL_KEY, wait=True):
@@ -143,7 +162,7 @@ def _embedding_from_env(tokenizer):
     client = OpenAIEmbeddingClient(url, os.environ.get("RAG_PACK_EMBED_MODEL", "nlpai-lab/KURE-v3"), timeout_s,
                                    os.environ.get("RAG_PACK_EMBED_API_KEY") or "unused", tokenizer=tokenizer)
     try:
-        return require_model(client, os.environ.get("RAG_PACK_EMBED_REFERENCE_PATH", ""))
+        return require_model(client, os.environ.get("RAG_PACK_EMBED_REFERENCE_PATH", ""), int(os.environ.get("EMBED_BATCH_SIZE") or BATCH))
     except ValueError as e:
         raise InstallError(str(e)) from None
 
@@ -176,6 +195,8 @@ async def apply_from_env(pack, tokenizer):
     try:
         graph_sync = await _graph_sync_from_env(conn)
         needs_server = pack.vectors is None or os.environ.get("RAG_PACK_EMBED_BASE_URL")
+        if needs_server:
+            await _require_model(conn, load_reference(os.environ.get("RAG_PACK_EMBED_REFERENCE_PATH", "")).digest)
         done = await apply_pack(conn, pack, target, slots=os.environ.get("RAG_PACK_EMBED_SLOTS", "1"), graph_sync=graph_sync,
                                 embedder_factory=(lambda: _embedding_from_env(tokenizer)) if needs_server else None)
         return done | ({"unused_departments": unused} if unused else {})

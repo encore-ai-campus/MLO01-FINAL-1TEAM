@@ -1,251 +1,192 @@
-"""저장소 포트(`OriginalStore` · `ArchiveStore` · `LawRawStore`)의 메모리 가짜 구현. 단위 · 통합 시험 공용."""
+"""메모리 저장소(`Storage` 구현 하나)와, 실제 공간의 규칙(`OriginalStore` · `ArchiveStore` · `LawRawStore`)을 그 위에 얹은 시험용. 단위 · 통합 시험 공용."""
 import hashlib
+import io
 import uuid
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-from time import monotonic
+from pathlib import Path
+from threading import Lock
 from typing import Any
-from uuid import UUID
 
 from rag_pipeline.storage import (
-    StorageAddressError,
-    StorageContentError,
+    ArchiveStore,
+    LawRawStore,
+    OriginalStore,
+    Storage,
+    StorageAccessError,
     StorageNotFoundError,
+    StorageRequestError,
+    StoredVersion,
     UploadReservation,
     VersionRef,
-    archive_key,
-    archive_uri,
     original_key,
-    original_uri,
-    parse_s3_uri,
-    same_archive_uri,
 )
-
-
-def _parse_ref(ref: VersionRef, expected_bucket: str, label: str) -> str:
-    try:
-        bucket, key = parse_s3_uri(ref.uri)
-    except ValueError as exc:
-        raise StorageAddressError(str(exc)) from None
-    if bucket != expected_bucket or not ref.version_id or ref.version_id == "null":
-        raise StorageAddressError(f"{label} URI bucket or version differs")
-    return key
+from rag_pipeline.storage.ports import OpenedVersion
 
 
 @dataclass
-class _StoredOriginal:
-    version_id: str
+class _Held:
+    stored: StoredVersion
     data: bytes
-    sha256: str
-    reservation: UploadReservation
-    modified_at: datetime
     listed: bool = True
 
 
-class MemoryOriginalStore:
-    """`OriginalStore` 포트의 메모리 가짜.
+class MemoryStorage(Storage):
+    """`fail` 에 `"put" | "open" | "find" | "list" | "check"` 로 예외를 넣어 오류 경로를 시험한다."""
 
-    `fail` 사전에 `"put" | "read" | "has_version" | "versions" | "find_reserved" | "check"` 키로 예외를 넣어 오류 경로를 시험한다.
-    """
-
-    def __init__(self, bucket: str = "raw", *, versioning_enabled: bool = True) -> None:
-        self.bucket = bucket
-        self.versioning_enabled = versioning_enabled
-        self.closed = False
+    def __init__(self, url: str = "s3://memory", *, versions: bool = True, lock: bool = True) -> None:
+        self.url, self.features = url, {"create_once", "checksum", *(("versions", "pins") if versions else ()), *(("lock",) if lock else ())}
+        self.held: dict[str, list[_Held]] = {}  # 오래된 것부터
         self.fail: dict[str, Exception] = {}
-        self.stored: list[dict[str, Any]] = []
-        self._versions: dict[str, list[_StoredOriginal]] = {}
+        self.closed = False
         self._clock = datetime(2026, 12, 2, tzinfo=timezone.utc)
+        self._one = Lock()
+
+    def _raise(self, name: str) -> None:
+        if exc := self.fail.get(name):
+            raise exc
+
+    def supports(self, feature) -> bool:
+        self._raise("check")
+        return feature in self.features
+
+    def check(self) -> None:
+        self._raise("check")
 
     def close(self) -> None:
         self.closed = True
 
-    def check(self) -> None:
-        if exc := self.fail.get("check"):
-            raise exc
-        if not self.versioning_enabled:
-            raise RuntimeError(f"원천 버킷 {self.bucket} 의 버전 관리가 켜져 있지 않습니다(Status=None)")
-
-    def put(
-        self,
-        doc_id: str,
-        data: bytes,
-        *,
-        intake_id: str = "",
-        uploaded_by: str = "",
-        version_id: str | None = None,
-        modified_at: datetime | None = None,
-    ) -> VersionRef:
-        sha = hashlib.sha256(data).hexdigest()
-        reservation = UploadReservation(intake_id=intake_id, uploaded_by=uploaded_by, size=len(data), sha256=sha)
-        if modified_at is None:
+    def put(self, key, body, sha256, *, media_type, tag=None, notes=None, create_once=False, lock_until=None):
+        self._raise("put")
+        data = body.read_bytes() if isinstance(body, Path) else body
+        if hashlib.sha256(data).hexdigest() != sha256:
+            raise StorageRequestError("Body checksum differs", definitive_put_failure=True)
+        if lock_until and "lock" not in self.features:
+            raise StorageRequestError("No lock here", definitive_put_failure=True)
+        with self._one:
+            if create_once and self.held.get(key):
+                return None
             self._clock += timedelta(seconds=1)
-            ts = self._clock
-        else:
-            ts = modified_at
-        vid = version_id or uuid.uuid4().hex
-        uri = original_uri(self.bucket, doc_id)
-        self._versions.setdefault(doc_id, []).append(_StoredOriginal(vid, data, sha, reservation, ts))
-        self.stored.append({
-            "doc_id": doc_id,
-            "key": original_key(doc_id),
-            "uri": uri,
-            "version_id": vid,
-            "data": data,
-            "sha256": sha,
-            "reservation": reservation,
-        })
-        return VersionRef(uri, vid)
+            version_id = uuid.uuid4().hex if "versions" in self.features else "null"
+            stored = StoredVersion(key, version_id, len(data), self._clock, tag, dict(notes or {}), sha256, lock_until, media_type)
+            kept = self.held.setdefault(key, []) if "versions" in self.features else self.held.__setitem__(key, []) or self.held[key]
+            kept.append(_Held(stored, data))
+        return version_id
+
+    def bring(self, version, body, sha256):
+        self._raise("put")
+        with self._one:
+            held = self.held.setdefault(version.key, [])
+            if not any(h.stored.version_id == version.version_id for h in held):
+                held.append(_Held(replace(version, size=len(body), sha256=sha256), body))
+                held.sort(key=lambda h: h.stored.modified)
+
+    def _one_held(self, key, version_id) -> _Held:
+        for held in reversed(self.held.get(key, ())):
+            if version_id in (None, held.stored.version_id):
+                return held
+        raise StorageNotFoundError(f"Missing {key} {version_id}")
+
+    @contextmanager
+    def open(self, key, version_id=None):
+        self._raise("open")
+        held = self._one_held(key, version_id)
+        yield OpenedVersion(held.stored, io.BytesIO(held.data).read)
+
+    def find(self, key, version_id=None):
+        try:
+            self._raise("find")
+            return self._one_held(key, version_id).stored
+        except StorageNotFoundError:
+            return None
+
+    def versions(self, key):
+        self._raise("list")
+        yield from sorted((h.stored for h in reversed(self.held.get(key, ())) if h.listed), key=lambda v: v.modified, reverse=True)
+
+    def scan(self, folder="", *, with_leftovers=False):
+        for key in sorted(self.held):
+            if key.startswith(folder):
+                yield from self.versions(key)
+
+    def delete(self, versions):
+        for version in versions:
+            left = [h for h in self.held.get(version.key, ()) if h.stored.version_id != version.version_id]
+            if version.locked_until and version.locked_until > datetime.now(timezone.utc):
+                raise StorageAccessError("locked")
+            self.held[version.key] = left
+            if not left:
+                del self.held[version.key]
+
+
+def prepare_folder(root: Path, space: str) -> Path:
+    """설치하는 사람이 하는 일(apps/rag_pipeline/storage/README.md)."""
+    (root / ".staging").mkdir(parents=True)
+    (root / ".rag-store").write_text(f"{space}\n시험 설치\n", encoding="utf-8")
+    return root
+
+
+class _InMemory:
+    """공간의 규칙은 실제 것이고 저장소만 메모리."""
+
+    storage: MemoryStorage
+
+    @property
+    def fail(self) -> dict[str, Exception]:
+        return self.storage.fail
+
+    @property
+    def closed(self) -> bool:
+        return self.storage.closed
+
+
+class MemoryOriginalStore(_InMemory, OriginalStore):
+    def __init__(self, bucket: str = "raw", *, versioning_enabled: bool = True) -> None:
+        super().__init__(MemoryStorage(f"s3://{bucket}", versions=versioning_enabled))
+        self.bucket = bucket
+        self.stored: list[dict[str, Any]] = []  # 받은 차례대로
+
+    def put(self, doc_id: str, data: bytes, *, intake_id: str = "", uploaded_by: str = "") -> VersionRef:
+        sha256 = hashlib.sha256(data).hexdigest()
+        return self.put_version(doc_id, UploadReservation(intake_id, uploaded_by, len(data), sha256), data, sha256)
 
     def put_version(self, doc_id: str, reservation: UploadReservation, data: bytes, sha256: str) -> VersionRef:
-        if exc := self.fail.get("put"):
-            raise exc
-        if hashlib.sha256(data).hexdigest() != sha256:
-            raise StorageContentError("Original checksum differs")
-        ref = self.put(doc_id, data, intake_id=reservation.intake_id, uploaded_by=reservation.uploaded_by)
-        self.stored[-1]["reservation"] = reservation  # 받은 그대로(파일 종류)
+        ref = super().put_version(doc_id, reservation, data, sha256)
+        self.stored.append({"doc_id": doc_id, "key": original_key(doc_id), "uri": ref.uri, "version_id": ref.version_id,
+                            "data": data, "sha256": sha256, "reservation": reservation})
         return ref
 
-    def read_version(self, ref: VersionRef, expected_sha256: str) -> bytes:
-        if exc := self.fail.get("read"):
-            raise exc
-        key = _parse_ref(ref, self.bucket, "Original")
-        doc_id = key.removesuffix(".md") if key.endswith(".md") else key
-        for entry in self._versions.get(doc_id, ()):
-            if entry.version_id == ref.version_id:
-                if hashlib.sha256(entry.data).hexdigest() != expected_sha256:
-                    raise StorageContentError("Original checksum differs")
-                return entry.data
-        raise StorageNotFoundError(f"Missing version {ref.version_id}")
-
-    def has_version(self, doc_id: str, version_id: str) -> bool:
-        if exc := self.fail.get("has_version"):
-            if isinstance(exc, StorageNotFoundError):
-                return False
-            raise exc
-        if not version_id or version_id == "null":
-            return False
-        return any(entry.version_id == version_id for entry in self._versions.get(doc_id, ()))
-
-    def versions(self, doc_id: str) -> list[str]:
-        if exc := self.fail.get("versions"):
-            raise exc
-        listed = [e for e in reversed(self._versions.get(doc_id, ())) if e.listed]
-        return [e.version_id for e in sorted(listed, key=lambda e: e.modified_at, reverse=True)]
-
-    def find_reserved(
-        self,
-        doc_id: str,
-        reservation: UploadReservation,
-        *,
-        deadline: float | None = None,
-    ) -> VersionRef | None:
-        if exc := self.fail.get("find_reserved"):
-            raise exc
-        newest: str | None = None
-        ambiguous = False
-        for entry in reversed(self._versions.get(doc_id, ())):
-            if deadline is not None and monotonic() >= deadline:
-                raise TimeoutError("Reservation comparison timed out")
-            if not entry.listed:
-                continue
-            if entry.reservation.intake_id != reservation.intake_id:
-                continue
-            if (
-                entry.reservation.uploaded_by != reservation.uploaded_by
-                or reservation.size is None
-                or len(entry.data) != reservation.size
-                or hashlib.sha256(entry.data).hexdigest() != reservation.sha256
-            ):
-                ambiguous = True
-                continue
-            if newest is None:
-                newest = entry.version_id
-        if ambiguous:
-            raise StorageContentError("Reserved object identity, size or checksum differs")
-        return VersionRef(original_uri(self.bucket, doc_id), newest) if newest is not None else None
+    def _held(self, doc_id: str, version_id: str) -> _Held:
+        return next(h for h in self.storage.held[original_key(doc_id)] if h.stored.version_id == version_id)
 
     def hide_from_listing(self, doc_id: str, version_id: str) -> None:
-        for entry in self._versions.get(doc_id, ()):
-            if entry.version_id == version_id:
-                entry.listed = False
+        self._held(doc_id, version_id).listed = False
+
+    def set_modified(self, doc_id: str, version_id: str, at: datetime) -> None:
+        held = self._held(doc_id, version_id)
+        held.stored = replace(held.stored, modified=at)
 
     def remove_version(self, doc_id: str, version_id: str) -> None:
-        if doc_id in self._versions:
-            self._versions[doc_id] = [e for e in self._versions[doc_id] if e.version_id != version_id]
+        self.storage.delete([self._held(doc_id, version_id).stored])
 
     def clear_versions(self, doc_id: str) -> None:
-        self._versions.pop(doc_id, None)
+        self.storage.held.pop(original_key(doc_id), None)
 
     def raw_bytes(self, doc_id: str, index: int = 0) -> bytes:
-        return self._versions[doc_id][index].data
+        return self.storage.held[original_key(doc_id)][index].data
 
 
-class MemoryArchiveStore:
-    """`ArchiveStore` 포트의 메모리 가짜."""
-
+class MemoryArchiveStore(_InMemory, ArchiveStore):
     def __init__(self, bucket: str = "archive", *, versioning_enabled: bool = True) -> None:
+        super().__init__(MemoryStorage(f"s3://{bucket}", versions=versioning_enabled))
         self.bucket = bucket
-        self.versioning_enabled = versioning_enabled
-        self.closed = False
-        self.fail: dict[str, Exception] = {}
-        self._objects: dict[tuple[str, str], bytes] = {}
-        self._latest: dict[str, str] = {}
-
-    def close(self) -> None:
-        self.closed = True
-
-    def matches_uri(self, version_id: str | UUID, uri: str | None) -> bool:
-        return same_archive_uri(uri, self.bucket, version_id)
-
-    def check(self) -> None:
-        if exc := self.fail.get("check"):
-            raise exc
-        if not self.versioning_enabled:
-            raise RuntimeError("CHUNK_ARCHIVE_BUCKET must have versioning enabled")
-
-    def put_once(self, version_id: str | UUID, data: bytes, sha256: str) -> VersionRef | None:
-        if exc := self.fail.get("put"):
-            raise exc
-        if hashlib.sha256(data).hexdigest() != sha256:
-            raise StorageContentError("Archive checksum differs")
-        key = archive_key(version_id)
-        uri = archive_uri(self.bucket, version_id)
-        if key in self._latest:
-            return None
-        vid = uuid.uuid4().hex
-        self._objects[(key, vid)] = data
-        self._latest[key] = vid
-        return VersionRef(uri, vid)
-
-    def latest_ref(self, version_id: str | UUID) -> VersionRef:
-        if exc := self.fail.get("latest_ref"):
-            raise exc
-        key = archive_key(version_id)
-        existing_ver = self._latest.get(key)
-        if not existing_ver:
-            raise StorageNotFoundError(f"Missing archive key {key}")
-        return VersionRef(archive_uri(self.bucket, version_id), existing_ver)
-
-    def read_pinned(self, ref: VersionRef, expected_sha256: str) -> bytes:
-        if exc := self.fail.get("read"):
-            raise exc
-        key = _parse_ref(ref, self.bucket, "Archive")
-        data = self._objects.get((key, ref.version_id))
-        if data is None:
-            raise StorageNotFoundError(f"Missing archive version {ref.version_id}")
-        if hashlib.sha256(data).hexdigest() != expected_sha256:
-            raise StorageContentError("Archive object identity or checksum differs")
-        return data
 
 
-class MemoryLawRawStore:
-    """`LawRawStore` 포트의 메모리 가짜."""
-
+class MemoryLawRawStore(_InMemory, LawRawStore):
     def __init__(self) -> None:
-        self.objects: dict[str, bytes] = {}
+        super().__init__(MemoryStorage("s3://law"))
 
-    def put_once(self, key: str, data: bytes) -> str | None:
-        return f"s3://law/{key}" if self.objects.setdefault(key, data) == data else None
-
-    def close(self) -> None: ...
+    @property
+    def objects(self) -> dict[str, bytes]:
+        return {key: held[-1].data for key, held in self.storage.held.items()}

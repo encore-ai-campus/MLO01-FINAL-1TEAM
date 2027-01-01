@@ -18,7 +18,7 @@ from rag_api.contracts.common import Status, discoverable_notices, version_badge
 from rag_api.contracts.qa import (Answered, ConflictClause, ConversationTurn, Evidence, Excerpt, FallbackExcerpts, GuideNotice,
                                   InsufficientEvidence, QARequest, ScheduledNotice, Sentence)
 from rag_api.documents.service import denial_detail
-from rag_api.knowledge_engine import term_stats
+from rag_api.knowledge_engine import ranking, term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import GraphQuery, RetrievalQuery, RetrievalResult, RetrievedChunk
 from rag_api.qa.cited_values import ground
@@ -33,6 +33,8 @@ from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
 from rag_shared import metrics
 from rag_shared.current_version import today_kst
+from rag_shared.llm import LLMClient, LLMFailed
+from rag_shared.llm_policy import BASE_FIELDS, InputScope
 from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.policy_settings.answer_evidence import AnswerEvidence
@@ -41,8 +43,6 @@ from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.policy_settings.search_tuning import SearchTuning
 from rag_shared.source_check import COMMON_DEPT
-from rag_api.shared.llm import LLMClient, LLMFailed
-from rag_api.shared.llm_policy import BASE_FIELDS, InputScope
 from rag_shared.tokenize import tokenize_ko
 
 log = logging.getLogger(__name__)
@@ -94,6 +94,7 @@ class QASettings:
     evidence: AnswerEvidence  # 근거가 충분한지의 기준값, 넘기는 근거 수, 관련 법령의 하한
     texts: AnswerTexts
     tuning: SearchTuning
+    ranker: ranking.Ranker | None = None  # 회사가 고른 `ranking` 모델(`model_ranking.champion`). None 이면 규칙의 차례
 
 
 async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, settings: QASettings, req: QARequest,
@@ -201,7 +202,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     async def look(kind: str, text: str, asked: Question, **options) -> tuple[RetrievalResult, Judged]:
         """한 번 찾고 근거가 부족한지 판정."""
         with trail.timed("retrieve"):
-            found = await engine.retrieve(RetrievalQuery(text, strategy, doc_ids=doc_ids, gate=gate, tuning=settings.tuning, **options), who, today=today)
+            found = await engine.retrieve(RetrievalQuery(text, strategy, doc_ids=doc_ids, gate=gate, tuning=settings.tuning, ranker=settings.ranker, **options), who, today=today)
         judged = judge(found, asked, stats, settings.evidence)
         trail.attempts.append(Attempt(kind, strategy, found, judged))
         return found, judged

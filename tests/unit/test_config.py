@@ -104,7 +104,8 @@ def limits_env(tmp_path, **limits):
     data.update(limits)
     path = tmp_path / "limits.yaml"
     path.write_text(yaml.safe_dump(data))
-    return {**os.environ, "PYTHONPATH": str(Path(__file__).parents[2] / "apps"), "RAG_API_LIMITS_FILE": str(path)}
+    return {**os.environ, "PYTHONPATH": str(Path(__file__).parents[2] / "apps"), "RAG_API_LIMITS_FILE": str(path),
+            "EMBED_BASE_URL": "http://127.0.0.1:1/v1"}  # 하위 프로세스에는 tests/conftest.py 의 막음이 걸리지 않음
 
 
 # 앱 시작(lifespan 첫머리, DB 에 붙기 전)까지만 돌려 봄: 설정 파일이 틀리면 여기서 멈춤

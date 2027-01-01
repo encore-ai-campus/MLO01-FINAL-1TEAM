@@ -21,6 +21,8 @@ from test_documents import HEAD, Engine, Pool, version
 from test_ingestion import DOC, URL, make_app, upload, who
 from test_qa import CASE_STATUS, DEPTS, QA_DEPTS, RULES, FakeEngine
 
+pytestmark = pytest.mark.usefixtures("open_accounts")
+
 QA = "/api/v1/qa/answers"
 NEW_DOC = DOC.replace("IT-FIN-008", "IT-FIN-010")
 

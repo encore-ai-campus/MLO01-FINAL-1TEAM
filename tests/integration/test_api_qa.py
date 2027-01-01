@@ -13,7 +13,7 @@ from test_retrieve import ALL_EMP
 
 from rag_api.audit.later import drain
 from rag_api.qa.evidence import Judged
-from rag_api.shared.llm import LLMClient
+from rag_shared.llm import LLMClient
 from rag_shared.tokenize import tokenize_ko
 
 QUESTION = "출장비 정산 기준을 알려 주세요"

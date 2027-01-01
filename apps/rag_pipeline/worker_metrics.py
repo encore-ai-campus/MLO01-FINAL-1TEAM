@@ -12,6 +12,7 @@ from rag_pipeline.chunk_history import NONCURRENT_DOCS_SQL
 from rag_pipeline.config import Config
 from rag_shared import metrics
 from rag_shared.current_version import KST, current_predicate, today_kst
+from rag_pipeline.swap_gate import IN_PROGRESS
 from rag_shared.policy_settings import read_policy
 from rag_shared.review_cycle import add_months, review_overdue, reviewed_before
 from rag_shared.sql import render
@@ -25,7 +26,8 @@ TASK_TYPES = ("doc_classify", "quarterly_overdue", "knowledge_candidate", "dict_
 TASKS_SQL = "SELECT task_type, count(*) FROM review_task WHERE status = 'pending' GROUP BY task_type"
 # 팩 설치의 기록은 이름에 팩의 해시가 들어가 `other` 로 모음(가장 최근 것)
 CHECKPOINTS_SQL = """
-SELECT CASE WHEN pipeline_name IN ('retag', 'dictionary-applied') THEN pipeline_name ELSE 'other' END,
+SELECT CASE WHEN pipeline_name IN ('retag', 'dictionary-applied', 'llm_candidates', 'embedding-swap') THEN pipeline_name
+            WHEN starts_with(pipeline_name, 'parquet_archive_') THEN 'archive_quarters' ELSE 'other' END,
        extract(epoch FROM now() - max(last_processed_at))::float8
 FROM pipeline_checkpoint GROUP BY 1
 """
@@ -34,7 +36,9 @@ COUNTS_SQL = """
 SELECT (SELECT coalesce(extract(epoch FROM now() - min(created_at)), 0)::float8 FROM pipeline_job WHERE job_status = 'pending') AS oldest_pending_s,
        (SELECT count(*) FROM pipeline_job
         WHERE job_status = 'processing' AND locked_at < now() - make_interval(mins => $1)) AS stuck,
-       (SELECT count(*) FROM document WHERE is_admin_review_needed) AS pending_review
+       (SELECT count(*) FROM document WHERE is_admin_review_needed) AS pending_review,
+       (SELECT extract(epoch FROM now() - (metadata_json->>'stopped_at')::timestamptz)::float8 FROM pipeline_checkpoint
+        WHERE pipeline_name = 'embedding-swap' AND metadata_json->>'status' = ANY($2)) AS swap_s
 """
 # documents.md 5절: 포인터가 active 가 아닌 판을 가리킴 · 현행 청크가 없음 · 현행이 아닌 판의 청크가 대조 주기($1 초)를 넘겨 남음
 INCONSISTENT_SQL = f"""
@@ -67,7 +71,7 @@ async def read_counts(pool, *, stale_minutes: int, period_s: float) -> dict:
     async with pool.acquire() as conn:
         return {"queue": dict.fromkeys(QUEUE_STATUSES, 0) | dict(await conn.fetch(QUEUE_SQL)),
                 "checkpoint_age_s": dict(await conn.fetch(CHECKPOINTS_SQL)),
-                **await conn.fetchrow(COUNTS_SQL, stale_minutes),
+                **await conn.fetchrow(COUNTS_SQL, stale_minutes, list(IN_PROGRESS)),
                 "review_tasks": dict.fromkeys(TASK_TYPES, 0) | dict(await conn.fetch(TASKS_SQL)),
                 "inconsistent": await conn.fetchval(INCONSISTENT_SQL, period_s)}
 

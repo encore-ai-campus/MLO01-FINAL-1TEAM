@@ -14,7 +14,7 @@ from rag_api.contracts.common import ApiError
 from rag_api.contracts.policies import (PolicyItem, PolicyListResponse, PolicySyncDetails, PolicyUpdateRequest,
                                         PolicyUpdateResponse)
 from rag_api.documents.admin.common import _conflict
-from rag_api.settings import policy_names
+from rag_api.settings import models, policy_names
 from rag_api.settings.account_lock import current_actor, lock_accounts
 from rag_api.settings.pipe_sync import sync_pipe
 from rag_api.settings.policy_names import PERMISSION_KEYS
@@ -164,6 +164,7 @@ async def _prepare(conn, key: str, after: dict, ctx: AuthContext) -> None:
             raise not_editable()
     await policy_names.check_depts(conn, key, after)
     await policy_names.check_roles(conn, key, after)
+    await models.check_saved(conn, key, after)
     if key == "roles":  # 저장이 뒤에서 막히면 함께 되돌아감
         await conn.execute(_ADD_ROLES_SQL, [name.lower() for name in after["roles"]])
 
@@ -187,4 +188,7 @@ async def update_policy(app, key: str, body: PolicyUpdateRequest, ctx: AuthConte
     if key in PIPE_KEYS:  # 워커는 다음 작업부터 읽어 이 확인에 넣지 않음
         pipe_state = await sync_pipe(getattr(app.state, "pipe_sync_client", None), "reload", after_version, key)
     details = PolicySyncDetails(app="synced" if in_use else "stale", pipe=pipe_state)
-    return PolicyUpdateResponse(key=key, value=after, version=after_version, sync_details=details)
+    saved = PolicyUpdateResponse(key=key, value=after, version=after_version, sync_details=details)
+    if in_use and (warnings := models.not_used(app.state, key)):
+        saved.warnings = warnings
+    return saved

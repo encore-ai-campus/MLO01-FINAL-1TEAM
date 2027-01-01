@@ -20,12 +20,14 @@ from rag_shared.current_version import KST, kst_range_unconvertible
 from rag_shared.policy.document_view import reader
 from rag_shared.policy_settings import DEFAULTS, parse_setting
 
+pytestmark = pytest.mark.usefixtures("open_accounts")
+
 NOW = datetime(2026, 12, 20, 3, tzinfo=UTC)
 LIMITS = DEFAULTS["request_limits"]
 ADMIN = UUID(int=1)
 OWN = UUID(int=999)
-Q4 = (datetime(2026, 10, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC))
-Q1 = (datetime(2027, 1, 1, tzinfo=UTC), datetime(2027, 4, 1, tzinfo=UTC))
+Q4 = (datetime(2026, 10, 1, tzinfo=KST), datetime(2027, 1, 1, tzinfo=KST))
+Q1 = (datetime(2027, 1, 1, tzinfo=KST), datetime(2027, 4, 1, tzinfo=KST))
 LIST, EXPORT = "/admin/v1/audit-logs", "/admin/v1/audit-logs/export"
 
 
@@ -162,24 +164,24 @@ def test_cursor_round_trip_shape_and_window():
         assert exc.value.extra == {"field": "cursor"}
 
 
-def test_outside_field_uses_attached_utc_quarters_only():
+def test_outside_field_uses_attached_quarters_only():
     def field(start, end, ranges=(Q4, Q1), now=NOW):
         kept = (min(lo for lo, _ in ranges), max(hi for _, hi in ranges)) if ranges else None
         return view.outside_field(kept, list(ranges), (start, end), now)
 
     end_of_today = datetime(2026, 12, 20, 15, tzinfo=UTC)  # NOW 의 KST 내일 00:00
-    kst_oct_first = datetime(2026, 9, 30, 15, tzinfo=UTC)
-    assert field(kst_oct_first, end_of_today) == "from"  # 앞 9시간이 PG 밖
+    assert field(Q4[0] - timedelta(days=1), end_of_today) == "from"
+    assert field(Q4[0], end_of_today, ranges=((datetime(2026, 10, 1, tzinfo=UTC), Q4[1]),)) == "from"  # 앞 9시간이 비면 첫날은 PG 밖
     assert field(Q4[0], end_of_today) is None
     assert field(Q4[0], datetime(2026, 12, 21, 15, tzinfo=UTC)) == "to"  # 미래 날짜(KST 내일)
     jan = datetime(2027, 2, 1, tzinfo=UTC)
     assert field(datetime(2026, 12, 20, tzinfo=UTC), datetime(2027, 1, 10, tzinfo=UTC), now=jan) is None  # 분기 걸침
     assert field(datetime(2026, 12, 20, tzinfo=UTC), datetime(2027, 1, 10, tzinfo=UTC), ranges=(Q4,), now=jan) == "to"
     assert field(datetime(2027, 1, 5, tzinfo=UTC), datetime(2027, 1, 10, tzinfo=UTC), ranges=(Q4,), now=jan) == "from"
-    year_ago = datetime(2026, 1, 1, tzinfo=UTC)  # 지금 분기와 앞 3분기
+    year_ago = datetime(2026, 1, 1, tzinfo=KST)  # 지금 분기와 앞 3분기
     assert field(year_ago, end_of_today, ranges=((year_ago, Q4[0]), Q4)) is None
     # 보이는 범위 = 실제 PG 보관(계획 1.4): 이관 전이라 5번째 분기가 붙어 있으면 보이고, 떼어 내면 from
-    fifth = datetime(2025, 10, 1, tzinfo=UTC)
+    fifth = datetime(2025, 10, 1, tzinfo=KST)
     assert field(fifth, end_of_today, ranges=((fifth, Q4[0]), Q4)) is None
     assert field(fifth, end_of_today, ranges=((year_ago, Q4[0]), Q4)) == "from"
     assert field(Q4[0], end_of_today, ranges=()) == "from"  # 정규 파티션 없음
@@ -246,7 +248,7 @@ def test_query_errors_carry_field_and_skip_db():
                           ({"from": "2026-12-01", "to": "2026-12-02", "cursor": "x|y"}, "cursor"),
                           ({"from": "2026-12-01", "to": "2026-12-02", "action": "doc_reject", "reason": "role_required"}, "reason"),
                           ({"from": "2025-12-01", "to": "2026-12-02"}, "to"),
-                          ({"from": "2026-10-01", "to": "2026-12-02"}, "from")):
+                          ({"from": "2026-09-30", "to": "2026-12-02"}, "from")):
         res = request(app_with(conn), "GET", LIST, params=params)
         assert (res.status_code, res.json()["error"]["field"]) == (422, field), (params, res.text)
     res = request(app_with(conn), "GET", EXPORT, params={"from": "2026-12-01", "to": "2026-12-02", "reason": "x"})

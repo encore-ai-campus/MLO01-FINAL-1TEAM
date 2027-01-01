@@ -102,7 +102,7 @@ def test_chunk_history_migrate_prepare_chunks_keeps_over_255_legacy_title_on_arc
         "doc_version": "v1.0",
         "raw_markdown": f"---\ndoc_id: MIG-001\ntitle: \"{long_title}\"\n---\n# 본문\n내용\n",
         "pii_purged_at": None,
-        "chunk_archive_uri": archive_uri("archive-bkt", vid),
+        "chunk_archive_uri": archive_uri(vid),
         "chunk_archive_version_id": "v-obj-1",
         "chunk_archive_sha256": "a" * 64,
     }

@@ -14,7 +14,7 @@ from rag_api.contracts.common import trace_id
 from rag_api.contracts.ontology_candidates import CandidateResponse
 from rag_api.ontology_requests import service
 from rag_api.ontology_requests.contracts import ChangeRequest, MineQuery, MineResponse, RequestableConceptList
-from rag_shared.errors import ApiError, error_responses
+from rag_shared.errors import ACCOUNT_403, ApiError, error_responses
 from rag_shared.policy.who import has_role
 from rag_shared.policy_settings import request_policy, request_reader
 
@@ -36,8 +36,7 @@ async def require_requester(request: Request, ctx: Annotated[AuthContext, Depend
 Requester = Annotated[AuthContext, Depends(require_requester)]
 router = APIRouter(dependencies=[Depends(require_enabled), Depends(_no_store)])
 REQUESTS = "/ontology/requests"
-_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ACCOUNT_INACTIVE: 막힌 계정 · "
-        "ROLE_REQUIRED: 사전 변경 요청 권한 필요")
+_403 = ACCOUNT_403 + " · ROLE_REQUIRED: 사전 변경 요청 권한 필요"
 _READ = {401: None, 403: _403, 404: "NOT_FOUND: 사전 변경 요청을 끔", 422: None, 500: None, 503: None}
 
 

@@ -1,4 +1,5 @@
 """정해진 시각 작업(pipeline.md §8). 실행: `python -m rag_pipeline.jobs <이름>`"""
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import contextmanager
@@ -6,6 +7,7 @@ from dataclasses import dataclass, field
 
 import asyncpg
 
+from rag_pipeline.config import Config
 from rag_shared.policy_settings import read_policy
 
 log = logging.getLogger(__name__)
@@ -23,6 +25,24 @@ async def job_setting(conn, key: str):
         raise JobConfigError(f"{key} 설정 값이 틀립니다") from None
 
 
+def job_config() -> Config:
+    """저장소를 쓰는 작업의 환경 변수."""
+    try:
+        return Config.from_env()
+    except KeyError as e:
+        raise JobConfigError(f"{e.args[0]} 이 없습니다") from None
+    except ValueError as e:
+        raise JobConfigError(str(e)) from None
+
+
+async def check_or_config_error(store) -> None:
+    """저장소가 스스로 보는 것(폴더의 표시 파일 · 하드 링크)이 틀리면 다시 해도 같음. 닿지 않는 것은 그대로 올려 실패로."""
+    try:
+        await asyncio.to_thread(store.check)
+    except RuntimeError as e:
+        raise JobConfigError(str(e)) from None
+
+
 def job_lock(name: str) -> str:
     """같은 작업이 둘 돌지 않게 하는 잠금의 이름(`RECONCILE_LOCK`)."""
     return f"scheduled-job:{name}"
@@ -33,7 +53,10 @@ class Tally:
     """작업이 도는 동안 채움: 시간 상한에 걸려도 그때까지 한 일이 결과 줄에 남음."""
     done: int = 0
     failed: int = 0
+    remaining: int | None = None  # 시간이 다 되어 보지 못하고 남은 판과 접수(퇴사자 폐기)
+    held_feedback: int | None = None  # 처리가 끝나지 않아 분기 이관이 남겨 둔 신고
     docs: set[str] = field(default_factory=set)  # 다시 매기며 청크를 고친 문서
+    more: dict[str, object] = field(default_factory=dict)  # 결과 줄에 더 적을 것(이름 → 수나 까닭). 글 · 용어 · 번호는 넣지 않음
 
     def retagged(self, row: Mapping, written: int) -> None:
         """판 하나(`retag_one` 에 준 행)에서 고친 청크 수."""

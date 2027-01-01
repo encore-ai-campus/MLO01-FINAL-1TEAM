@@ -6,6 +6,7 @@ from pydantic import model_validator
 from rag_shared.policy.who import PolicyModel, check_unique
 
 FeedbackState = Literal["open", "in_review", "resolved", "dismissed"]  # answer_feedback.review_status CHECK(계약 값)
+HANDLED = ("resolved", "dismissed")  # 누군가 처리한 상태
 START_STATE = "open"  # 신고는 늘 open 으로 들어옴(DB 기본값)
 
 
@@ -16,6 +17,14 @@ class FeedbackPolicy(PolicyModel):
     }
     final_states: tuple[FeedbackState, ...] = ("resolved", "dismissed")
     golden_export_levels: tuple[Literal["C", "D"], ...] = ("C", "D")  # A 제외는 ①, B 는 보안 회신 전이라 좁히기만
+
+    def ended(self, status: str) -> bool:
+        """더 갈 곳이 없는 상태도 끝난 것."""
+        return status in self.final_states or not self.transitions.get(status)
+
+    def unhandled(self, status: str) -> bool:
+        """아직 아무도 끝내지 않은 신고. `ended` 의 반대가 아님: 회사가 다시 열 수 있게 한 처리 완료도 처리한 것."""
+        return status not in HANDLED and not self.ended(status)
 
     @model_validator(mode="after")
     def check_table(self):

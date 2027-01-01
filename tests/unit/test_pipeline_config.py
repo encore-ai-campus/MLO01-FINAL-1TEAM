@@ -23,6 +23,7 @@ def env(monkeypatch):
     for name in (*COUNTS, "PIPELINE_EMBED_TIMEOUT_S"):
         monkeypatch.delenv(name, raising=False)
     for name, value in {"DATABASE_URL": "postgresql://unused/x", "RAW_BUCKET": "raw",
+                        "EMBED_BASE_URL": "http://127.0.0.1:1/v1",  # 시작할 때 모델을 확인하러 부름: 닿지 않으면 그대로 시작함
                         "EMBED_TOKENIZER_PATH": tiny_tokenizer_path(), "EMBED_TOKENIZER_SHA256": tiny_tokenizer_sha256()}.items():
         monkeypatch.setenv(name, value)
     return monkeypatch
@@ -246,6 +247,7 @@ def _setup_pipeline_lifespan(env, pool: _StubPool) -> None:
     env.setattr(pipeline_main.asyncpg, "create_pool", create_pool)
     env.setattr(pipeline_main, "create_limiter", fake_limiter)
     env.setattr(pipeline_main, "load_pipe_snapshot", fake_snapshot)
+    env.setattr(pipeline_main, "check_readable", verify)
 
 
 def test_pipeline_app_lifespan_checks_original_store_with_timeout(env):
@@ -369,6 +371,14 @@ def test_chunk_history_migrate_cli_checks_only_archive_store_with_timeout(env):
         async def close(self) -> None:
             self.closed = True
 
+        def is_closed(self) -> bool:
+            return self.closed
+
+        async def fetchval(self, sql, *args):  # 교체 중이 아님: 문의 잠금은 잡히고 기록은 없음
+            return True if "advisory" in sql else None
+
+        async def execute(self, sql, *args) -> None: ...
+
     connected: list[str] = []
     migrated: list[object] = []
 
@@ -409,7 +419,7 @@ def test_chunk_history_migrate_cli_checks_only_archive_store_with_timeout(env):
     bad_arch = MemoryArchiveStore("archive", versioning_enabled=False)
     env.setattr(chunk_history_migrate, "build_archive_store", lambda _cfg: bad_arch)
     env.setattr(chunk_history_migrate, "check_store", real_check)
-    with pytest.raises(RuntimeError, match="CHUNK_ARCHIVE_BUCKET"):
+    with pytest.raises(RuntimeError, match="판 ID 를 주지 않습니다"):
         asyncio.run(chunk_history_migrate.run_cli(["--dry-run"]))
     assert connected == [] and migrated == [] and bad_arch.closed
 

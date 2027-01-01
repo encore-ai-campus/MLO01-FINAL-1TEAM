@@ -1,4 +1,4 @@
-"""신고 처리 PATCH(`api/feedback.md` 5절, 9경로 계획 B.2): 처리 상태 · 처리 메모 · Golden QA 후보 표시.
+"""신고 처리 PATCH(`api/feedback.md` 5절, 9경로 계획 B.2): 처리 상태 · 처리 메모 · Golden QA 후보 표시 · 근거의 표시(`labels`).
 
 신고 행을 잠그고 바뀐 열만 한 문장으로 씀(`column_update`). 처리 4열 권한이 서버 DB 에 아직 없으면 그 문장만 503 이고
 트랜잭션이 되돌아가 변경 · 감사가 없음. 처리 자체는 감사하지 않고, 응답 근거의 열람 · 거부 감사만 커밋 뒤에 씀(상세와 같은 함수).
@@ -8,7 +8,7 @@ from uuid import UUID
 
 from rag_api.contracts.feedback_review import FeedbackUpdateRequest, FeedbackUpdateResponse
 from rag_api.documents.admin.common import _conflict
-from rag_api.feedback import detail, review
+from rag_api.feedback import detail, labels, review
 from rag_api.feedback.service import protect_texts
 from rag_api.shared.column_update import RowUpdate, changed, update_changed
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
@@ -45,9 +45,7 @@ def process_changes(row, requested: dict, at: datetime, caller: detail.Caller) -
 def finishes(changes: dict, policy: FeedbackPolicy) -> bool:
     """신고를 끝내는 변경인지. 더 갈 곳이 없는 상태도 끝내기: 끝 상태에서 빼 두고 비켜 가지 못하게."""
     status = changes.get("review_status")
-    if status is None:
-        return False
-    return status in policy.final_states or not policy.transitions.get(status)
+    return status is not None and policy.ended(status)
 
 
 def golden_changes(row, wanted: bool | None, cited: list, at: datetime) -> dict:
@@ -69,6 +67,7 @@ async def update_feedback(pool, feedback_id: UUID, body: FeedbackUpdateRequest, 
         if finishes(changes, caller.policy) and not loaded.can_finish(caller.hide_levels):
             raise _conflict("FEEDBACK_ANSWER_HIDDEN", "볼 권한이 없어 답변이 가려진 신고는 끝낼 수 없습니다. 볼 수 있는 사람에게 넘겨 주세요.")
         changes |= golden_changes(row, body.is_golden_candidate, loaded.cited, at)
+        changes |= labels.label_changes(loaded, body, caller.ctx.user_id)
         where = Sql("feedback_id = $? AND created_at = $?", (row["feedback_id"], row["created_at"]))
         row |= await update_changed(conn, RowUpdate("answer_feedback", where, "신고 처리", caller.trace_id), row, changes)
     detail.audit_reading(pool, loaded, caller)

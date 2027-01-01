@@ -8,12 +8,13 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
+from rag_pipeline.embedding_slots import batches, embedding_slot
 from rag_pipeline.index_dictionary import IndexDictionary
 from rag_pipeline.law.ports import Entry
 from rag_pipeline.law.versions import Slot, Stored
 from rag_pipeline.pack_database import InstallError, column_list, insert_rows
 from rag_pipeline.retag_chunks import look_again, retag_one
+from rag_shared.embed_check import EmbeddingModelMismatch
 from rag_shared.embedding import embed_text
 from rag_shared.laws import DOC_CODE, NUMBERED_SQL, OLD_PART, RULE, parse_name, split_articles
 from rag_shared.tokenize import tsv_source
@@ -37,11 +38,12 @@ def _is_bad_vector(v) -> bool:
 
 async def embed_law(conn, chunks, embedder, slots):
     result = []
-    for start in range(0, len(chunks), EMBED_BATCH):
-        batch = chunks[start:start + EMBED_BATCH]
+    for batch in batches(embedder, chunks):
         try:
             async with embedding_slot(conn, slots):
                 vectors = await asyncio.to_thread(embedder.embed_passages, [r["embed_text"] for r in batch])
+        except EmbeddingModelMismatch:
+            raise
         except Exception:
             raise LawEmbeddingError("law embedding failed") from None
         if len(vectors) != len(batch) or any(_is_bad_vector(v) for v in vectors):

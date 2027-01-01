@@ -11,6 +11,7 @@ from fastapi import Depends, FastAPI, Request
 from pydantic import AfterValidator, AwareDatetime, BaseModel, StringConstraints, TypeAdapter
 from starlette.exceptions import HTTPException
 
+from rag_shared.account_state import refuse_closed
 from rag_shared.errors import ApiError, CheckFailed
 
 
@@ -30,7 +31,7 @@ RoleKey = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{1,31}$"), A
 class AuthContext(BaseModel):
     principal_type: Literal["user", "anonymous", "system"]
     user_id: UUID | None = None          # users.user_id (user 일 때)
-    status: Literal["PENDING", "REVISION_REQ", "REJECTED", "ACTIVE"] | None = None  # INACTIVE 는 관문에서 막힘
+    status: Literal["PENDING", "REVISION_REQ", "REJECTED", "ACTIVE"] | None = None  # INACTIVE 는 인증 모듈과 `account_state.refuse_closed` 에서 막힘
     dept_code: str | None = None         # users.dept_code
     extra_depts: list[str] = []          # users.extra_depts (겸직)
     role: RoleKey | None = None
@@ -90,7 +91,8 @@ async def current_auth_context(request: Request) -> AuthContext:
 
 async def resolve_auth_context(request: Request, resolver: AuthResolver) -> AuthContext:
     """APP의 현재 활성 팩에 대해 인증 제공자가 반환한 컨텍스트를 검증합니다. 503 은 늘 원인(from)과 함께 올려
-    api_error 처리기가 응답과 같은 trace_id 로 로그 한 줄을 남기게 합니다(검사에 막히면 값 없는 고정 문구)."""
+    api_error 처리기가 응답과 같은 trace_id 로 로그 한 줄을 남기게 합니다(검사에 막히면 값 없는 고정 문구).
+    승인된 사람은 계정의 지금 상태를 DB 에서 다시 읽어, 꺼졌거나 이용 종료일이 지났으면 여기서 막습니다(`account_state`)."""
     def unavailable() -> ApiError:
         return ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.")
 
@@ -122,6 +124,12 @@ async def resolve_auth_context(request: Request, resolver: AuthResolver) -> Auth
             raise unavailable() from CheckFailed("시스템 관리자에게 겸직 부서가 있음")
     elif any(value is not None for value in (ctx.user_id, ctx.status, ctx.role, ctx.dept_code)) or ctx.extra_depts:
         raise unavailable() from CheckFailed("사용자가 아닌 응답에 사용자 값이 있음")
+    try:
+        await refuse_closed(request, ctx)
+    except ApiError:
+        raise
+    except Exception as exc:  # 계정을 확인하지 못하면 열지 않음
+        raise unavailable() from exc
     return ctx
 
 

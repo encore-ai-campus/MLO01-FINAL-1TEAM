@@ -142,6 +142,7 @@ def test_sdk_search_matches_rest_acl_pack_and_fallback(test_dsn, app_settings, m
         monkeypatch.setenv("DATABASE_URL", parsed._replace(netloc=f"rag_app@127.0.0.1:{parsed.port}").geturl())
         async with asyncpg.create_pool(test_dsn) as owner:
             await grant_reads(owner)
+            await owner.execute("INSERT INTO user_account (user_id, login_id, name, dept_code, status) VALUES ($1, 'mcp-fin', 'mcp', 'FIN', 'active') ON CONFLICT DO NOTHING", FIN)
             app = main.create_app(auth_resolver=authenticate, mcp_auth_resolver=auth)
             async with serve(app) as base_url, sdk(base_url) as (client, mcp_http, wire_log), (
                 httpx.AsyncClient(base_url=base_url, trust_env=False)

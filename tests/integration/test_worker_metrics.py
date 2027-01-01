@@ -74,7 +74,7 @@ def test_finished_jobs_are_counted_by_outcome_after_the_commit(with_pool, tok):
             await upload(pool, store, doc("IT-FIN-888", body="## 제1조\n문의는 010-1234-5678 또는 010-2345-6789 로 한다.\n"), "IT-FIN-888")
             await run_all(pool, make(pool, store, tok))
         growth = await grown(masked)
-        assert growth[("rag_ingest_masked_items_total", "phone_number")] == 2 and "1234" not in str(growth)
+        assert growth[("rag_ingest_masked_items_total", "phone_number")] == 2 and "1234" not in str(list(growth))
 
         async def unchanged():
             await upload(pool, store, doc("IT-FIN-890"), "IT-FIN-890")
@@ -232,10 +232,11 @@ def test_database_counts_follow_the_tables(with_pool, tok, test_dsn):
             await change.rollback()
 
         await pool.execute("INSERT INTO pipeline_checkpoint (pipeline_name, last_processed_at) VALUES ('retag', now() - interval '1 hour'),"
-                           " ('external-pack:abc', now() - interval '2 hours') ON CONFLICT (pipeline_name) DO UPDATE SET last_processed_at = EXCLUDED.last_processed_at")
+                           " ('external-pack:abc', now() - interval '2 hours'), ('parquet_archive_auth_audit_log_2020_q1', now()) ON CONFLICT (pipeline_name) DO UPDATE SET last_processed_at = EXCLUDED.last_processed_at")
         ages = (await counts())["checkpoint_age_s"]
-        assert 3600 <= ages["retag"] < 3660 and ages["other"] <= 7260 and set(ages) <= {"retag", "dictionary-applied", "other"}
-        await pool.execute("DELETE FROM pipeline_checkpoint WHERE pipeline_name IN ('retag', 'external-pack:abc')")
+        assert 3600 <= ages["retag"] < 3660 and ages["other"] <= 7260 and set(ages) <= {"retag", "dictionary-applied", "archive_quarters", "llm_candidates", "embedding-swap", "other"}
+        assert ages["archive_quarters"] < 60 < ages["other"]
+        await pool.execute("DELETE FROM pipeline_checkpoint WHERE pipeline_name IN ('retag', 'external-pack:abc', 'parquet_archive_auth_audit_log_2020_q1')")
         await pool.execute("DELETE FROM pipeline_job")
         await reader.close()
         await reading.close()
@@ -335,6 +336,14 @@ async def until(port: int, wanted) -> str:
             except httpx.ConnectError:
                 pass
             await asyncio.sleep(0.05)
+
+
+@pytest.fixture(autouse=True)
+def _one_db_for_many_stores(monkeypatch):
+    """이 파일의 시험은 DB 하나를 같이 쓰고 저장소는 시험마다 새것이라, 앞 시험이 게시한 판의 원본이 없음(워커는 그런 저장소로 뜨지 않음)."""
+    async def skip(*_, **__):
+        return None
+    monkeypatch.setattr(worker, "check_recent_originals", skip)
 
 
 def test_the_running_worker_answers_on_its_port(worker_env, with_pool, monkeypatch, caplog):

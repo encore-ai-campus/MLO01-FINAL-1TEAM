@@ -37,7 +37,7 @@ def rough_tokens(text: str) -> int:
 def code_files() -> list[Path]:
     """이어 돌리기 판단의 코드 판: 앱 전체와 평가 스크립트."""
     return [*sorted((REPO / "apps" / "rag_api").rglob("*.py")),
-            *(SCRIPTS / name for name in ("eval_qa.py", "eval_retrieval.py", "eval_versions.py"))]
+            *(SCRIPTS / name for name in ("eval_qa.py", "eval_retrieval.py", "eval_model.py", "eval_versions.py"))]
 
 
 def source_versions(rules: Path, data: Path, golden: Path) -> dict[str, str]:

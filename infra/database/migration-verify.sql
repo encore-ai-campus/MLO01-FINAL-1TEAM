@@ -99,7 +99,25 @@ DECLARE
          "setting_checks": ["anomaly_rules"], "setting_functions": ["public.fn_check_setting_anomaly_rules(jsonb)"]},
         {"version": "20261227_10", "setting_checks": ["pack_gate", "search_tuning"],
          "setting_functions": ["public.fn_check_setting_pack_gate(jsonb)",
-            "public.fn_check_setting_search_tuning(jsonb)", "public.fn_setting_is_weight(jsonb,boolean)"]}
+            "public.fn_check_setting_search_tuning(jsonb)", "public.fn_setting_is_weight(jsonb,boolean)"]},
+        {"version": "20261227_11"},
+        {"version": "20261228_01"},
+        {"version": "20261228_02"},
+        {"version": "20261228_03", "setting_checks": ["model_ranking"],
+         "setting_functions": ["public.fn_check_setting_model_slot(jsonb)", "public.fn_setting_is_model(jsonb)"]},
+        {"version": "20261228_04", "app_update": {"answer_feedback": ["evidence_label", "useful_chunk_ids",
+            "labeled_by", "labeled_at"]}},
+        {"version": "20261228_05", "setting_checks": ["model_gate"],
+         "setting_functions": ["public.fn_check_setting_model_gate(jsonb)"]},
+        {"version": "20261228_06", "setting_checks": ["training_data"]},
+        {"version": "20261229_01", "audit_guard": "c3d726ef346ae0809f73965655f8e6f198f1532e73597fe4d542046aed9eacca",
+         "setting_checks": ["offboarding_purge"],
+         "setting_functions": ["public.fn_check_setting_offboarding_purge(jsonb)"]},
+        {"version": "20261230_01", "setting_checks": ["candidate_extraction"],
+         "setting_functions": ["public.fn_check_setting_candidate_extraction(jsonb)"]},
+        {"version": "20261230_02"},
+        {"version": "20261231_01"},
+        {"version": "20261231_02", "definers": {"public.fn_deactivate_expired_accounts()": true}}
     ]$increments$;
 BEGIN
     IF to_regclass('db_release.migration_history') IS NOT NULL THEN

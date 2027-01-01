@@ -23,7 +23,7 @@ from rag_api.audit.later import drain
 from rag_api.knowledge_engine import engine as engine_module
 from rag_api.knowledge_engine.ports import IndexUnavailable
 from rag_api.qa.evidence import Judged, Piece
-from rag_api.shared.llm import LLMFailed
+from rag_shared.llm import LLMFailed
 from rag_shared.auth_context import get_auth_context
 from rag_shared.policy_settings import DEFAULTS
 
@@ -614,7 +614,7 @@ def test_a_document_that_closed_is_not_sent_to_the_llm(app_account, changes, sen
 PERSON = "UPDATE user_account SET {} WHERE login_id = '" + LOGIN["fin"] + "'"
 
 
-@pytest.mark.parametrize("change", ["status = 'inactive'", "dept_code = 'HR'", "role = 'employee'", "extra_depts = '{SLS}'"])
+@pytest.mark.parametrize("change", ["status = 'inactive'", "access_end_date = '2020-01-01'", "dept_code = 'HR'", "role = 'employee'", "extra_depts = '{SLS}'"])
 @pytest.mark.parametrize("when", ["before_sending", "after_the_answer", "llm_failed"])
 def test_a_person_whose_rights_changed_gets_no_answer(app_account, change, when):
     """설계 61줄 "요청 중 권한 회수": 계정이 중지되거나 역할 · 주 부서 · 겸직이 바뀌면 근거가 닫힌 것과 똑같이. 문서는 그대로 C급이라 사람만 가림."""
@@ -632,11 +632,11 @@ def test_a_person_whose_rights_changed_gets_no_answer(app_account, change, when)
         assert (await ask(client))["result"] == "answered"
         client._transport.app.state.llm = llm = Changed()
         llm.conn = conn
-        before = await conn.fetchrow("SELECT status, dept_code, role, extra_depts FROM user_account WHERE login_id = $1", LOGIN["fin"])
+        before = await conn.fetchrow("SELECT status, dept_code, role, extra_depts, access_end_date FROM user_account WHERE login_id = $1", LOGIN["fin"])
         try:
             body = await ask(client)
         finally:
-            await conn.execute(PERSON.format("status = $1, dept_code = $2, role = $3, extra_depts = $4"), *before)
+            await conn.execute(PERSON.format("status = $1, dept_code = $2, role = $3, extra_depts = $4, access_end_date = $5"), *before)
         assert body["result"] == "insufficient_evidence" and len(llm.calls) == (when == "after_the_answer")
         audit, _ = await rows(conn, body["trace_id"])
         event = json.loads(audit["d"])

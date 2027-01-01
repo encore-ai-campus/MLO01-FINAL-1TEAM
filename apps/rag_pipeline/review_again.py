@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
+from rag_shared.account_state import usable
 from rag_shared.auth_context import AuthContext
 from rag_shared.current_version import KST
 from rag_shared.policy.document_view import reader
@@ -20,8 +21,8 @@ from rag_shared.workflow_policy import UploadAnswer, evaluate_upload
 
 log = logging.getLogger(__name__)
 PUBLISHED_AT_ONCE = UploadAnswer(None)
-# `rag_pipeline` 이 읽는 칸: 증분 20261227_05
-UPLOADER_SQL = "SELECT role, dept_code, extra_depts FROM user_account WHERE user_id = $1 AND status = 'active'"
+# `rag_pipeline` 이 읽는 칸: 증분 20261227_05 · 20261231_02 (종료일이 지난 사람은 새벽에 꺼지기 전에도 바로 게시하지 않음)
+UPLOADER_SQL = f"SELECT role, dept_code, extra_depts FROM user_account u WHERE u.user_id = $1 AND {usable('u')}"
 
 
 async def review_is_on(conn, job, new: Mapping[str, Any], now: Mapping[str, Any] | None) -> bool:

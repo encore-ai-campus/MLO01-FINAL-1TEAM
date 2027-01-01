@@ -45,7 +45,7 @@ from rag_pipeline.publish import (MANUAL, ChunkOwner, NewVersion, Review, insert
                                   point_to_version, version_head)
 from rag_pipeline.reconcile import watch_reservations
 from rag_pipeline.reservation_locks import JOB_LOCK, LOCK_SESSION, advisory_lock, try_advisory_lock, unlock_advisory
-from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot, load_embedder
+from rag_pipeline.embedding_slots import batches, embedding_slot, load_embedder
 from rag_pipeline.index_dictionary import lock_dictionary
 from rag_pipeline.review_again import review_is_on
 from rag_pipeline.storage import (
@@ -60,6 +60,8 @@ from rag_pipeline.storage import (
     check_store,
     store_error_code as _store_code,
 )
+from rag_pipeline.store_move import check_recent_archives, check_recent_originals
+from rag_pipeline.swap_gate import ClosedNotice, Model, require_stored_model, writing
 from rag_pipeline.worker_metrics import start_metrics
 from rag_pipeline.worker_restore import approve_header, restore_header, run_restore
 from rag_shared import logs, metrics
@@ -68,7 +70,7 @@ from rag_shared.chunking import Chunk
 from rag_shared.current_version import KST, quarter, today_kst
 from rag_shared.embed_check import EmbeddingModelMismatch
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
-from rag_shared.embedding import embed_text
+from rag_shared.embedding import version_embed_text
 from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
 from rag_shared.review_tasks import DocTask, close_task, open_task, refresh_flags
 from rag_shared.source_check import approval_scope_fits, security_level
@@ -114,7 +116,7 @@ class Claimed:
     attempt_count: int
     trace_id: str | None
     intake_id: uuid.UUID | None  # 접수 기록이 없는 ingest 작업(있으면 안 됨)은 None → OPS:INTAKE_MISSING
-    object_uri: str | None  # s3://<원천 버킷>/{doc_id}.md(v2.2 DDL 단일 키 규약)
+    object_uri: str | None  # store://original/{doc_id}.md. 앞서 적은 것은 s3://<원천 버킷>/{doc_id}.md
     object_version: str | None
     file_hash: str | None
     uploaded_by: uuid.UUID | None
@@ -179,18 +181,32 @@ async def reusable_embeddings(conn, version_id) -> dict[str, list[float]]:
     raw = await conn.fetchval("SELECT raw_markdown FROM document_version WHERE version_id = $1", version_id)
     meta, _ = split_header(raw or "")
     rows = await conn.fetch("SELECT section_path, content, embedding::text AS e FROM chunk WHERE version_id = $1", version_id)
-    return {embed_text(meta.get("title") or "", meta.get("chapter_id"), meta.get("chapter_name"), r["section_path"], r["content"]):
-            json.loads(r["e"]) for r in rows}
+    return {version_embed_text(meta, r["section_path"], r["content"]): json.loads(r["e"]) for r in rows}
 
 
-async def _finished_versions(conn, lineage: str) -> list[str]:
-    """같은 계보에서 이미 끝난(done · skipped) 원본 판 ID 목록."""
+@dataclass(frozen=True)
+class Finished:
+    """같은 계보에서 이미 끝난(done · skipped) 원본 판."""
+    version_id: str
+    purged: bool  # 퇴사자 폐기가 지웠거나 사람이 없다고 확인한 원본: 저장소의 목록에 없는 것이 맞음
+    accepted_at: datetime
+
+    def newer_than(self, job: Claimed, order: Sequence[str]) -> bool:
+        """이 작업의 판보다 새 판인가. 차례는 저장소의 것이고, 지운 원본은 저장소에 차례가 없어 접수한 차례로 봄. 그 밖에 목록에 없는 것은 목록을 읽은 뒤 올라온 판."""
+        if self.version_id in order:
+            return job.object_version not in order or order.index(self.version_id) < order.index(job.object_version)
+        return not self.purged or job.accepted_at is None or self.accepted_at > job.accepted_at
+
+
+async def _finished_versions(conn, lineage: str) -> list[Finished]:
+    # original_gone_at 은 칸이 없는 DB(증분 20261227_11 전)에서도 NULL 로 읽힘
     rows = await conn.fetch(
-        "SELECT i.object_version_id FROM pipeline_job_result r JOIN document_intake i ON i.intake_id = r.intake_id"
+        "SELECT i.object_version_id, to_jsonb(i) ->> 'original_gone_at' IS NOT NULL AS purged, i.created_at AS accepted_at"
+        " FROM pipeline_job_result r JOIN document_intake i ON i.intake_id = r.intake_id"
         " WHERE r.doc_lineage_key = $1 AND r.outcome IN ('done', 'skipped')",
         lineage,
     )
-    return [r["object_version_id"] for r in rows]
+    return [Finished(r["object_version_id"], r["purged"], r["accepted_at"]) for r in rows]
 
 
 def _embed_code(e: Exception) -> str:
@@ -242,10 +258,11 @@ class Worker:
     poll_s: float | None = None
     plan_retries: int | None = None
     retry_delays_s: tuple[int | float, ...] | None = None
-    embed_batch_size: int | None = None
     archive_io_timeout_s: float | None = None
     convert_memory_bytes: int | None = None
     upload_review_policy: UploadReviewPermissions | None = None
+    model: Model | None = None  # 이 프로세스의 임베딩 모델. 저장된 벡터의 모델과 견줌
+    closed_gate: ClosedNotice = field(default_factory=ClosedNotice)  # main 이 한 프로세스의 워커들에 같은 것을 넘김
     last_policy: dict = field(default_factory=dict)  # 마지막으로 검증을 통과한 정책 값. main 이 한 프로세스의 워커들에 같은 dict 를 넘김
 
     _restore_header = staticmethod(restore_header)
@@ -303,7 +320,17 @@ class Worker:
 
     # --- 한 작업 ---------------------------------------------------------------------------------------------
     async def run_once(self, conn) -> bool:
-        """할 일이 있었으면 True. 로그의 번호는 다음 작업을 찾을 때까지 이 작업의 것: 끝내지 못했거나 연결이 끊긴 줄도 `loop` 에서 같은 번호로 남음."""
+        """할 일이 있었으면 True. 임베딩 모델을 바꾸는 동안에는 새 작업을 집지 않음(접수된 작업은 끝난 뒤에 처리됨). 다른 모델로 뜬 워커면 예외."""
+        async with writing(conn) as may_write:
+            self.closed_gate.saw(may_write)
+            if not may_write:
+                return False
+            if self.model is not None:
+                await require_stored_model(conn, self.model.reference_sha256, self.model.tokenizer_sha256)
+            return await self._run_next(conn)
+
+    async def _run_next(self, conn) -> bool:
+        """로그의 번호는 다음 작업을 찾을 때까지 이 작업의 것: 끝내지 못했거나 연결이 끊긴 줄도 `loop` 에서 같은 번호로 남음."""
         logs.current_trace.set(None)
         turn = ConvertTurn(conn)
         try:
@@ -442,7 +469,8 @@ class Worker:
         if job.object_version not in order:
             raise JobError("TEMP:STORE_READ")
         listed = set(order)
-        missing_done = list(dict.fromkeys(v for v in await _finished_versions(conn, job.lineage) if v and v not in listed))
+        missing_done = list(dict.fromkeys(f.version_id for f in await _finished_versions(conn, job.lineage)
+                                          if f.version_id and f.version_id not in listed and not f.purged))
         for version_id in missing_done:
             try:
                 exists = await asyncio.to_thread(self.original_store.has_version, job.lineage, version_id)
@@ -458,11 +486,9 @@ class Worker:
 
     # --- ④ 임베딩 --------------------------------------------------------------------------------------------
     async def _embed(self, conn, chunks: Sequence[Chunk], vectors: dict[str, list[float]]) -> None:
-        """새로 계산할 조각만(재사용은 `p.reuse`), 32개씩. 묶음마다 임베딩 몫(잠금 3, 1..C) 하나를 잡고 보냄(§4.8). 트랜잭션 없음."""
+        """새로 계산할 조각만(재사용은 `p.reuse`). 묶음마다 임베딩 몫(잠금 3, 1..C) 하나를 잡고 보냄(§4.8). 트랜잭션 없음."""
         todo = [c.embed_text for c in chunks if c.embed_text not in vectors]
-        batch_size = EMBED_BATCH if self.embed_batch_size is None else self.embed_batch_size
-        for i in range(0, len(todo), batch_size):
-            batch = todo[i:i + batch_size]
+        for batch in batches(self.embedder, todo):
             async with embedding_slot(conn, self.embed_slots):
                 try:
                     got = await asyncio.to_thread(self.embedder.embed_passages, batch)
@@ -531,12 +557,11 @@ class Worker:
         job.published = True
 
     async def _superseded(self, conn, job: Claimed, order: Sequence[str]) -> bool:
-        """같은 계보에서 이 원본 판보다 새 판이 이미 게시되거나 건너뛰어졌나(불변식 8). 목록을 읽은 뒤 올라온 판(목록에 없음)도 새 판."""
-        done = await _finished_versions(conn, job.lineage)
-        mine = order.index(job.object_version) if job.object_version in order else len(order)
-        superseding = [vid for vid in done if vid not in order or order.index(vid) < mine]
+        """같은 계보에서 이 원본 판보다 새 판이 이미 게시되거나 건너뛰어졌나(불변식 8)."""
+        superseding = [f.version_id for f in await _finished_versions(conn, job.lineage) if f.newer_than(job, order)]
         if not superseding:
             return False
+        mine = order.index(job.object_version) if job.object_version in order else len(order)
         prior = min(superseding, key=lambda vid: (-1, vid) if vid not in order else (order.index(vid), vid))
         mine_pos = mine if job.object_version in order else "missing"
         prior_pos = order.index(prior) if prior in order else "missing"
@@ -647,8 +672,10 @@ async def main() -> None:
         stop = asyncio.Event()
         try:
             await check_store(original_store, timeout_s=cfg.s3_io_timeout_s)
+            await check_recent_originals(pool, original_store, timeout_s=cfg.s3_io_timeout_s)
             if archive_store is not None:
                 await check_store(archive_store, timeout_s=cfg.archive_io_timeout_s)
+                await check_recent_archives(pool, archive_store, timeout_s=cfg.archive_io_timeout_s)
                 background.append(asyncio.create_task(
                     watch_archives(
                         pool,
@@ -670,14 +697,15 @@ async def main() -> None:
             background.append(asyncio.create_task(watch_dictionary(pool)))
             background += start_metrics(pool, cfg)
             last_policy: dict = {}
+            closed_gate = ClosedNotice()
             await asyncio.gather(*(Worker(pool, original_store, embedder, tok, cfg.embed_slots,
                                           name=f"{socket.gethostname()}:{os.getpid()}:{n}",
                                           embed_max_tokens=cfg.embed_max_tokens,
                                           archive_store=archive_store, graph_sync=graph_sync,
                                           poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
-                                          retry_delays_s=cfg.worker_retry_delays_s, embed_batch_size=cfg.embed_batch_size,
+                                          retry_delays_s=cfg.worker_retry_delays_s,
                                           archive_io_timeout_s=cfg.archive_io_timeout_s,
-                                          convert_memory_bytes=cfg.convert_memory_mb << 20,
+                                          convert_memory_bytes=cfg.convert_memory_mb << 20, model=Model.of(cfg), closed_gate=closed_gate,
                                           last_policy=last_policy).loop(cfg.database_url, stop)
                                    for n in range(cfg.worker_concurrency)))
         finally:

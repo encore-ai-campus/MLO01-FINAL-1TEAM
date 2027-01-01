@@ -26,7 +26,8 @@ from rag_pipeline.ingestion import Job, PgIntake, Reservation, pg_lookup
 from rag_pipeline.main import create_app
 from rag_pipeline.settings_snapshot import load_pipe_snapshot
 from rag_pipeline.storage import (
-    S3OriginalStore,
+    OriginalStore,
+    S3Storage,
     StorageAccessError,
     StorageNotFoundError,
     StorageRequestError,
@@ -344,7 +345,7 @@ def test_no_permission_on_s3_or_pg_fails_without_retry(with_pool, tok):
     async def go(pool):
         store = MemoryOriginalStore()
         a = await upload(pool, store, doc("IT-FIN-808"), "IT-FIN-808")
-        store.fail["read"] = StorageAccessError("AccessDenied")
+        store.fail["open"] = StorageAccessError("AccessDenied")
         await run_all(pool, make(pool, store, tok))
         store.fail.clear()
         b = await upload(pool, store, doc("IT-FIN-809"), "IT-FIN-809")
@@ -624,12 +625,11 @@ def test_new_version_waits_when_head_does_not_confirm_the_done_version_then_publ
         new = await upload(pool, store, doc("IT-FIN-856", title="새 판"), "IT-FIN-856")
         store.hide_from_listing("IT-FIN-856", old.object_version)
         # 확인 판정은 실제 S3 어댑터의 것을 쓴다.
-        store.has_version = S3OriginalStore(SimpleNamespace(head_object=lambda **_: {}), "raw").has_version
+        store.has_version = OriginalStore(S3Storage(SimpleNamespace(head_object=lambda **_: {}), "raw")).has_version
         async with pool.acquire() as conn:
             await w.run_once(conn)
         pending = await pool.fetchrow("SELECT job_status, attempt_count FROM pipeline_job WHERE job_id = $1", uuid.UUID(new.job_id))
-        for entry in store._versions["IT-FIN-856"]:
-            entry.listed = True
+        store._held("IT-FIN-856", old.object_version).listed = True
         await pool.execute("UPDATE pipeline_job SET next_run_at = now() - interval '1 second' WHERE job_id = $1", uuid.UUID(new.job_id))
         await run_all(pool, w)
         current = await pool.fetchval("SELECT v.raw_markdown FROM document d JOIN document_version v ON v.version_id = d.current_version_id"
@@ -875,6 +875,9 @@ def test_a_worker_that_finds_another_model_later_stops_and_leaves_the_job(with_p
             if not self.up:
                 raise openai.APIConnectionError(request=None)
             return [1.0] + [0.0] * 1023
+
+        def embed_mixed(self, texts, queries=()):
+            return [self.embed_query(text) for text in (*texts, *queries)]
 
     async def go(pool):
         store, server = MemoryOriginalStore(), Server()

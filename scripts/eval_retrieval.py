@@ -13,9 +13,10 @@
 환경 변수: DATABASE_URL(개발 DB), RAG_GOLDEN_QA(golden_qa_v2.yaml), RAG_DATA_DIR(rag_ready 폴더),
 EMBED_BASE_URL·EMBED_MODEL·EMBED_TIMEOUT_S 등(shared.config)
 사용: PYTHONPATH=apps python scripts/eval_retrieval.py [결과 경로(기본 eval/results/retrieval_eval.json)]
-      [--trace 경로] [--expansion off|flat|hierarchical] [--embed-cache 경로] [--bench N] [--today YYYY-MM-DD] [--settings 경로]
+      [--trace 경로] [--expansion off|flat|hierarchical] [--embed-cache 경로] [--bench N] [--today YYYY-MM-DD] [--settings 경로] [--model 모델 파일]
 --settings 는 회사 설정 파일({"answer_evidence": {…}, "answer_texts": {…}, "search_tuning": {…}}, 안 적은 설정은 기본값). 없으면 재는 DB 에 저장된 값을 씁니다.
 --expansion 은 그 설정에서 넓히기 방식만 바꿉니다. 결과의 config 에 값과 어디서 읽었는지(`settings_from`)를 적습니다.
+--model 은 등록 전의 `ranking` 모델을 켜고 잽니다(DB 의 설정과 표는 보지 않음). 결과에 그 파일의 SHA-256 과 계산 시간, 규칙으로 돌아간 수를 적습니다.
 --trace 는 문항마다 한 줄(JSONL): 질문 글, 더한 낱말, 조각마다 채널의 순위 · 점수 · RRF 몫. 질문과 본문이 들어 저장소 밖 경로만 받습니다.
 결과와 임베딩 저장본에는 집계 · 문항 번호 · 질문 글의 해시만 담습니다.
 """
@@ -36,6 +37,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import asyncpg
+import eval_model
 import yaml
 from eval_versions import source_versions
 
@@ -571,6 +573,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--bench-with-laws", action="store_true", help="--bench 측정 시 관련 법령 채널 포함")
     parser.add_argument("--today", type=str, default=None, help="기준일 YYYY-MM-DD(기본 한국 오늘 날짜)")
     parser.add_argument("--settings", type=Path, default=None, help="회사 설정 JSON(안 적은 설정은 기본값). 없으면 재는 DB 의 값")
+    parser.add_argument("--model", type=Path, default=None, help="켜고 잴 모델 파일(없으면 규칙만)")
     parser.add_argument("--recompute", type=Path, default=None, help="기존 retrieval_eval.json 오프라인 결정론 지표 재집계(DB 불필요)")
     parser.add_argument("--data-dir", type=Path, default=None, help="--recompute 시 정제본 메타 디렉터리(미지정 시 RAG_DATA_DIR)")
     return parser.parse_args(argv)
@@ -578,7 +581,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 async def main(out: Path, *, trace: Path | None = None, expansion: str | None = None, embed_cache: Path | None = None,
                bench: int = 0, bench_concurrency: int = 1, bench_with_laws: bool = False,
-               today: date | None = None, settings: Path | None = None) -> None:
+               today: date | None = None, settings: Path | None = None, model: Path | None = None) -> None:
     reject_retired_env()  # 옛 이름으로 준 기준이 말없이 빠진 채 재지 않게
     cfg = Config.from_env()
     data_dir, golden = Path(os.environ["RAG_DATA_DIR"]), Path(os.environ["RAG_GOLDEN_QA"])
@@ -598,9 +601,12 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
 
     company = widened(await measured_settings(settings, cfg.database_url), expansion)
     evidence, tuning = company.evidence, company.tuning
+    trial = eval_model.load(model, cfg, tuning)
+    used = eval_model.Used(trial)
     pool, engine = await open_engine(cfg, embedder=cached, warmup=cached is None, today=today)
     stats = term_stats.current()
     in_force = await laws_in_force(pool, today) if trace else set()
+    laws = await eval_model.law_codes(pool)
     by_graph = await procedures(pool, values.load(cfg.rules_path), cases)
     # 확장을 먼저 불러야(vector 형 변환) 서버 기본값도 읽힘
     hnsw_max_scan_tuples = await pool.fetchval(
@@ -618,10 +624,13 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
             for strategy in ("hybrid", "graph_hybrid"):
                 t = time.perf_counter()
                 with lanes_seen() as lanes:
-                    res = await engine.retrieve(RetrievalQuery(case["query"], strategy=strategy, gate=Gate.READ, tuning=tuning), who, today=today)
+                    res = await engine.retrieve(RetrievalQuery(case["query"], strategy=strategy, gate=Gate.READ, tuning=tuning, ranker=trial.ranker), who, today=today)
                 if cached is not None:
                     cached.check_error()
                 ms = (time.perf_counter() - t) * 1000
+                used.see(res)
+                own = [c for c in res.chunks if c.doc.doc_id not in laws]  # 정제본에 있는 사내 문서
+                row["law_mixed"] = row.get("law_mixed", 0) + len(res.chunks) - len(own)
                 judged = judge(res, Question(tokens, strategy == "graph_hybrid"), stats, evidence)  # qa 와 같은 판정 함수
                 if row["procedure"] == (strategy == "graph_hybrid"):
                     taken = (res, judged, lanes)
@@ -642,16 +651,16 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
                 cosine = res.vector_top1_cosine
                 row.update(
                     latency_ms=round(ms, 1), is_fallback=res.status.is_fallback, chunks=len(res.chunks),
-                    leaks=sum(not visible(meta, case, c.doc.doc_id) for c in res.chunks),
+                    leaks=sum(not visible(meta, case, c.doc.doc_id) for c in own),
                     # 정제본의 현행 버전 태그와 다른 버전의 청크(구현과 따로 판정)
-                    non_current_chunks=sum(c.chunk_id.split("::")[1] != meta[c.doc.doc_id]["version_tag"] for c in res.chunks),
+                    non_current_chunks=sum(c.chunk_id.split("::")[1] != meta[c.doc.doc_id]["version_tag"] for c in own),
                     coverage=None if coverage is None else round(coverage, 3),
                     top5_single_max=None if top5_single is None else round(top5_single, 3),
                     top5_union_coverage=None if top5_union is None else round(top5_union, 3),
                     cosine=None if cosine is None else round(cosine, 3),
                     insufficient=judged.lacking)
             if row["benchmark"] and case["expected_doc_ids"]:
-                res = await engine.retrieve(RetrievalQuery(case["query"], strategy="graph_hybrid" if row["procedure"] else "hybrid", include_benchmark=True, gate=Gate.READ, tuning=tuning), who, today=today)
+                res = await engine.retrieve(RetrievalQuery(case["query"], strategy="graph_hybrid" if row["procedure"] else "hybrid", include_benchmark=True, gate=Gate.READ, tuning=tuning, ranker=trial.ranker), who, today=today)
                 row["with_benchmark"] = {"recall5": recall_rr(case["expected_doc_ids"], doc_order([c.chunk_id for c in res.chunks]))[0],
                                          "evidence_recall": evidence_recall(case["expected_doc_ids"], res.chunks, evidence.evidence_chunks)}
             if trace:
@@ -752,7 +761,7 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
         "reachable_misses": [r["id"] for r in reach if served(r, "recall5") < 1],
         "latency_ms": {"p50": lat[len(lat) // 2], "p95": lat[min(len(lat) - 1, int(len(lat) * 0.95))], "max": lat[-1]},
         "is_fallback": sum(r["is_fallback"] for r in rows),
-        "leaks": sum(r["leaks"] for r in rows), "non_current_chunks": sum(r["non_current_chunks"] for r in rows),
+        "leaks": sum(r["leaks"] for r in rows), "law_mixed": sum(r["law_mixed"] for r in rows), "non_current_chunks": sum(r["non_current_chunks"] for r in rows),
         "acl_003": next(({k: r[k] for k in ("leaks", "chunks", "top_docs", "discoverable_hints")}
                          for r in rows if r["id"] == "GQA-ACL-003"), None),
         "r3": {"thresholds": {"coverage": evidence.coverage.min, "cosine": evidence.similarity_min},
@@ -769,11 +778,12 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
             today=today,
         ),
     }
+    summary |= used.summary()
     if bench_summary is not None:
         summary["bench"] = bench_summary
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({"config": {"embed_model": cfg.embed_model,
-                                          **dumped(company),
+                                          **dumped(company), "model_sha256": trial.sha256,
                                           "vector_channel_enabled": cfg.vector_channel_enabled,
                                           "include_benchmark": RetrievalQuery.include_benchmark,
                                           "hnsw_max_scan_tuples": hnsw_max_scan_tuples,
@@ -806,4 +816,5 @@ if __name__ == "__main__":
             bench_with_laws=args.bench_with_laws,
             today=eval_today,
             settings=args.settings,
+            model=args.model,
         ))

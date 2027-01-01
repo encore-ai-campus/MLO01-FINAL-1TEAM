@@ -32,7 +32,7 @@ def test_unknown_job_is_a_configuration_error():
 ])
 @pytest.mark.usefixtures("job_logs")
 def test_connection_settings_decide_retry(dsn, code, monkeypatch, capsys):
-    monkeypatch.setitem(JOBS, "fixture", Job(_never, "rag_batch"))
+    monkeypatch.setitem(JOBS, "fixture", Job(_never, "rag_batch", writes_chunks=False))
     monkeypatch.delenv("DATABASE_URL", raising=False)
     if dsn:
         monkeypatch.setenv("DATABASE_URL", dsn)
@@ -55,7 +55,7 @@ def test_connection_settings_decide_retry(dsn, code, monkeypatch, capsys):
 def test_only_refusals_that_stay_the_same_are_configuration_errors(error, code, monkeypatch, capsys):
     async def refuse(*args, **kwargs):
         raise error("pw-marker")
-    monkeypatch.setitem(JOBS, "fixture", Job(_never, "rag_batch"))
+    monkeypatch.setitem(JOBS, "fixture", Job(_never, "rag_batch", writes_chunks=False))
     monkeypatch.setenv("DATABASE_URL", "postgresql://rag_batch@127.0.0.1/x")
     monkeypatch.setattr(asyncpg, "connect", refuse)
     assert jobs.main(["fixture"]) == code

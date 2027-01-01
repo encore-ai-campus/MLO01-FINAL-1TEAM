@@ -16,7 +16,7 @@ from test_pipeline_worker import CountingEmbedder, doc
 
 from rag_pipeline import worker
 from rag_pipeline.jobs import __main__ as jobs
-from rag_pipeline.storage import S3OriginalStore
+from rag_pipeline.storage import OriginalStore, S3Storage
 from rag_shared.current_version import today_kst
 
 __all__ = ["tokenizer"]
@@ -42,7 +42,7 @@ async def _set(owner, level, depts):
 async def _start(db, pool, s3, raw, tok):
     """게시된 문서 하나와, 그 문서에서 나온 승인 · 회수 · 후보 용어, 다른 출처의 꺼진 용어."""
     await prepare(db.owner)
-    task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tok)
+    task = worker.Worker(pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tok)
     job = await upload(pool, s3, raw, doc(DOC, start="2024-01-01", extra=EXTRA))
     await one(task, pool)
     vid = (await outcome(db.owner, UUID(job.job_id)))["version_id"]

@@ -10,12 +10,11 @@ from rag_api.contracts.laws import LawDateQuery, LawId, LawResponse, LawSearchQu
 from rag_api.knowledge_engine.ports import IndexUnavailable
 from rag_api.laws import service
 from rag_shared import rate_limits
-from rag_shared.errors import error_responses
+from rag_shared.errors import ACCOUNT_403, error_responses
 from rag_shared.policy_settings import request_policy
 
 router = APIRouter()
 Staff = Annotated[AuthContext, Depends(require_trusted_active)]
-_403 = "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ACCOUNT_INACTIVE: 막힌 계정"
 _503 = "SERVICE_UNAVAILABLE: 요청자 정보 · 공용 호출 한도 또는 DB 를 확인하지 못함"
 
 
@@ -31,7 +30,7 @@ Reader = Annotated[service.LawReader, Depends(_reader)]
 
 @router.get("/laws", summary="조문 찾기",
             responses={200: {"headers": _PRIVATE_NO_STORE_HEADERS},
-                       **error_responses({401: None, 403: _403, 422: None, 429: None, 500: None, 503: _503})})
+                       **error_responses({401: None, 403: ACCOUNT_403, 422: None, 429: None, 500: None, 503: _503})})
 async def find_laws(request: Request, asked: Annotated[LawSearchQuery, Query()], ctx: Staff, reader: Reader) -> LawSearchResponse:
     """기준일에 시행 중인 법령의 조문. 질문을 임베딩하므로 호출 한도는 검색(`search`) 몫."""
     await rate_limits.enforce(request, ctx, "search", reader.trace_id)
@@ -47,7 +46,7 @@ async def _document_limit(request: Request, ctx: Staff) -> None:
 
 @router.get("/laws/{law_id}", summary="조문 보기", dependencies=[Depends(_document_limit)],
             responses={200: {"headers": _PRIVATE_NO_STORE_HEADERS},
-                       **error_responses({401: None, 403: _403, 404: "NOT_FOUND: 없는 번호이거나 기준일에 시행 중인 판이 없음",
+                       **error_responses({401: None, 403: ACCOUNT_403, 404: "NOT_FOUND: 없는 번호이거나 기준일에 시행 중인 판이 없음",
                                           422: None, 429: None, 500: None, 503: _503})})
 async def get_law(law_id: LawId, asked: Annotated[LawDateQuery, Query()], reader: Reader) -> LawResponse:
     """기준일에 시행 중인 판의 조문 전부와, 갖고 있는 판 목록. 호출 한도는 원문 보기(`document`) 몫."""

@@ -22,19 +22,19 @@ import yaml
 from pack_source import Demo, Links, Refused, SourceDocument, drop_document_links, drop_term_links, read_documents, read_jsonl, read_terms
 from pack_writer import json_line, new_folder, refuse_repository, vector_info, write_manifest
 
+from rag_pipeline.embedding_slots import batches
 from rag_pipeline.pack_documents_input import CHUNKS, DOCUMENTS
 from rag_pipeline.pack_input import load_pack
 from rag_pipeline.pack_knowledge_input import TERMS
 from rag_pipeline.pack_vectors import vector_row
 from rag_shared.chunking import Chunk, chunk_markdown
-from rag_shared.embed_check import require_model
+from rag_shared.embed_check import BATCH, require_model
 from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256, load_verified_tokenizer
 from rag_shared.embedding import OpenAIEmbeddingClient
 
 VECTORS = "chunk_vectors.f16"
 PACKS = {"common": ("base", "benchmark"), "it_service": ("it_service",), "ecommerce": ("ecommerce",)}  # 팩 → 담을 문서 · 용어의 `knowledge_pack`
 FIRST = "common"  # 나머지 팩의 용어가 이 팩의 용어를 상위로 둠
-BATCH = 32
 _tokenizer = None
 
 
@@ -66,8 +66,7 @@ class Vectors:
 
     def compute(self, texts: Iterable[str], client: OpenAIEmbeddingClient) -> int:
         todo = list({_key(t): t for t in texts if _key(t) not in self.found}.items())
-        for start in range(0, len(todo), BATCH):
-            part = todo[start:start + BATCH]
+        for part in batches(client, todo):
             for (key, _), vector in zip(part, client.embed_passages([text for _, text in part]), strict=True):
                 self.found[key] = vector_row(vector)
         return len(todo)
@@ -150,7 +149,7 @@ def main() -> None:
     args = parse_args()
     tokenizer = load_verified_tokenizer(args.tokenizer, KURE_V3_TOKENIZER_SHA256)
     client = require_model(OpenAIEmbeddingClient(os.environ["EMBED_BASE_URL"], args.embed_model, 60.0, tokenizer=tokenizer),
-                           os.environ.get("EMBED_REFERENCE_PATH", ""))
+                           os.environ.get("EMBED_REFERENCE_PATH", ""), int(os.environ.get("EMBED_BATCH_SIZE") or BATCH))
     print(json.dumps(build(args, client), ensure_ascii=False, indent=2))
 
 

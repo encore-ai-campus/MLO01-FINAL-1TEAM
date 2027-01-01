@@ -3,7 +3,7 @@ from typing import Annotated, Any, get_args
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
-from rag_api.account_roles.service import can_change_roles
+from rag_api.accounts.people import can_change_roles
 from rag_api.adapters.qa import run_qa
 from rag_api.adapters.rest.deps import (
     Active,
@@ -34,7 +34,7 @@ from rag_api.settings.snapshot import request_departments
 from rag_shared import rate_limits
 from rag_shared.audit import client_ip
 from rag_shared.auth_context import pin_settings_snapshot
-from rag_shared.errors import error_responses
+from rag_shared.errors import ACCOUNT_403, CLOSED_403, AccountClosed, error_responses
 from rag_shared.policy.features import FEATURES
 from rag_shared.policy.permission import Action, granted, permitted
 from rag_shared.policy_settings import request_policy, request_reader, role_policy
@@ -84,7 +84,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
 
 @router.post("/search/documents", summary="문서·용어 바로 찾기",
              responses=error_responses({401: "UNAUTHENTICATED: 토큰이 틀리거나 만료·위조됨(검색은 비로그인도 됨)", 413: None,
-                                        422: "VALIDATION_FAILED: 검색 입력 형식 또는 요청 스키마의 제한을 위반함",
+                                        403: CLOSED_403, 422: "VALIDATION_FAILED: 검색 입력 형식 또는 요청 스키마의 제한을 위반함",
                                         429: None, 500: None, 503: None}))
 async def search_documents(body: SearchRequest, request: Request, ctx: Ctx) -> SearchResponse:
     """비로그인도 됨(PUBLIC 만, 약속서 00 2절)."""
@@ -93,7 +93,7 @@ async def search_documents(body: SearchRequest, request: Request, ctx: Ctx) -> S
 
 @router.post("/search/archive", summary="이전 자료 검색",
              responses=error_responses({401: "UNAUTHENTICATED: 유효한 임직원 계정 인증이 필요함",
-                                        403: "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정",
+                                        403: ACCOUNT_403,
                                         413: None, 422: None, 429: None, 500: None,
                                         503: "SERVICE_UNAVAILABLE: 요청자 정보·공용 호출 한도 또는 DB를 확인하지 못함"}))
 async def search_archive(body: ArchiveSearchRequest, request: Request,
@@ -111,7 +111,7 @@ async def search_archive(body: ArchiveSearchRequest, request: Request,
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                 **error_responses({
                     401: "UNAUTHENTICATED: 토큰이 틀리거나 만료·위조됨(비로그인은 200 공개 질문)",
-                    403: "ACCOUNT_INACTIVE: 중지된 계정(승인 전·거절은 200 공개 질문)",
+                    403: CLOSED_403 + "(승인 전·거절은 200 공개 질문)",
                     500: None,
                     503: "SERVICE_UNAVAILABLE: 요청자의 계정 상태·정보 또는 추천 질문 설정을 확인하지 못함",
                 }),
@@ -124,8 +124,7 @@ async def get_ojt_questions(request: Request, response: Response, ctx: Ctx) -> O
 
 
 @router.post("/qa/answers", summary="AI OJT 답변 받기",
-             responses=error_responses({401: None, 403: "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
-                                                     "ACCOUNT_INACTIVE: 막힌 계정",
+             responses=error_responses({401: None, 403: ACCOUNT_403,
                                         413: None, 422: "VALIDATION_FAILED: 질문 입력 형식 또는 요청 스키마의 제한을 위반함",
                                         429: None, 500: None,
                                         503: "SERVICE_UNAVAILABLE: DB 장애 등으로 답할 수 없거나 답변 기록을 남기지 못함(답변 본문은 오지 않음)"}))
@@ -137,7 +136,7 @@ async def qa_answers(body: QARequest, request: Request, ctx: Active) -> QARespon
 @router.post("/feedback", summary="답변 신고 접수", status_code=201,
              responses=error_responses({
                  400: ("VALIDATION_FAILED: 신고 입력에 저장할 수 없는 개인정보가 있음", FeedbackValidationError),
-                 401: None, 403: "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정",
+                 401: None, 403: ACCOUNT_403,
                  413: None, 422: None, 429: None, 500: None,
                  503: "SERVICE_UNAVAILABLE: DB 장애 또는 답변 기록과 잇지 못함(신고는 남지 않음, 다시 보내면 됨)"}))
 async def post_feedback(body: FeedbackRequest, request: Request,
@@ -153,7 +152,7 @@ async def post_feedback(body: FeedbackRequest, request: Request,
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                 **error_responses({
                     401: "UNAUTHENTICATED: 토큰이 틀리거나 만료·위조됨(원문 보기는 비로그인도 됨)",
-                    403: ("ACL_DENIED: 승인된 계정이 볼 수 없는 문서이고, 그 문서가 존재 공개 문서임", AclDenied),
+                    403: ("ACL_DENIED: 승인된 계정이 볼 수 없는 문서이고, 그 문서가 존재 공개 문서임 · " + CLOSED_403, AclDenied | AccountClosed),
                     404: "NOT_FOUND: 없는 문서·없는 판, 볼 수 없는 문서 중 존재 공개가 아닌 것, 비로그인·승인 전 계정이 볼 수 없는 문서, "
                          "볼 수 없는 이전 버전",
                     422: "VALIDATION_FAILED: doc_id·doc_version·chunk_id 모양이 틀리거나 서로 어긋남",

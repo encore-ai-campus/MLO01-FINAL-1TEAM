@@ -117,7 +117,7 @@ def test_file_with_header_is_stored_as_uploaded_and_job_recorded(app):
     assert (put["reservation"].intake_id, put["reservation"].uploaded_by) == (job.intake_id, str(uuid.UUID(int=1)))
     assert job.intake_id != job.job_id
     assert (job.object_uri, job.object_version, job.sha256, job.doc_id) == (
-        "s3://raw/IT-FIN-010.md", put["version_id"], hashlib.sha256(data).hexdigest(), "IT-FIN-010")
+        "store://original/IT-FIN-010.md", put["version_id"], hashlib.sha256(data).hexdigest(), "IT-FIN-010")
 
 
 def test_form_fields_become_the_header(app):

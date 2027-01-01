@@ -5,6 +5,8 @@
 import logging
 import math
 import unicodedata
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from openai import OpenAI
 from tokenizers import Tokenizer
@@ -18,6 +20,15 @@ def embed_text(title: str, chapter_id: str | None, chapter_name: str | None, sec
     """문서 조각 입력(3.2). 정제 스크립트 `build_pgvector_chunks.py` 의 `embed_header` 와 같은 모양.
     장 키는 없을 때(None)만 기본값이고, 빈 문자열은 스크립트처럼 그대로 씀."""
     return f"[{title} | {'ch00' if chapter_id is None else chapter_id} {'공통·미분류' if chapter_name is None else chapter_name} | {section_path}]\n{content}"
+
+
+def version_embed_text(head: Mapping[str, Any], section_path: str, content: str) -> str:
+    """저장된 문서 조각의 입력을 그 판의 머리말(5.1)로 다시 만듦(3.2)."""
+    return embed_text(head.get("title") or "", head.get("chapter_id"), head.get("chapter_name"), section_path, content)
+
+
+def _query(text: str) -> str:
+    return "query: " + unicodedata.normalize("NFC", text)
 
 
 def _to_unit(vec: list[float]) -> list[float]:
@@ -53,10 +64,14 @@ class OpenAIEmbeddingClient:
 
     def embed_query(self, text: str) -> list[float]:
         """원래 질문(NFC 만). Kiwi 토큰이 아님(3.2)."""
-        return self._embed(["query: " + unicodedata.normalize("NFC", text)])[0]
+        return self._embed([_query(text)])[0]
 
     def embed_passages(self, texts: list[str]) -> list[list[float]]:
-        """`texts` 는 `embed_text` 결과. 토크나이저가 있으면 상한을 넘는 조각 수를 기록만 함(막지 않음, 3.4)."""
+        return self.embed_mixed(texts)
+
+    def embed_mixed(self, texts: list[str], queries: Sequence[str] = ()) -> list[list[float]]:
+        """조각과 질문을 한 요청에: 요청 하나는 모델 하나가 답함. 조각의 벡터 뒤에 질문의 벡터.
+        `texts` 는 `embed_text` 결과. 토크나이저가 있으면 상한을 넘는 조각 수를 기록만 함(막지 않음, 3.4)."""
         if self._tok is not None and (over := sum(count_embed_tokens(self._tok, t) > self._max_tokens for t in texts)):
             logging.getLogger(__name__).warning("임베딩 입력이 %d 토큰을 넘는 조각 %d개", self._max_tokens, over)
-        return self._embed(["passage: " + t for t in texts]) if texts else []
+        return self._embed(["passage: " + t for t in texts] + [_query(q) for q in queries]) if texts else []

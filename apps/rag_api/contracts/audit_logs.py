@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from rag_api.contracts.common import ApiError, PgText, TraceId, csv_choices, cursor_stamp, cursor_time
 from rag_api.contracts.documents_admin import StrictDate
-from rag_shared.audit import AUDIT_ACTIONS, DENIAL_REASONS  # 감사 액션과 거부 사유 한 곳(경계 계약 1.3 의 32종). DB 에 CHECK 가 없어 앱이 거름
+from rag_shared.audit import AUDIT_ACTIONS, DENIAL_REASONS  # 감사 액션과 거부 사유 한 곳(경계 계약 1.3 의 34종). DB 에 CHECK 가 없어 앱이 거름
 from rag_shared.current_version import kst_date_range, kst_range_unconvertible
 from rag_shared.request_limits import page_size
 from rag_shared.source_check import DOC_ID_MAX
@@ -31,7 +31,7 @@ class AuditExportQuery(BaseModel):
     action: Annotated[PgText, csv_choices(AUDIT_ACTIONS)] | None = Field(
         default=None, description=f"감사 액션 {len(AUDIT_ACTIONS)}종 중 쉼표로 구분한 목록: " + ", ".join(AUDIT_ACTIONS))
     reason: Annotated[PgText, csv_choices(DENIAL_REASONS)] | None = Field(
-        default=None, description="acl_denied 중 detail.reason 이 이 값인 기록(사유 5종 중 쉼표로 구분한 목록, action 을 같이 주면 acl_denied 가 있어야 함): "
+        default=None, description=f"acl_denied 중 detail.reason 이 이 값인 기록(사유 {len(DENIAL_REASONS)}종 중 쉼표로 구분한 목록, action 을 같이 주면 acl_denied 가 있어야 함): "
                                   + ", ".join(DENIAL_REASONS))
     actor_user_id: UUID | None = None
     target_user_id: UUID | None = None

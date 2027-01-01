@@ -42,22 +42,28 @@ def wait(what: str, look, *, seconds: float = 90, every: float = 1.0):
 
 
 class Stack:
-    def __init__(self, db_name: str, db_port: int, bucket: str, passwords: dict[str, str]):
+    def __init__(self, db_name: str, db_port: int, bucket: str | None, passwords: dict[str, str]):
+        """`bucket` 이 없으면 레이크를 참고 설치본의 볼륨 `lake` 에 둠(S3 열쇠 없이). NFS 로 돌리려면 `E2E_COMPOSE` 로 그 볼륨을 바꾸는 파일을 더함."""
         s3_port = os.environ["V23_HTTP_PORT"]
-        self.bucket, self.passwords = bucket, passwords
+        self.passwords = passwords
         self.env = os.environ | {
             "RAG_CDC_HOST": "host.docker.internal", "RAG_CDC_PORT": str(db_port), "RAG_CDC_DB": db_name, "CONNECT_PORT": CONNECT.rpartition(":")[2],
             "RAG_CDC_PASSWORD": passwords["rag_cdc"], "RAG_OPS_PASSWORD": passwords["rag_ops_writer"],
-            "LINEAGE_LAKE_BUCKET": bucket, "LINEAGE_CHECKPOINT_INTERVAL": "10s", "S3_PATH_STYLE": "true",
-            "S3_ENDPOINT_URL": f"http://host.docker.internal:{s3_port}",
-            "LINEAGE_S3_ACCESS_KEY": os.environ["AWS_ACCESS_KEY_ID"], "LINEAGE_S3_SECRET_KEY": os.environ["AWS_SECRET_ACCESS_KEY"]}
+            "LINEAGE_CHECKPOINT_INTERVAL": "10s"} | ({"LINEAGE_LAKE_URL": "file:///lake"} if bucket is None else {
+                "LINEAGE_LAKE_BUCKET": bucket, "S3_PATH_STYLE": "true", "S3_ENDPOINT_URL": f"http://host.docker.internal:{s3_port}",
+                "LINEAGE_S3_ACCESS_KEY": os.environ["AWS_ACCESS_KEY_ID"], "LINEAGE_S3_SECRET_KEY": os.environ["AWS_SECRET_ACCESS_KEY"]})
+        self.files = [str(STREAM / "compose.yml"), *filter(None, [os.environ.get("E2E_COMPOSE")])]
+        self.in_folder = bucket is None
         self.most: Counter = Counter()
         self._watching = True
 
     def compose(self, *arguments: str) -> str:
-        return quiet("docker", "compose", "-p", "rag-stream-e2e", "-f", str(STREAM / "compose.yml"), *arguments, env=self.env)
+        return quiet("docker", "compose", "-p", "rag-stream-e2e", *(word for file in self.files for word in ("-f", file)), *arguments, env=self.env)
 
     def up(self) -> None:
+        if self.in_folder:  # 설치하는 사람이 하는 일(README 1절). 그룹은 이미지의 것(9999)
+            self.compose("run", "--rm", "--no-deps", "--user", "root", "--entrypoint", "bash", "jobmanager", "-c",
+                         "echo lineage > /lake/.rag-store && mkdir -p /lake/.staging && chgrp -R 9999 /lake && chmod 2770 /lake /lake/.staging")
         self.compose("up", "-d", *SERVICES, "dead-letters")
         threading.Thread(target=self._watch_memory, daemon=True).start()
         self.connect_up()
@@ -108,9 +114,8 @@ class Stack:
 
     def lake(self) -> list[dict]:
         """레이크의 모든 줄(두 번 들어온 것 포함)."""
-        out = quiet("docker", "run", "--rm", "--memory", "500m", "-v", f"{Path(__file__).parent}:/e2e:ro", "-e", "LAKE", "-e", "S3_ENDPOINT_URL",
-                    "-e", "LINEAGE_S3_ACCESS_KEY", "-e", "LINEAGE_S3_SECRET_KEY", "--entrypoint", "python", os.environ["RAG_STREAM_IMAGE"],
-                    "/e2e/lake_rows.py", env=self.env | {"LAKE": f"{self.bucket}/events"})
+        out = self.compose("run", "--rm", "--no-deps", "-T", "-v", f"{Path(__file__).parent}:/e2e:ro", "-e", "S3_ENDPOINT_URL",
+                           "-e", "LINEAGE_S3_ACCESS_KEY", "-e", "LINEAGE_S3_SECRET_KEY", "--entrypoint", "python", "jobmanager", "/e2e/lake_rows.py")
         return [json.loads(line) for line in out.splitlines()]
 
     def history(self, doc_id: str) -> list[list[str]]:

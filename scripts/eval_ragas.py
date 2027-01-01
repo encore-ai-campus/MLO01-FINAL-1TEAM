@@ -802,6 +802,10 @@ async def evaluate_file(
         if line.strip()
     ]
 
+    models = {rec.get("model_sha256") for rec in raw_records}
+    if len(models) > 1:
+        raise ValueError("한 파일에 여러 모델의 답이 섞여 있습니다")
+
     eligible: list[dict[str, Any]] = []
     excluded_ids: list[str] = []
     not_answered = 0
@@ -961,6 +965,7 @@ async def evaluate_file(
         "code_sha": sha256(SCRIPTS / "eval_ragas.py", SCRIPTS / "eval_versions.py"),  # 채점에는 앱 코드가 쓰이지 않음
         "golden_sha": sha256(golden_path) if golden_path is not None else None,
         "answers_sha": answers_sha,
+        "model_sha256": next(iter(models), None),  # 이 답을 낸 모델. 관문이 견줌
         "started_at": started_at,
         "finished_at": finished_at,
     }

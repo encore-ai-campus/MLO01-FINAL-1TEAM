@@ -1,6 +1,6 @@
-"""넓히기를 켠 것과 끈 것을 문항마다 한 줄로 잇고 짝으로 견줍니다. DB · LLM 을 부르지 않습니다.
+"""조건을 달리해 잰 것을 문항마다 한 줄로 잇고 짝으로 견줍니다. DB · LLM 을 부르지 않습니다.
 
-폴더 하나에서 조건(`off` · `flat` · `hierarchical`)마다 아래 파일을 읽습니다. 답변과 채점은 없어도 되고, 되풀이했으면 `.r1` … 이 붙은 것을 모두 읽습니다.
+폴더 하나에서 조건마다 아래 파일을 읽습니다. 답변과 채점은 없어도 되고, 되풀이했으면 `.r1` … 이 붙은 것을 모두 읽습니다.
   <조건>.trace.jsonl          eval_retrieval.py --trace
   <조건>.answers[.rN].jsonl   eval_qa.py --ragas-export
   <조건>.scores[.rN].jsonl    eval_ragas.py --cache
@@ -10,10 +10,11 @@
   questions.md   같은 것을 사람이 읽는 표로
   compare.json   평균과 짝 비교만(글 없음)
 
-견주는 법: 문항마다 되풀이를 평균해 끔과의 차이를 내고, 부호 바꾸기 검정과 95% 구간(문항을 다시 뽑음). 끔과 견주는 둘은 지표마다 Holm 으로 고침.
+조건의 이름은 파일 이름의 앞부분이고 맨 앞이 기준입니다. 기본은 넓히기의 셋(`off` · `flat` · `hierarchical`)이고, 모델을 견줄 때는 `--conditions rule,model` 처럼 줍니다.
+견주는 법: 문항마다 되풀이를 평균해 기준과의 차이를 내고, 부호 바꾸기 검정과 95% 구간(문항을 다시 뽑음). 여럿을 견주면 지표마다 Holm 으로 고침.
 찾기의 지표는 질문자가 정답을 모두 볼 수 있는 문항만. 채점은 둘 다 답한 문항끼리 견주고, 요점 포함률은 답하지 않은 것을 0 으로 센 값도 냄.
 
-사용: python scripts/eval_compare.py <폴더>
+사용: python scripts/eval_compare.py <폴더> [--conditions 기준,견줄 것,…]
 """
 import argparse
 import json
@@ -85,9 +86,9 @@ def _matched_score(answer: dict | None, score_bucket: dict[tuple[str, str], dict
     return score_bucket.get((case_id, input_fingerprint(answer)), {})
 
 
-def join(folder: Path) -> list[dict]:
+def join(folder: Path, conditions: tuple[str, ...] = CONDITIONS) -> list[dict]:
     rows = []
-    for condition in CONDITIONS:
+    for condition in conditions:
         if not (path := folder / f"{condition}.trace.jsonl").exists():
             continue
         answers, scores = repeats(folder, condition, "answers"), score_repeats(folder, condition)
@@ -99,6 +100,7 @@ def join(folder: Path) -> list[dict]:
                     raise SystemExit(f"{condition} {trace['id']}: 답변이 받은 조각이 찾기의 기록과 다릅니다({len(answer['sent'])} · {len(sent)}). 같은 날짜와 설정으로 다시 재세요")
                 cited = set(answer["cited"]) if answer else set()
                 rows.append(trace | {
+                    "condition": condition,
                     "repeat": repeat, "chunks": [c | {"cited": c["chunk_id"] in cited} for c in trace["chunks"]],
                     "answer": answer and {"result": answer["result"], "text": answer["answer_text"], "reused": answer["reused"]},
                     "scores": score.get("scores") or {}, "point_hits": score.get("point_hits"), "reasons": score.get("reasons") or {}})
@@ -144,14 +146,14 @@ def holm(ps: list[float]) -> list[float]:
     return out
 
 
-def compare(rows: list[dict]) -> dict:
+def compare(rows: list[dict], base_name: str = CONDITIONS[0]) -> dict:
     out = {}
     for metric, by_condition in measured(rows).items():
-        base = by_condition.get("off", {})
-        against = {c: paired([v - base[i] for i, v in found.items() if i in base]) for c, found in by_condition.items() if c != "off" and base.keys() & found.keys()}
+        base = by_condition.get(base_name, {})
+        against = {c: paired([v - base[i] for i, v in found.items() if i in base]) for c, found in by_condition.items() if c != base_name and base.keys() & found.keys()}
         for result, p in zip(against.values(), holm([a["p"] for a in against.values()])):
             result["p_holm"] = round(p, 4)
-        out[metric] = {"mean": {c: {"n": len(v), "value": round(statistics.fmean(v.values()), 4)} for c, v in by_condition.items()}, "against_off": against}
+        out[metric] = {"mean": {c: {"n": len(v), "value": round(statistics.fmean(v.values()), 4)} for c, v in by_condition.items()}, f"against_{base_name}": against}
     return out
 
 
@@ -186,30 +188,32 @@ def page(rows: list[dict]) -> str:
             for r in repeated:
                 if r["answer"]:
                     scores = " · ".join(f"{name} {value}" for name, value in r["scores"].items())
-                    out += ["", f"**답 {r['repeat']}**{' (끔과 넘긴 글이 같아 그 답을 씀)' if r['answer']['reused'] and condition != 'off' else ''} {r['answer']['result']}: {r['answer']['text']}", "", f"점수: {scores or '없음'}"]
+                    out += ["", f"**답 {r['repeat']}**{' (기준과 넘긴 글이 같아 그 답을 씀)' if r['answer']['reused'] else ''} {r['answer']['result']}: {r['answer']['text']}", "", f"점수: {scores or '없음'}"]
                     if r["reasons"]:
                         out += ["", "<details><summary>채점의 까닭</summary>", "", "```json", json.dumps(r["reasons"], ensure_ascii=False, indent=1), "```", "", "</details>"]
             out.append("")
     return "\n".join(out) + "\n"
 
 
-def main(folder: Path) -> dict:
-    folder = outside_repo(folder)
-    rows = join(folder)
-    if not any(row["condition"] == "off" for row in rows):
-        raise SystemExit(f"{folder} 에 off.trace.jsonl 이 없습니다")
+def main(folder: Path, conditions: tuple[str, ...] = CONDITIONS) -> dict:
+    folder, base = outside_repo(folder), conditions[0]
+    rows = join(folder, conditions)
+    if not any(row["condition"] == base for row in rows):
+        raise SystemExit(f"{folder} 에 {base}.trace.jsonl 이 없습니다")
     (folder / "joined.jsonl").write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
     (folder / "questions.md").write_text(page(rows), encoding="utf-8")
-    result = compare(rows)
+    result = compare(rows, base)
     (folder / "compare.json").write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     for metric, found in result.items():
         print(metric, " ".join(f"{c} {m['value']}(n {m['n']})" for c, m in found["mean"].items()))
-        for condition, a in found["against_off"].items():
-            print(f"  {condition} - off {a['diff']:+.4f} [{a['low']:+.4f}, {a['high']:+.4f}] p {a['p']} Holm {a['p_holm']} 좋아짐 {a['better']} 나빠짐 {a['worse']} n {a['n']}")
+        for condition, a in found[f"against_{base}"].items():
+            print(f"  {condition} - {base} {a['diff']:+.4f} [{a['low']:+.4f}, {a['high']:+.4f}] p {a['p']} Holm {a['p_holm']} 좋아짐 {a['better']} 나빠짐 {a['worse']} n {a['n']}")
     return result
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="넓히기를 켠 것과 끈 것을 문항마다 잇고 견줌")
+    parser = argparse.ArgumentParser(description="조건을 달리해 잰 것을 문항마다 잇고 견줌")
     parser.add_argument("folder", type=Path, help="조건마다의 결과가 든 폴더(저장소 밖)")
-    main(parser.parse_args().folder)
+    parser.add_argument("--conditions", type=lambda raw: tuple(raw.split(",")), default=CONDITIONS, help="쉼표로 이은 조건의 이름. 맨 앞이 기준")
+    args = parser.parse_args()
+    main(args.folder, args.conditions)

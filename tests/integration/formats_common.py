@@ -13,7 +13,7 @@ from test_document_workflow_e2e import DESIGNATED_UID, UPLOAD, _make_pipe_app, _
 from test_pipeline_worker import CountingEmbedder
 
 from rag_pipeline import worker
-from rag_pipeline.storage import S3OriginalStore
+from rag_pipeline.storage import OriginalStore, S3Storage
 from rag_shared.auth_context import get_auth_context
 
 FIRST = "출장비는 실비로 정산하고 영수증을 붙인다."
@@ -44,7 +44,7 @@ class Site:
     shared: dict = field(default_factory=dict)  # 한 프로세스의 워커들이 같이 쥐는 설정
 
     def worker(self, **kw) -> worker.Worker:
-        return worker.Worker(self.pipe_pool, S3OriginalStore(self.s3, self.raw), CountingEmbedder(), self.tokenizer, last_policy=self.shared, **kw)
+        return worker.Worker(self.pipe_pool, OriginalStore(S3Storage(self.s3, self.raw)), CountingEmbedder(), self.tokenizer, last_policy=self.shared, **kw)
 
     async def upload(self, name, data, actor="fin", *, mode="new", **form):
         res = await self.uploads.post(UPLOAD, data={"mode": mode, **form}, files={"file": (name, data)}, headers=_as(actor))

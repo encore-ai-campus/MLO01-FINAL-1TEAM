@@ -20,7 +20,7 @@ from test_pipeline_management import one, versions
 from test_pipeline_worker import CountingEmbedder
 
 from rag_pipeline import worker
-from rag_pipeline.storage import S3OriginalStore
+from rag_pipeline.storage import OriginalStore, S3Storage
 from rag_shared.auth_context import get_auth_context
 
 CONTEXTS = {
@@ -52,7 +52,7 @@ async def _env(s3, raw, tok, embedder=None):
         api_app.dependency_overrides[get_auth_context] = auth
         async with http(pipe_app) as pclient, http(api_app) as aclient:
             env = SimpleNamespace(owner=db.owner, pool=pipe_pool, pc=pclient, ac=aclient,
-                                  w=worker.Worker(pipe_pool, S3OriginalStore(s3, raw), embedder or CountingEmbedder(), tok))
+                                  w=worker.Worker(pipe_pool, OriginalStore(S3Storage(s3, raw)), embedder or CountingEmbedder(), tok))
 
             async def upload(actor, text, did=None):
                 data = {"mode": "new_version", "doc_id": did} if did else {"mode": "new"}

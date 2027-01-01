@@ -27,7 +27,7 @@ from rag_pipeline import ingestion, main as pipe_main, worker
 from rag_pipeline.config import Config as PipeConfig
 from rag_pipeline.intake_store import Job, PgIntake, Reservation
 from rag_pipeline.reconcile import reconcile_reservations
-from rag_pipeline.storage import S3OriginalStore
+from rag_pipeline.storage import OriginalStore, S3Storage
 from rag_shared.auth_context import get_auth_context
 from rag_shared.embed_tokens import load_tokenizer
 from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
@@ -65,7 +65,7 @@ def _make_pipe_app(pool, s3, raw_bucket: str, contexts: dict, policy: UploadRevi
     app = pipe_main.create_app(upload_review_policy=policy)
     app.state.cfg = PipeConfig(database_url="postgresql://unused", raw_bucket=raw_bucket)
     app.state.pool = pool
-    app.state.original_store = S3OriginalStore(s3, raw_bucket)
+    app.state.original_store = OriginalStore(S3Storage(s3, raw_bucket))
     app.state.intake = PgIntake(pool)
     app.state.lookup_doc = ingestion.pg_lookup(pool)
     app.state.lookup_previous = ingestion.pg_previous(pool)
@@ -115,7 +115,7 @@ def test_workflow_employee_manager_admin_e2e(tokenizer):
             pipe_app = _make_pipe_app(pipe_pool, s3, raw, contexts)
             api_app = _make_app(app_pool)
             api_app.dependency_overrides[get_auth_context] = pipe_app.dependency_overrides[get_auth_context]
-            w = worker.Worker(pipe_pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer)
+            w = worker.Worker(pipe_pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer)
 
             async with http(pipe_app) as pclient, http(api_app) as aclient:
                 # 1. EMPLOYEE blocked on official_policy, A, D(PUBLIC), other dept
@@ -286,7 +286,7 @@ def test_designated_reviewer_security_boundaries_and_double_doc_type(tokenizer):
             api_app = _make_app(app_pool)
             api_app.state.upload_review_policy = policy
             api_app.dependency_overrides[get_auth_context] = pipe_app.dependency_overrides[get_auth_context]
-            w = worker.Worker(pipe_pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer, upload_review_policy=policy)
+            w = worker.Worker(pipe_pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer, upload_review_policy=policy)
 
             async with http(pipe_app) as pclient, http(api_app) as aclient:
                 # Doc 1: ENG ojt_guide(C) with pending_review (+ a rejected version to verify can_view_rejection=False)
@@ -417,7 +417,7 @@ def test_reconcile_requires_review_and_worker_pending_race_and_dept_owner_guard(
             if guard_def and "i.via = 'upload'" in guard_def:
                 await owner.execute(guard_def.replace("i.via = 'upload'", "i.via IN ('upload', 'reconcile')"))
             intake = PgIntake(pipe_pool)
-            w = worker.Worker(pipe_pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer)
+            w = worker.Worker(pipe_pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer)
 
             # 1. Reconcile recovery propagates reservation_requires_review=True -> worker stages pending_review
             body1 = _md("IT-FIN-931", title="복구 가이드", doc_type="ojt_guide", dept="FIN", allowed="ALL_EMP", level="C").encode()
@@ -437,7 +437,7 @@ def test_reconcile_requires_review_and_worker_pending_race_and_dept_owner_guard(
                 Metadata={"intake_id": j1.intake_id, "uploaded_by": j1.uploader},
             )
             await age(owner, j1, started=True)
-            await reconcile_reservations(pipe_pool, S3OriginalStore(s3, raw))
+            await reconcile_reservations(pipe_pool, OriginalStore(S3Storage(s3, raw)))
             assert await owner.fetchval("SELECT requires_review FROM document_intake WHERE intake_id=$1", UUID(j1.intake_id)) is True
             await one(w, pipe_pool)
             r1 = await outcome(owner, UUID(j1.job_id))
@@ -515,7 +515,7 @@ def test_dept_manager_with_cross_dept_designated_reviewer_cannot_manage_other_de
             api_app = _make_app(app_pool)
             api_app.state.upload_review_policy = policy
             api_app.dependency_overrides[get_auth_context] = pipe_app.dependency_overrides[get_auth_context]
-            w = worker.Worker(pipe_pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer, upload_review_policy=policy)
+            w = worker.Worker(pipe_pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer, upload_review_policy=policy)
 
             async with http(pipe_app) as pclient, http(api_app) as aclient:
                 # 1. ENG published B-grade ojt_guide (no pending_review) + ENG draft ojt_guide (rejected, no pending_review)

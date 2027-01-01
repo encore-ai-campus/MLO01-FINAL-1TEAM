@@ -1,0 +1,70 @@
+"""계정 찾기와 바꾸기의 요청과 응답. 메일과 로그인 ID 는 내지 않음."""
+from datetime import date
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from rag_api.contracts.common import PgText
+from rag_api.contracts.documents_admin import OptionalReason, StrictDate
+from rag_shared.auth_context import RoleKey
+from rag_shared.policy_settings.account_permissions import AccountAction
+from rag_shared.source_check import DEPT_CODE_MAX
+
+NAME_MAX, PAGE_MAX = 64, 100  # 계정 이름의 열 폭, 한 쪽의 상한
+AccountStatus = Literal["ACTIVE", "INACTIVE"]
+
+
+class AccountQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: AccountStatus = Field(default="ACTIVE", description="승인된 계정 또는 꺼진 계정. 꺼진 계정은 되살릴 수 있는 사람에게만 나옴")
+    q: Annotated[PgText, Field(min_length=1, max_length=NAME_MAX, description="이름의 일부")] | None = None
+    dept_code: Annotated[PgText, Field(min_length=1, max_length=DEPT_CODE_MAX, description="주 부서")] | None = None
+    role: RoleKey | None = None
+    cursor: UUID | None = Field(default=None, description="앞 응답의 next_cursor")
+    limit: Annotated[int, Field(ge=1, le=PAGE_MAX)] = 20
+
+
+class AccountItem(BaseModel):
+    user_id: UUID
+    name: str
+    dept_code: str | None
+    extra_depts: list[str]
+    role: str
+    role_name: str = Field(description="설정 `roles` 의 이름")
+    status: AccountStatus
+    access_end_date: date | None = Field(description="이용할 수 있는 마지막 날(한국 날짜, 그날 23:59:59 까지). null 이면 기한 없음")
+    can: list[AccountAction] = Field(description="요청자가 이 계정에 할 수 있는 일. 자기 계정이면 비어 있음")
+    personal_data_removal_on: date | None = Field(
+        description="이 사람의 이메일 · 사번을 문서에서 지우는 가장 빠른 날. 지우면 되돌릴 수 없음. 켜진 계정은 종료일로, 꺼진 계정은 꺼진 때(사람이 짚었으면 짚은 때)로 셈함. "
+                    "지난 날이면 이미 지웠거나 다음 밤에 지움. null 이면 지우지 않음. 지운 뒤에 회사가 폐기 설정을 바꾸면 새 설정으로 셈한 날이 나오므로, 이 칸으로는 이미 지웠는지 알 수 없음")
+
+
+class AssignableRole(BaseModel):
+    role: str
+    name: str
+
+
+class AccountListResponse(BaseModel):
+    total: int = Field(description="거름에 맞는 사람 수")
+    assignable_roles: list[AssignableRole] = Field(description="요청자가 줄 수 있는 역할")
+    accounts: list[AccountItem]
+    next_cursor: UUID | None
+
+
+class RoleChangeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role: RoleKey
+    reason: OptionalReason = None
+
+
+class EndDateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    access_end_date: StrictDate | None = Field(description="이용할 수 있는 마지막 날. 지난 날도 받고, 어제나 그 앞이면 바로 막힘. null 이면 기한 없음")
+    reason: OptionalReason = None
+
+
+class ReactivateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    access_end_date: StrictDate | None = Field(description="되살린 뒤의 마지막 날. 오늘(한국)이나 그 뒤, 또는 기한 없음(null)")
+    reason: OptionalReason = None

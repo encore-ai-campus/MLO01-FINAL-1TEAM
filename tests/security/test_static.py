@@ -1,6 +1,9 @@
 """보안 정적 검사(계획 4.3)."""
 import ast
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -145,9 +148,10 @@ def imported(tree) -> list[tuple[int, str]]:
 
 
 def test_no_generation_llm_import():
-    # 답변 LLM 클라이언트(shared.llm)·openai·qa 를 어떤 import 모양으로 써도 잡는지(qa 계획 4.2). qa 는 LLM 을 쓰는 쪽이라 검사 대상 밖
-    for src in ("import openai", "from openai import AsyncOpenAI", "from rag_api.shared.llm import LLMClient",
-                "from rag_api.shared import llm", "from rag_api import qa", "import rag_api.qa.service", "from . import llm"):
+    # LLM 클라이언트(rag_shared.llm)·openai·qa 를 어떤 import 모양으로 써도 잡는지(qa 계획 4.2). qa 는 LLM 을 쓰는 쪽이라 검사 대상 밖
+    for src in ("import openai", "from openai import AsyncOpenAI", "from rag_shared.llm import LLMClient", "import rag_shared.llm",
+                "from rag_shared import llm", "from rag_shared import llm_config", "from rag_shared.llm_policy import InputScope",
+                "from rag_api import qa", "import rag_api.qa.service", "from . import llm"):
         assert any(LLM_MODULES.search(m) for _, m in imported(ast.parse(src))), src
     for src in ("from rag_api.shared import config", "from rag_api.knowledge_engine.types import RetrievalQuery"):
         assert not any(LLM_MODULES.search(m) for _, m in imported(ast.parse(src))), src
@@ -156,6 +160,19 @@ def test_no_generation_llm_import():
     for name, tree in trees(KE, SEARCH, DOCUMENTS):
         for lineno, m in imported(tree):
             assert not LLM_MODULES.search(m), f"{name}:{lineno} {m}"
+    # 검색이 쓰는 공용 함수를 거쳐서도 닿지 않게: 공용에서 LLM 을 부르는 것은 llm*.py 뿐(openai 는 임베딩도 씀)
+    for name, tree in trees(SHARED):
+        if not name.startswith("rag_shared/llm"):
+            found = [m for _, m in imported(tree) if LLM_MODULES.search(m)]
+            assert not found or name == "rag_shared/embedding.py" and all(m.startswith("openai") for m in found), f"{name} {found}"
+
+
+def test_loading_the_search_loads_no_llm_client():
+    """import 를 몇 번 거쳐 닿는 길까지: 위의 검사는 그 파일이 직접 적은 import 만 봄. 설정 · 정책 모듈은 앱의 `Config` 가 써서 실림."""
+    code = ("import sys, rag_api.search.service, rag_api.search.archive, rag_api.knowledge_engine.engine, rag_api.documents.service;"
+            " print(sorted({'rag_shared.llm', 'rag_shared.llm_transport', 'anthropic'} & set(sys.modules)))")
+    done = subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(APP.parent)}, capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == "[]"
 
 
 def uses_audit_sql(name: str, text: str) -> bool:
@@ -185,10 +202,11 @@ def test_audit_trigger_oid_does_not_exempt_audit_data_access():
 
 
 def test_body_has_no_account_writes_and_audit_sql_lives_in_audit_module():
-    """올라가는 본체가 `user_account` 를 고치는 것은 역할 한 칸뿐이고(그 밖은 인증 모듈 몫), 감사 로그 SQL 은 rag_shared/audit.py 에만(인증분리 계획 1.3, 두 앱이 같이 씀).
+    """올라가는 본체가 `user_account` 를 고치는 것은 역할 · 이용 종료일 · 되살리기뿐이고(그 밖은 인증 모듈 몫, 끄기는 DB 함수), 감사 로그 SQL 은 rag_shared/audit.py 에만(인증분리 계획 1.3, 두 앱이 같이 씀).
     문자열 SQL 을 AST 로 훑음."""
     users_write = re.compile(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+user_account\b", re.I)
-    role_only = "UPDATE user_account SET role = $2 WHERE user_id = $1"
+    ours = {("accounts/changes.py", f"UPDATE user_account SET {what} WHERE user_id = $1")
+            for what in ("role = $2", "access_end_date = $2", "status = 'active', access_end_date = $2")}
     hits = {"users": set(), "audit": set()}
     for name, tree in trees():
         for node in ast.walk(tree):
@@ -198,7 +216,7 @@ def test_body_has_no_account_writes_and_audit_sql_lives_in_audit_module():
                 hits["users"].add((name, text))
             if uses_audit_sql(name, text):
                 hits["audit"].add(name)
-    assert hits == {"users": {("account_roles/service.py", role_only)}, "audit": {"rag_shared/audit.py"}}
+    assert hits == {"users": ours, "audit": {"rag_shared/audit.py"}}
 
 
 def test_body_does_not_import_the_local_auth_package():
@@ -279,7 +297,7 @@ def test_storage_imports_stay_behind_pipeline_s3_adapter():
         "import rag_pipeline.storage",
         "from rag_pipeline import storage",
         "from rag_pipeline.storage import ports",
-        "from rag_pipeline.storage.s3 import S3OriginalStore",
+        "from rag_pipeline.storage.s3 import S3Storage",
         'importlib.import_module("rag_pipeline.storage.s3")',
         'importlib.import_module(".s3", package="rag_pipeline.storage")',
         '__import__("rag_pipeline.storage")',
@@ -422,3 +440,17 @@ def test_user_id_log_check_catches_the_reviewed_gaps(src):
 
 def test_user_id_log_check_leaves_other_calls():
     assert not _flagged('math.log(user_id)') and not _flagged('log.info("x", extra={"key": key, "version": v})')
+
+
+def test_where_storage_is_deleted_from():
+    """저장소에서 지우는 곳(저장소 독립 계획 2.0): 문서 이력, 모델 교체의 백업, 자기가 쓴 확인용 파일(`can_delete_own`), 그리고 퇴사자 폐기의 원본과 보관본.
+    원본은 전용 열쇠로 연 저장소(`remover`)로만 지우고, 원본과 보관본의 지우기를 부르는 곳은 폐기 하나."""
+    # 받는 쪽의 이름을 가리지 않음: `source.delete(…)` 도 저장소일 수 있음. 저장소가 아닌 것의 `delete` 가 생기면 그 파일을 여기서 가름
+    deletes = {(name, ast.unparse(node.value)) for name, tree in trees(PIPELINE) for node in ast.walk(tree)
+               if isinstance(node, ast.Attribute) and node.attr == "delete"}
+    assert deletes == {("rag_pipeline/storage/lineage_lake.py", "self.storage"), ("rag_pipeline/storage/model_swap.py", "self._storage"),
+                       ("rag_pipeline/storage/ports.py", "storage"),
+                       ("rag_pipeline/storage/archive.py", "self.storage"), ("rag_pipeline/storage/original.py", "remover")}
+    removers = {name for name, tree in trees(PIPELINE) for node in ast.walk(tree) if isinstance(node, ast.Attribute) and node.attr == "remove"
+                and ast.unparse(node.value).endswith(("archive", "original", "store"))}
+    assert removers == {"rag_pipeline/offboarding/places.py"}

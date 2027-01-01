@@ -6,6 +6,7 @@ import runpy
 import sys
 import json
 from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -13,8 +14,8 @@ import pytest
 import eval_qa
 import eval_retrieval
 from fakes import records_saved
-from rag_api.shared import llm
-from rag_api.shared.llm import LLMClient
+from rag_shared import llm
+from rag_shared.llm import LLMClient
 from test_external_llm import config, response
 from test_qa import DEPTS, QA_DEPTS, FakeEngine, chunk, result
 from rag_shared.policy_settings import DEFAULTS
@@ -134,6 +135,9 @@ def test_eval_cli_uses_configured_policy_and_separate_provider_result(provider, 
         write_policy(policy, provider, origin_by_provider[provider], "qa" if scenario == "wrong-scope" else "evaluation")
 
     class Pool:
+        async def fetch(self, sql):
+            return []  # 법령 번호
+
         @asynccontextmanager
         async def acquire(self):
             yield None
@@ -224,6 +228,7 @@ def test_module_app_lifespan_uses_same_configured_policy(provider, scenario, tmp
     engine = FakeEngine(result([evidence]))
     monkeypatch.setattr(main, "build_search", lambda *args, **options: SimpleNamespace(keyword=object(), archive=None, engine=engine))
     monkeypatch.setattr(main.term_stats, "_current", main.term_stats.TermStats(100, {}))
+    monkeypatch.setattr(main, "check_readable", AsyncMock())
     monkeypatch.setattr(main.app, "state", State({"llm_approval": None}))
     monkeypatch.setitem(main.app.dependency_overrides, get_auth_context, user)
     records_saved(monkeypatch)
@@ -259,7 +264,7 @@ def test_module_app_lifespan_uses_same_configured_policy(provider, scenario, tmp
 
 
 def test_policy_does_not_combine_partial_approvals(tmp_path):
-    from rag_api.shared.llm_policy import Transfer, load_transfer_policy
+    from rag_shared.llm_policy import Transfer, load_transfer_policy
     from test_external_llm import SCOPE
 
     file = write_policy(tmp_path / "policy.json", "openai", "https://api.openai.com", "qa")
@@ -279,7 +284,7 @@ def test_policy_does_not_combine_partial_approvals(tmp_path):
 
 
 def test_transfer_policy_accepts_qa_rewrite_and_history_while_keeping_legacy_compat(tmp_path):
-    from rag_api.shared.llm_policy import InputScope, REWRITE_FIELDS, Transfer, load_transfer_policy
+    from rag_shared.llm_policy import InputScope, REWRITE_FIELDS, Transfer, load_transfer_policy
 
     legacy = write_policy(tmp_path / "legacy.json", "openai", "https://api.openai.com", "qa")
     legacy_policy = load_transfer_policy(str(legacy))

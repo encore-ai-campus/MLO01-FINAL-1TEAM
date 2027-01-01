@@ -1,4 +1,4 @@
-"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04 · 20261227_05 · 20261227_06 · 20261227_07 · 20261227_08 · 20261227_09 · 20261227_10)가 코드 검증과 같은 판정인지.
+"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04 · 20261227_05 · 20261227_06 · 20261227_07 · 20261227_08 · 20261227_09 · 20261227_10 · 20261228_03 · 20261228_05 · 20261228_06 · 20261229_01 · 20261230_01)가 코드 검증과 같은 판정인지.
 
 키마다 바른 예(기본값 포함)에서 자리 하나씩 바꾼 예를 자동으로 만들어(모든 자리에 다른 종류 넣기 · 칸 빼기 · 모르는 칸 · 목록
 비우기 · 중복 · 허용 밖 값 · 긴 글자 · NUL · 코드가 아는 모든 허용 값 넣기) 코드 판정과 DB 판정(rag_app 으로 고쳐 넣기)을 견준다.
@@ -42,6 +42,7 @@ KEPT = ("\u200b", "\ufeff", "\u180e", "\u2060")
 # 정책 키 밖 셋(코드 자리: packs.py parse_active_packs_setting · snapshot.py parse_gate_enforce · ojt.py 읽기 · 저장 검증)
 OTHER_KEYS = ("active_packs", "pack_gate_mode", "public_ojt_questions")
 UUID = "00000000-0000-4000-8000-0000000000aa"
+MODEL = {"version": 1, "sha256": "ab" * 32}
 # 옮긴 키의 옛 행도 읽는 원본이고, 섞여 도는 동안 앞 판의 앱이 고칠 수 있어 계속 견줌
 MODELS = {**KEYS, **{moved.old_key: moved.model for moved in MOVED.values()}}
 VALUES = {**DEFAULTS, "document_workflow_policy": DEFAULT_WORKFLOW_POLICY, "admin_features": AdminFeatures()}
@@ -250,6 +251,8 @@ BASES: dict[str, list] = {
     "upload_formats": [_formats(), _formats(allowed=["md"]), _formats(allowed=["pdf", "md"], max_pages=600, timeout_seconds=300)],
     "answer_record": [DEFAULTS["answer_record"].model_dump(mode="json"), {"mode": "off", "pending_hours": 1, "keep_days": 7},
                       {"mode": "feedback_only", "pending_hours": 168, "keep_days": 365}],
+    "candidate_extraction": [DEFAULTS["candidate_extraction"].model_dump(mode="json"), {"enabled": False, "open_limit": 1, "docs_per_night": 1, "retry_days": 0},
+                             {"enabled": True, "open_limit": 100000, "docs_per_night": 1000, "retry_days": 3650}],
     "document_permissions": [DEFAULTS["document_permissions"].model_dump(mode="json"), {"rules": [_rule()]},
                              {"rules": [{"who": {"roles": ["DEPT_MANAGER"]}, "actions": ["unpublish"], "scope": "own_dept"}]}],
     "upload_review_permissions": [_work({})],  # 모든 칸이 한 번씩. 기본값은 바꾸지 않은 채로 `MUST_ACCEPT` 에
@@ -258,7 +261,8 @@ BASES: dict[str, list] = {
     "roles": [DEFAULTS["roles"].model_dump(mode="json"), _roles(DIVISION_HEAD={"name": "본부장", "grade_a": ["own_dept", "ENG"], "can": ["change_a_access", "edit_permissions"]},
                                                                 C_LEVEL={"name": "임원", "grade_a": "all"}, ADMIN={"name": "전산"})],
     "account_permissions": [DEFAULTS["account_permissions"].model_dump(mode="json"), {"rules": []},
-                            {"rules": [{"who": {"roles": ["DIVISION_HEAD"], "depts": ["HR"], "users": [UUID]}, "roles": ["EMPLOYEE", "TEAM_LEAD"]}]}],
+                            {"rules": [{"who": {"roles": ["DIVISION_HEAD"], "depts": ["HR"], "users": [UUID]}, "roles": ["EMPLOYEE", "TEAM_LEAD"]}]},
+                            {"rules": [{"who": {"roles": ["DIVISION_HEAD"]}, "roles": ["*"], "actions": ["set_end_date", "reactivate"]}]}],
     "feature_permissions": [DEFAULTS["feature_permissions"].model_dump(mode="json"), {"rules": []}, {"rules": [_feature()]}, {"rules": [_feature(scope="all", actions=["view_audit", "review_feedback"])]}],
     "anomaly_rules": [_anomaly(), _anomaly(keep_days=7, ingestion_stuck__enabled=False, mass_document_view__levels=[], mass_answer_view__enabled=False, mass_answer_view__levels=[])],
     "active_packs": [{"active_pack": "it_service", "active_packs": ["base", "it_service"]},
@@ -268,7 +272,11 @@ BASES: dict[str, list] = {
     "answer_evidence": [_evidence(), _covers(), _checks(("official", 1), ("distinct", 2)), _checks(("distinct", 5))],
     "answer_texts": [DEFAULTS["answer_texts"].model_dump(mode="json")],
     "search_tuning": [_tuning(), _tuning(expansion__mode="hierarchical", fusion__graph=0, fusion__expansion=0.01, fusion__related_documents=10, fusion__keyword=1)],
+    "offboarding_purge": [DEFAULTS["offboarding_purge"].model_dump(mode="json"), {"enabled": False, "reasons": ["퇴사", "계약 끝"], "wait_days": 0, "min_digits": 7, "max_documents": 1}],
     "pack_gate": [DEFAULTS["pack_gate"].model_dump(mode="json"), {"recall_at_5": 1, "citation_precision": 0.5, "evaluation_days": 90}],
+    "model_ranking": [{"champion": None, "shadow": None}, {"champion": MODEL, "shadow": None}, {"champion": MODEL, "shadow": {"version": 999_999_999, "sha256": "0" * 64}}],
+    "model_gate": [DEFAULTS["model_gate"].model_dump(mode="json"), _changed("model_gate", not_refused_may_rise=3, may_drop__recall=0.02, may_drop__faithfulness=1, compute_ms_p95=50)],
+    "training_data": [{"enabled": False}, {"enabled": True}],
 }
 
 # 규칙에 적는 역할: 있는 이름, 회사가 만든 이름, 적지 못하는 이름, 꼴이 틀린 이름
@@ -334,6 +342,8 @@ RELATED: dict[str, list] = {
     ],
     "answer_record": [DEFAULTS["answer_record"].model_dump(mode="json") | change for change in (
         {"pending_hours": 0}, {"pending_hours": 169}, {"keep_days": 6}, {"keep_days": 366}, {"mode": "ALL"}, {"mode": ["all"]})],
+    "candidate_extraction": [DEFAULTS["candidate_extraction"].model_dump(mode="json") | change for change in (
+        {"open_limit": 0}, {"open_limit": 100001}, {"docs_per_night": 0}, {"docs_per_night": 1001}, {"retry_days": -1}, {"retry_days": 3651}, {"open_limit": 500.0}, {"enabled": 1})],
     "document_permissions": [
         {"rules": []}, {"rules": [_rule(), _rule()]},                                       # 똑같은 줄은 받음
         *({"rules": [_rule(), _rule(**change)]} for change in (
@@ -378,6 +388,8 @@ RELATED: dict[str, list] = {
         *({"rules": [{"who": {"roles": ["ADMIN"]}, "roles": roles}]} for roles in (["*"], ["*", "EMPLOYEE"], [], "*", ["EMPLOYEE", "EMPLOYEE"], ["EMPLOYEE", 1], *([role] for role in ROLE_NAMES))),
         *({"rules": [{"who": {"roles": [role]}, "roles": ["*"]}]} for role in ROLE_NAMES),
         {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"]}] * 2},
+        *({"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"], "actions": actions}]} for actions in (
+            ["change_role"], ["reactivate", "change_role", "set_end_date"], [], None, "change_role", ["*"], ["change_role", "change_role"], ["deactivate"], ["change_role", 1], [["change_role"]])),
     ],
     "feature_permissions": [
         {"rules": [_feature(), _feature()]},
@@ -416,8 +428,15 @@ RELATED: dict[str, list] = {
         ("display__related_laws", 0, 10), ("display__hidden_notices", 0, 10), ("min_ms", 300, 1000)) for edge in (low, low - 1, high, high + 1)]
         + [_tuning(**{f"fusion__{name}": weight}) for name in ("keyword", "vector", "graph", "expansion", "related_documents") for weight in (0, 0.0, 0.009, 0.01, 0.0100001, 10, 10.0, 10.01, -0.01)]
         + [_tuning(expansion__mode=mode) for mode in ("off", "flat", "hierarchical", "FLAT", "", "on", True)],
+    "offboarding_purge": [_changed("offboarding_purge", **{name: v}) for name, low, high in (("wait_days", 0, 365), ("min_digits", 7, 20), ("max_documents", 1, 100000))
+                          for v in (low, high, low - 1, high + 1, float(low), None)]
+        + [_changed("offboarding_purge", reasons=v) for v in ([], ["a", "a"], ["*"], ["*", "a"], [" a"], ["a\n"], ["가" * 100], ["가" * 101], [1])],
     "pack_gate": [_changed("pack_gate", **{name: v}) for name in ("recall_at_5", "citation_precision") for v in (0, 5e-324, 0.01, 1, 1.0, 1.0001, -0.1)]
         + [_changed("pack_gate", evaluation_days=v) for v in (0, 1, 90, 91)] + [_changed("pack_gate", law_mix_count=1)],
+    "model_ranking": [{"champion": MODEL | change, "shadow": None} for change in ({"version": 0}, {"version": 1.0}, {"version": 999_999_999}, {"version": 1_000_000_000}, {"version": "1"}, {"sha256": "AB" * 32},
+                                                                                {"sha256": "ab" * 31}, {"sha256": "ab" * 32 + "\n"}, {"slot": "ranking"})] + [{"champion": None, "shadow": None, "on_failure": "rule"}],
+    "model_gate": [_changed("model_gate", **{f"may_drop__{name}": v}) for name in ("recall", "answer_points", "faithfulness") for v in (0, 5e-324, 0.5, 1, 1.0, 1.0001, -0.1)]
+        + [_changed("model_gate", not_refused_may_rise=v) for v in (0, 100, 101, -1)] + [_changed("model_gate", compute_ms_p95=v) for v in (0, 1, 50, 51, 10.0)] + [_changed("model_gate", leaks=1)],
     "active_packs": [
         {"active_pack": "hr", "active_packs": ["base", "it_service"]},
         {"active_pack": "hr", "active_packs": ["hr"]},

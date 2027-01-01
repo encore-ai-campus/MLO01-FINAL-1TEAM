@@ -5,7 +5,7 @@
 """
 from fastapi import APIRouter
 
-from rag_api.account_roles import router as account_roles_router
+from rag_api.accounts import router as accounts_router
 from rag_api.adapters.rest import (admin_audit, admin_documents, admin_ontology, admin_ontology_candidates, admin_policies,
                                    admin_settings, laws, public, version_markdown)
 from rag_api.documents import service as documents  # noqa: F401
@@ -25,4 +25,4 @@ admin_router.include_router(admin_policies.router)  # 1.0 밖 정책 설정 2경
 admin_router.include_router(version_markdown.router)  # 1.0 밖 글로 바꾼 판 받기 1경로
 admin_router.include_router(admin_ontology_candidates.router)  # 1.0 밖 사전 후보 검수 4경로(정책 설정화 계획 2.1)
 admin_router.include_router(ontology_requests_router)  # 1.0 밖 부서 관리자 사전 변경 요청 3경로(계획 2.2, 빼기 쉽게 이 두 줄)
-admin_router.include_router(account_roles_router)  # 1.0 밖 계정의 역할 바꾸기 2경로(빼기 쉽게 이 두 줄)
+admin_router.include_router(accounts_router)  # 1.0 밖 계정 찾기와 바꾸기 4경로(빼기 쉽게 이 두 줄)

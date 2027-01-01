@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 from rag_pipeline.config import Config
 from rag_pipeline.embedding_slots import load_embedder
-from rag_pipeline.jobs import JobConfigError, Tally, job_setting
+from rag_pipeline.jobs import JobConfigError, Tally, check_or_config_error, job_setting
 from rag_pipeline.law.ports import LawSource, LawSourceError
 from rag_pipeline.law.source import LawGoKrSource
 from rag_pipeline.law.store import OldLaw, law_pack_installing, numbered_laws, old_by_title, old_laws, turned_off_laws
@@ -18,6 +18,7 @@ from rag_pipeline.law.versions import LawRejected
 from rag_pipeline.pack_store import INSTALL_KEY
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock, connection_lost
 from rag_pipeline.storage import build_law_raw_store, storage_error_name
+from rag_pipeline.swap_gate import Model, require_stored_model
 from rag_shared.current_version import today_kst
 from rag_shared.laws import DOC_CODE, LAW_ID
 from rag_shared.policy_settings.law_sync import LawSyncPolicy
@@ -47,16 +48,19 @@ async def _law_tools(conn):
     """환경 변수에서 만듦. 임베딩 값은 워커와 같은 자리(`Config` · `load_embedder`)."""
     try:
         cfg = Config.from_env()
-        if not cfg.law_raw_bucket:
-            raise ValueError("LAW_RAW_BUCKET 이 없습니다")
+        if "law" not in cfg.store_urls:
+            raise ValueError("LAW_RAW_STORE(또는 LAW_RAW_BUCKET) 가 없습니다")
+        model = Model.of(cfg)
+        await require_stored_model(conn, model.reference_sha256, model.tokenizer_sha256)
         tokenizer, embedder = load_embedder(cfg)
-        store = build_law_raw_store(cfg, cfg.law_raw_bucket)
+        store = build_law_raw_store(cfg)
         source = LawGoKrSource.from_env()
     except KeyError as e:
         raise JobConfigError(f"{e.args[0]} 이 없습니다") from None
     except (ValueError, OSError) as e:
         raise JobConfigError(str(e)) from None
     try:
+        await check_or_config_error(store)
         yield LawTools(conn, source, store, embedder, tokenizer, cfg.embed_slots, cfg.embed_max_tokens)
     finally:
         await source.aclose()
