@@ -9,6 +9,7 @@ from test_embed_egress import EMBED_URL, MIXED, QUESTION, embed_rule
 from test_eval_compare import folder  # noqa: F401 (평가 한 벌의 자료)
 
 import eval_qa
+from rag_api.knowledge_engine.ports import EmbedEgress
 from rag_api.shared.config import Config
 from rag_shared.embed_check import load_reference
 
@@ -68,9 +69,9 @@ def test_the_check_before_measuring_needs_the_approval_of_every_pack(tmp_path, s
 def test_saved_vectors_belong_to_the_text_that_was_sent(tmp_path, server):
     """이력을 뺀 질문의 벡터를 섞인 글의 것으로 저장하면, 뒤에 이력까지 승인해도 옛 벡터로 재게 됨."""
     cached = eval_retrieval.CachedEmbedder(tmp_path / "embed.json", "m", server)
-    asked = {"pack": "it_service", "question_text": QUESTION}
-    eval_retrieval.approved(config(file=policy(tmp_path, embed_rule())), cached).embed_query(MIXED, **asked)
-    eval_retrieval.approved(config(file=policy(tmp_path, embed_rule(grades=("B", "D"), fields=("question", "history")))), cached).embed_query(MIXED, **asked)
+    asked = EmbedEgress(pack="it_service", question_text=QUESTION)
+    eval_retrieval.approved(config(file=policy(tmp_path, embed_rule())), cached).embed_query(MIXED, egress=asked)
+    eval_retrieval.approved(config(file=policy(tmp_path, embed_rule(grades=("B", "D"), fields=("question", "history")))), cached).embed_query(MIXED, egress=asked)
     assert server.texts == [QUESTION, MIXED]
 
 

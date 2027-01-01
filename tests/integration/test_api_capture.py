@@ -55,6 +55,11 @@ async def running(tmp_path, **env):
     """uvicorn 으로 띄운 서버. 작업 폴더와 임시 폴더는 빈 폴더 하나."""
     async with isolated_db() as db:
         await _seed_base(db.owner)
+        await db.owner.execute(
+            "INSERT INTO user_account (user_id, login_id, name, requested_dept_code, dept_code, role, status, approved_at)"
+            " VALUES ('00000000-0000-0000-0000-000000000001', 'cap-active', 'cap-active', 'FIN', 'FIN', 'employee', 'active', now())"
+            " ON CONFLICT (user_id) DO NOTHING"
+        )
         folder = tmp_path / "server"
         folder.mkdir()
         with socket.socket() as free:

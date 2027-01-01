@@ -51,7 +51,8 @@ AS $$
             SELECT FROM jsonb_array_elements(p_event -> 'docs') AS d(doc) WHERE NOT coalesce(
                 public.fn_setting_is_object(d.doc, ARRAY['doc_id', 'version_id', 'security_level', 'shown', 'sent'],
                                             ARRAY['doc_id', 'version_id', 'security_level', 'shown', 'sent'])
-                AND jsonb_typeof(d.doc -> 'doc_id') = 'string' AND length(d.doc ->> 'doc_id') BETWEEN 1 AND 64
+                AND jsonb_typeof(d.doc -> 'doc_id') = 'string' AND length(d.doc ->> 'doc_id') <= 64
+                AND d.doc ->> 'doc_id' ~ '^[A-Z0-9_]+(?:-[A-Z0-9_]+)*$'
                 AND jsonb_typeof(d.doc -> 'version_id') = 'string'
                 AND d.doc ->> 'version_id' ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
                 AND (d.doc -> 'security_level' = 'null'

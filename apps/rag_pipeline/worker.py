@@ -421,6 +421,7 @@ class Worker:
                 await hook(conn, job, p)
             try:
                 async with conn.transaction():
+                    await lock_dictionary(conn)
                     await _same_sizes(conn, sizes)
                     await self._publish(conn, job, p, state, vectors, order)
                     await self._open_tasks(conn, job, p, conflicts)
@@ -666,6 +667,7 @@ async def main() -> None:
         archive_store = build_archive_store(cfg)
         background = []
         stop = asyncio.Event()
+        servers: JobServers | None = None
         try:
             await check_store(original_store, timeout_s=cfg.s3_io_timeout_s)
             await check_recent_originals(pool, original_store, timeout_s=cfg.s3_io_timeout_s)
@@ -716,6 +718,8 @@ async def main() -> None:
             for task in background:
                 task.cancel()
             await asyncio.gather(*background, return_exceptions=True)
+            if close := (getattr(servers, "close", None) or getattr(getattr(servers, "states", None), "close", None)):
+                await close()
             original_store.close()
             recovery_original_store.close()
             if archive_store is not None:

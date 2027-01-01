@@ -41,6 +41,10 @@ def check_schedule(found: list[str]) -> None:
         raise AirflowFailException("; ".join(found))
 
 
+def _may_skip(name: str) -> bool:
+    return name not in ONCE and get_current_context()["ti"].try_number == 1
+
+
 @task
 def run_job(name: str, runner: str) -> None:
     prefix = shlex.split(os.environ.get(runner, ""))
@@ -50,9 +54,9 @@ def run_job(name: str, runner: str) -> None:
     print(done.stdout)
     if done.returncode == MISCONFIGURED:
         raise AirflowFailException(f"{name}: 설정이 잘못됨. 다시 해도 같음")
-    if done.returncode == BUSY and get_current_context()["ti"].try_number == 1:
+    if done.returncode == BUSY and _may_skip(name):
         raise AirflowSkipException(f"{name}: 이미 돌고 있음")
-    if done.returncode:  # 다시 하기에서 받은 BUSY 도 여기: 앞선 시도가 멈춰 있다는 뜻
+    if done.returncode:  # 다시 하기 · ONCE 작업에서 받은 BUSY 도 여기: 겹침이나 멈춤을 건너뛰지 않음
         raise RuntimeError(f"{name}: 종료 코드 {done.returncode}")
 
 

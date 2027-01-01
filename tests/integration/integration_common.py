@@ -200,7 +200,7 @@ INCREMENTS = {
     "20261231_10_company_words": "SELECT to_regprocedure('public.fn_check_setting_question_words(jsonb)') IS NOT NULL",
     "20261231_11_index_profile": "SELECT to_regprocedure('public.fn_check_setting_index_profile(jsonb)') IS NOT NULL",
     "20261231_12_pii_review": "SELECT to_regprocedure('public.fn_hide_rejected_text()') IS NOT NULL",
-    "20261231_13_pii_and_copy_ban": r"SELECT prosrc LIKE '%\\v\\f\\r%' FROM pg_proc WHERE oid = to_regprocedure('public.fn_hide_rejected_text()')",
+    "20261231_13_pii_and_copy_ban": "SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('public.document_pii_finding') AND attname = 'score' AND NOT attisdropped)",
 }
 FORMATS = "20261226_01_upload_formats"
 # 소유자 역할로 넣는 증분(소유자 확인 문이 지금 함수 · 표의 소유자 = 실행 역할을 봄)

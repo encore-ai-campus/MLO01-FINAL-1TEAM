@@ -10,14 +10,15 @@ PIPE = "pipe"
 
 
 def app_states(cfg: Config, reading: TextReadingSettings, pipe_sync: PipeSyncClient | None) -> ServerStates:
-    states, engines = ServerStates(), Engines(reading.text_reading_ca_file)
+    states, engines = ServerStates(), Engines()
     states.add(DB, DatabaseCheck(cfg.database_url, {"timezone": "Asia/Seoul"}).probe)
     if cfg.vector_channel_enabled:
         states.add(EMBEDDING, *engines.probes(cfg.embed_health))
     if cfg.llm_health:
         states.add(LLM, *engines.probes(cfg.llm_health))
     if reading.text_reading_origin:
-        states.add(TEXT_READING, *engines.probes(reading.health))
+        ca_file = "" if reading.is_local_http else reading.text_reading_ca_file
+        states.add(TEXT_READING, *engines.probes(reading.health, ca_file=ca_file))
     if pipe_sync is not None:
         states.add(PIPE, Probe(pipe_sync.ask))
     return states

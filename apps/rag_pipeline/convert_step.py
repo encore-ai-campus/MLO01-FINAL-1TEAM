@@ -5,9 +5,12 @@
 횟수 · 대기 순번이 그대로입니다. 워커가 죽거나 연결이 끊기면 PG 가 잠금을 풉니다.
 """
 import logging
+from contextlib import suppress
 from dataclasses import dataclass
 from time import monotonic
 from typing import Any
+
+import asyncpg
 
 from rag_pipeline.convert.errors import Converted, ConvertError, Limits
 from rag_pipeline.convert.process import Reading, convert
@@ -33,9 +36,10 @@ class ConvertTurn:
         return self.held
 
     async def give(self) -> None:
-        if self.held and not connection_lost(self.conn):
-            await unlock_advisory(self.conn, CONVERT_LOCK, CONVERT_KEY)
-        self.held = False
+        held, self.held = self.held, False
+        if held and not connection_lost(self.conn):
+            with suppress(asyncpg.PostgresConnectionError, asyncpg.InterfaceError, OSError):
+                await unlock_advisory(self.conn, CONVERT_LOCK, CONVERT_KEY)
 
 
 async def convert_original(worker, conn, job, original: Original) -> tuple[str, tuple[str, ...]]:

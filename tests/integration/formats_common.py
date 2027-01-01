@@ -28,6 +28,11 @@ FILES = {  # 같은 사규 세 벌. 번호가 표의 칸으로 나뉜 연락망�
                  htbl(*((r, c, 1, 1, value) for r, row in enumerate(CONTACTS) for c, value in enumerate(row)))),
     "pdf": pdf(lines(*RULES, "연락처 01012345678")),
 }
+CLEAN_FILES = {  # 개인정보 없는 같은 사규 세 벌(바로 게시 규칙 시험용)
+    "docx": docx(*(p(f"<w:r><w:t>{t}</w:t></w:r>") for t in RULES)),
+    "hwpx": hwpx(*(hp(f"<hp:run><hp:t>{t}</hp:t></hp:run>") for t in RULES)),
+    "pdf": pdf(lines(*RULES)),
+}
 FORM = {"title": "여비 규정", "doc_type": "official_policy", "source_tier": "1", "dept_owner": "FIN", "allowed_depts": "FIN",
         "effective_from": "2026-12-01"}
 

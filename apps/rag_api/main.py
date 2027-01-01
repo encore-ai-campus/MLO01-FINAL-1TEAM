@@ -172,6 +172,7 @@ async def lifespan(app: FastAPI):
                                      timeout=cfg.db_connect_timeout_s, server_settings={"timezone": "Asia/Seoul"})
     refreshers: list[asyncio.Task] = []
     llm = None
+    servers = None
     owned_pipe_sync: PipeSyncClient | None = None
     try:
         app.state.rate_limiter = await create_limiter(pool, publisher=True)
@@ -220,7 +221,7 @@ async def lifespan(app: FastAPI):
         app.state.text_reader = text_reader(text_reading)
         log.info("캡처로 묻기의 글자 읽기 서버: %s", "있음" if app.state.text_reader else "없음(기능이 꺼짐)", extra={"event": "startup.text_reading"})
         app.state.llm = llm = LLMClient(cfg, approve=policy.approval(app.state.llm_approval)) if cfg.llm_url else None
-        app.state.servers = app_states(cfg, text_reading, owned_pipe_sync)
+        app.state.servers = servers = app_states(cfg, text_reading, owned_pipe_sync)
         hand_over(app.state)
         on_pack_change(snap.active_pack)
         if llm and cfg.llm_is_local:  # 첫 답변이 모델 올리기로 20초를 넘겨 대체 응답이 되지 않게 미리 부름(4단계 검토 P2-2). 실패해도 시작
@@ -243,6 +244,8 @@ async def lifespan(app: FastAPI):
         # 작업마다 suppress(CancelledError) 로 기다리면 바깥 취소(종료 시간 상한)를 삼키고 남은 작업을 끝없이 기다림.
         # gather 는 바깥 취소를 모든 작업에 전하고, 작업 쪽 CancelledError 는 값으로 받음
         await asyncio.gather(*refreshers, return_exceptions=True)
+        if servers is not None:
+            await servers.close()
         if llm:
             await llm.close()
         if app.state.text_reader is not None:

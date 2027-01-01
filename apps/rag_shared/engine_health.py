@@ -15,18 +15,20 @@ class Engines:
     def __init__(self, ca_file: str = "") -> None:
         """`ca_file` 은 회사 인증서: 공인 인증서에 더해 받아들임."""
         self._ca_file = ca_file
-        self._probes: dict[str, Probe] = {}
+        self._probes: dict[tuple[str, str], Probe] = {}
 
-    def probes(self, urls: Sequence[str]) -> list[Probe]:
+    def probes(self, urls: Sequence[str], *, ca_file: str | None = None) -> list[Probe]:
+        trust = self._ca_file if ca_file is None else ca_file
         for url in urls:
-            if url not in self._probes:
-                self._probes[url] = self._probe(url)
-        return [self._probes[url] for url in urls]
+            key = (url, trust)
+            if key not in self._probes:
+                self._probes[key] = self._probe(url, ca_file=trust) if trust else self._probe(url)
+        return [self._probes[(url, trust)] for url in urls]
 
-    def _probe(self, url: str) -> Probe:
+    def _probe(self, url: str, *, ca_file: str = "") -> Probe:
         trusted = httpx.create_ssl_context()
-        if self._ca_file:
-            trusted.load_verify_locations(cafile=self._ca_file)
+        if ca_file:
+            trusted.load_verify_locations(cafile=ca_file)
         client = httpx.AsyncClient(verify=trusted, timeout=LIMIT_S, follow_redirects=False, trust_env=False)
 
         async def ask() -> None:

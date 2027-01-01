@@ -52,6 +52,16 @@ async def _refresh_settings(app: FastAPI, pool, every_s: float) -> None:
                         extra={"event": "settings.refresh_failed", "code": type(e).__name__})
 
 
+async def _stop_tasks(tasks: list[asyncio.Task]) -> None:
+    if not tasks:
+        return
+    running = list(tasks)
+    tasks.clear()
+    for task in running:
+        task.cancel()
+    await asyncio.gather(*running, return_exceptions=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     from rag_shared.db_contract_v24 import verify_pipeline_release
@@ -74,6 +84,7 @@ async def lifespan(app: FastAPI):
     )
     refreshers: list[asyncio.Task] = []
     original_store = None
+    servers: ServerStates | None = None
     try:
         await verify_pipeline_release(pool)
         app.state.account_timeout_s = cfg.auth_timeout_s  # 요청한 사람을 확인하는 시간. APP 에 묻는 것과 같은 값
@@ -99,13 +110,16 @@ async def lifespan(app: FastAPI):
                 app.state.auth_public_origin = https_origin(cfg.auth_public_origin, "PIPE_AUTH_PUBLIC_ORIGIN")
                 app.state.app_session_client = await resources.enter_async_context(
                     app_session_client(cfg.auth_app_origin, cfg.auth_ca_file, timeout=cfg.auth_timeout_s))
-            app.state.servers = _states(cfg, app.state.app_session_client)
-            refreshers.extend(app.state.servers.start())
-            yield
+            app.state.servers = servers = _states(cfg, app.state.app_session_client)
+            refreshers.extend(servers.start())
+            try:
+                yield
+            finally:
+                await _stop_tasks(refreshers)
     finally:
-        for task in refreshers:
-            task.cancel()
-        await asyncio.gather(*refreshers, return_exceptions=True)
+        await _stop_tasks(refreshers)
+        if servers is not None:
+            await servers.close()
         if original_store is not None:
             original_store.close()
         await pool.close()

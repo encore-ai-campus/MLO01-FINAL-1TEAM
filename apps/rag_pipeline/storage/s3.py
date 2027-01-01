@@ -130,6 +130,15 @@ class S3Storage(Storage):
     def check(self) -> None:
         """볼 것이 없음: 공간이 묻는 성질마다 권한이 달라, 지우기만 하는 열쇠에 다른 권한을 요구하지 않음."""
 
+    def ping(self) -> None:
+        """저장소가 응답하는지 `head_object` 한 번으로 확인함. 4xx 응답은 살아 있는 것으로 보고 일시 오류만 예외로 냄."""
+        try:
+            with _s3_errors():
+                self.client.head_object(Bucket=self.bucket, Key="server-check")
+        except StorageError as exc:
+            if exc.kind == "transient":
+                raise
+
     def supports(self, feature: Feature) -> bool:
         if feature in ("versions", "pins"):
             return self._versioning() == "Enabled"

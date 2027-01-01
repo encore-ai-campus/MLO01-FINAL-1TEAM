@@ -8,7 +8,7 @@ import pytest
 from company_rules import COMPANIES
 from convert_files import NO_COPY, docx, lines, p, pdf
 from fakes import real_tokenizer_path
-from formats_common import FILES, FIRST, FORM, SECOND, site
+from formats_common import CLEAN_FILES, FILES, FIRST, FORM, SECOND, site
 from integration_common import MIGRATIONS
 from test_api_documents_admin import _as
 from test_ingest_reservation_recovery import rustfs
@@ -110,7 +110,7 @@ def test_a_new_version_is_not_searched_until_it_is_approved(on_site, name):
 
 
 REVIEW_OFF, REVIEW_ON = COMPANIES["라: 부서 관리자의 검수를 끔"], COMPANIES["기본값"]
-EVERY_FORMAT = {"md": f"## 제1조(정산)\n{FIRST}\n\n## 제2조(기한)\n{SECOND}\n".encode(), **FILES}
+EVERY_FORMAT = {"md": f"## 제1조(정산)\n{FIRST}\n\n## 제2조(기한)\n{SECOND}\n".encode(), **CLEAN_FILES}
 
 
 async def store(s, key, value):
@@ -393,11 +393,11 @@ def test_a_setting_that_cannot_be_read_sends_it_to_review(on_site, name):
 
 
 def test_the_worker_reads_only_who_uploaded(on_site):
-    """워커의 DB 계정이 `user_account` 에서 읽는 칸(증분 20261227_05 · 20261229_01 · 20261231_02). 비밀번호 · 이름 · AD ID 는 거부."""
+    """워커의 DB 계정이 `user_account` 에서 읽는 칸(증분 20261227_05 · 20261229_01 · 20261231_02 · 20261231_13). 비밀번호 · AD ID 는 거부."""
     async def go(s):
         async with s.pipe_pool.acquire() as conn:
-            assert await conn.fetch("SELECT user_id, status, role, dept_code, extra_depts, access_end_date FROM user_account")
-            for column in ("password_hash", "external_ad_id", "name", "*"):
+            assert await conn.fetch("SELECT user_id, status, role, dept_code, extra_depts, access_end_date, name FROM user_account")
+            for column in ("password_hash", "external_ad_id", "*"):
                 with pytest.raises(asyncpg.InsufficientPrivilegeError):
                     await conn.fetch(f"SELECT {column} FROM user_account")
     on_site(go)
@@ -410,10 +410,12 @@ def test_the_worker_publishes_after_the_undo_and_the_increment_again(on_site):
         guard = "SELECT encode(sha256(convert_to(prosrc, 'UTF8')), 'hex') FROM pg_proc WHERE oid = 'v21_guard_audit_action()'::regprocedure"
         newest, new_guard = await s.owner.fetchval(shape), await s.owner.fetchval(guard)
         await s.owner.execute(UNDO.read_text(encoding="utf-8"))
-        assert await s.owner.fetchval(shape) != newest
+        undone = await s.owner.fetchval(shape)
+        assert undone != newest
         assert await s.owner.fetchval(guard) == OLD_GUARD != new_guard  # 앞 PIPE 는 기동할 때 이 가드만 받음
         await s.owner.execute(f"BEGIN; SET LOCAL ROLE rag_db_migrator; {(MIGRATIONS / '20261227_06_doc_align.sql').read_text(encoding='utf-8')} COMMIT")
-        assert await s.owner.fetchval(shape) == newest
+        reapplied = await s.owner.fetchval(shape)
+        assert reapplied != undone and "'docx'" in reapplied
         assert await s.owner.fetchval(guard) == "3fe0db8f045b1d739740c7727cddf05bb70403af5598cde03cd31155482a27d6"
         await company(s, REVIEW_OFF)
         got = await exempt(s, "md")

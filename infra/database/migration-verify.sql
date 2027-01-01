@@ -571,6 +571,39 @@ BEGIN
     ) THEN
         RAISE EXCEPTION '20261227_06 intake basis contract mismatch';
     END IF;
+    IF '20261231_12' = ANY(applied) THEN
+        IF NOT EXISTS (
+            SELECT FROM pg_trigger t
+            WHERE t.tgrelid = 'public.document_version'::regclass
+              AND t.tgname = 'trg_hide_rejected_text' AND NOT t.tgisinternal
+              AND t.tgenabled = 'O'
+              AND t.tgfoid = to_regprocedure('public.fn_hide_rejected_text()')
+        ) OR NOT EXISTS (
+            SELECT FROM pg_class c
+            WHERE c.oid = to_regclass('public.document_pii_finding')
+              AND c.relkind = 'r' AND c.relowner = 'rag_db_migrator'::regrole
+              AND has_table_privilege('rag_app', c.oid, 'SELECT')
+              AND NOT has_table_privilege('rag_app', c.oid,
+                  'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN,SELECT WITH GRANT OPTION')
+              AND has_table_privilege('rag_pipeline', c.oid, 'INSERT')
+              AND NOT has_table_privilege('rag_pipeline', c.oid,
+                  'SELECT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN,INSERT WITH GRANT OPTION')
+              AND NOT has_table_privilege('rag_batch', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+              AND NOT has_table_privilege('rag_auth', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+              AND NOT EXISTS (
+                  SELECT FROM aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) acl
+                  WHERE acl.grantee <> c.relowner
+                    AND (acl.grantee = 0 OR acl.is_grantable OR NOT (
+                        (acl.grantee = 'rag_app'::regrole AND acl.privilege_type = 'SELECT')
+                        OR (acl.grantee = 'rag_pipeline'::regrole AND acl.privilege_type = 'INSERT')))
+              )
+              AND NOT EXISTS (
+                  SELECT FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attacl IS NOT NULL
+              )
+        ) THEN
+            RAISE EXCEPTION '20261231_12 pii review trigger or table privilege contract mismatch';
+        END IF;
+    END IF;
 END;
 $verify$;
 

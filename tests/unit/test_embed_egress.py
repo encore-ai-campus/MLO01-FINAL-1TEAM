@@ -10,6 +10,7 @@ from fakes import TUNING
 from readers import default_reader
 from rag_api import main
 from rag_api.auth.context import AuthContext
+from rag_api.knowledge_engine.ports import EmbedEgress
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.shared.config import Config
 from rag_api.shared.embed_egress import EmbeddingTransferBlocked, PolicyCheckedEmbedder, widest
@@ -133,7 +134,7 @@ def test_policy_checked_embedder_bypasses_for_loopback_and_enforces_for_remote(t
     ok_policy = load_transfer_policy(str(ok_file))
     assert ok_policy.status == "loaded"
     checked = PolicyCheckedEmbedder(RecordingEmbedder(), remote_cfg, approve=ok_policy.approval())
-    assert checked.embed_query("연차", pack="it_service", trace_id="tr-1") == [1.0, 0.0]
+    assert checked.embed_query("연차", egress=EmbedEgress(pack="it_service", trace_id="tr-1")) == [1.0, 0.0]
     assert calls == ["연차"]
     with pytest.raises(EmbeddingTransferBlocked):
         checked.embed_query("연차", pack="ecommerce")
@@ -234,7 +235,7 @@ def test_lifespan_skips_warmup_and_warns_for_unapproved_remote_embedding(monkeyp
 def test_question_only_policy_sends_only_this_question_after_history_check(tmp_path):
     spy, checks = embed_policy_spy(tmp_path, embed_rule())
     checked, embedded = remote_embedder(spy)
-    assert checked.embed_query(MIXED, pack="it_service", question_text=QUESTION) == [1.0] * 4
+    assert checked.embed_query(MIXED, egress=EmbedEgress(pack="it_service", question_text=QUESTION)) == [1.0] * 4
     assert embedded == [QUESTION]
     assert checks == [(*HISTORY_SCOPE, MIXED), (*QUESTION_SCOPE, QUESTION)]
 
@@ -248,7 +249,7 @@ def test_question_only_policy_sends_only_this_question_after_history_check(tmp_p
 def test_history_policy_shapes_decide_mixed_or_question_only(tmp_path, rules, sent):
     spy, checks = embed_policy_spy(tmp_path, *rules)
     checked, embedded = remote_embedder(spy)
-    checked.embed_query(MIXED, pack="it_service", question_text=QUESTION)
+    checked.embed_query(MIXED, egress=EmbedEgress(pack="it_service", question_text=QUESTION))
     assert embedded == [sent]
     assert checks[0] == (*HISTORY_SCOPE, MIXED)
     assert len(checks) == (1 if sent == MIXED else 2)
@@ -258,12 +259,12 @@ def test_unapproved_or_approval_error_blocks_without_second_check(tmp_path):
     spy, checks = embed_policy_spy(tmp_path, embed_rule())
     checked, embedded = remote_embedder(spy)
     with pytest.raises(EmbeddingTransferBlocked, match="embed_egress_not_approved"):
-        checked.embed_query(MIXED, pack="ecommerce", question_text=QUESTION)  # 정책에 없는 팩: 두 확인 모두 거절
+        checked.embed_query(MIXED, egress=EmbedEgress(pack="ecommerce", question_text=QUESTION))  # 정책에 없는 팩: 두 확인 모두 거절
     assert len(checks) == 2 and embedded == []
 
     unconfigured, embedded = remote_embedder(None)
     with pytest.raises(EmbeddingTransferBlocked, match="embed_egress_not_approved"):
-        unconfigured.embed_query(MIXED, pack="it_service", question_text=QUESTION)
+        unconfigured.embed_query(MIXED, egress=EmbedEgress(pack="it_service", question_text=QUESTION))
     assert embedded == []
 
     calls = []
@@ -273,7 +274,7 @@ def test_unapproved_or_approval_error_blocks_without_second_check(tmp_path):
         raise RuntimeError("policy backend down")
     raising, embedded = remote_embedder(boom)
     with pytest.raises(EmbeddingTransferBlocked, match="embed_egress_approval_error"):
-        raising.embed_query(MIXED, pack="it_service", question_text=QUESTION)
+        raising.embed_query(MIXED, egress=EmbedEgress(pack="it_service", question_text=QUESTION))
     assert calls == [("B",)] and embedded == []
 
 
@@ -294,7 +295,7 @@ def test_what_leaves_is_noted_before_it_is_sent(tmp_path, rules, pack, question,
         assert embedded == []
         seen.append(what)
     try:
-        checked.embed_query(MIXED, pack=pack, question_text=question, note=note)
+        checked.embed_query(MIXED, egress=EmbedEgress(pack=pack, question_text=question, note=note))
     except EmbeddingTransferBlocked:
         assert noted == "blocked"
     assert seen == [noted] and bool(embedded) == (noted != "blocked")
@@ -305,7 +306,7 @@ def test_an_approval_that_fails_counts_as_blocked():
         raise RuntimeError("policy backend down")
     seen = []
     with pytest.raises(EmbeddingTransferBlocked):
-        remote_embedder(boom)[0].embed_query(MIXED, pack="it_service", note=seen.append)
+        remote_embedder(boom)[0].embed_query(MIXED, egress=EmbedEgress(pack="it_service", note=seen.append))
     assert seen == ["blocked"]
 
 
@@ -319,7 +320,7 @@ def test_the_widest_of_several_searches_is_recorded():
 def test_loopback_embeds_mixed_text_without_approval(tmp_path):
     spy, checks = embed_policy_spy(tmp_path, embed_rule())
     local, embedded = remote_embedder(spy, Config(database_url="x", embed_base_url="http://127.0.0.1:11434/v1"))
-    local.embed_query(MIXED, pack="it_service", question_text=QUESTION, note=pytest.fail)  # 밖으로 나간 것이 아님
+    local.embed_query(MIXED, egress=EmbedEgress(pack="it_service", question_text=QUESTION, note=pytest.fail))  # 밖으로 나간 것이 아님
     assert embedded == [MIXED] and checks == []
 
 

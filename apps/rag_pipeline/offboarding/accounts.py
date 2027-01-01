@@ -128,7 +128,9 @@ def _leave(recorded: Leave | None, event: AccountEvent | None, rule: Rule, chose
     """퇴사로 볼 일. 기록한 뒤에 다른 일이 있었으면 그 일로 다시 살핌."""
     if event is None:
         return recorded
-    if event.action != "deactivate" or event.at < rule.since:
+    if event.action != "deactivate":
+        return None
+    if recorded is None and event.at < rule.since:
         return None
     if event.reason not in rule.policy.reasons:
         chosen.unlisted += 1

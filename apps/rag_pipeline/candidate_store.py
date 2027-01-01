@@ -12,7 +12,7 @@ from typing import Any
 from uuid import uuid4
 
 from rag_pipeline.candidate_answer import Dropped, Found, explained, surface, surfaces, written
-from rag_shared.cleanse import Bars, hide_pii
+from rag_shared.cleanse import Bars, Finding, hide, hide_pii
 from rag_shared.concept_candidates import (
     CONCEPT_TASK,
     TASK_TYPES,
@@ -27,12 +27,14 @@ from rag_shared.concept_candidates import (
 from rag_shared.concept_input import ConceptCreateRequest, cleaned
 from rag_shared.current_version import current_predicate
 from rag_shared.errors import ApiError
+from rag_shared.person_names import Staff, people
 from rag_shared.policy import approval_scope_fits
 from rag_shared.policy.document_view import read_level
 from rag_shared.policy.protection import department_only, derivable
 from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
+from rag_shared.salary import pay_scores
 from rag_shared.sql import render
 from rag_shared.term_overlap import term_key
 from rag_shared.version_header import body_of, header_or_empty
@@ -113,14 +115,23 @@ async def waiting(conn, today: date, done: Iterable[str]) -> list[Mapping[str, A
     return await conn.fetch(sql, *args)
 
 
-async def read_basis(conn, today: date, version_id: str, bars: Bars) -> Basis | None:
+def _mask_document(title: str, body: str, bars: Bars, staff: Staff | None) -> tuple[str, str]:
+    """번호와 문맥 · 직원 명부 기반 급여까지 가려 LLM 에 보낼 (제목, 본문)을 돌려줌."""
+    title, body = hide_pii(title, bars)[0], hide_pii(body, bars)[0]
+    in_title, in_body = pay_scores(title, body, people(bars.titles), staff)
+    title = hide(title, [Finding("salary", one.start, one.end, one.score) for one in in_title if one.score >= bars.pay])
+    body = hide(body, [Finding("salary", one.start, one.end, one.score) for one in in_body if one.score >= bars.pay])
+    return title, body
+
+
+async def read_basis(conn, today: date, version_id: str, rules: "Rules") -> Basis | None:
     """뽑을 수 있는 문서가 아니게 됐으면 None: 새 판 · 내림 · A급, 판의 머리말이 A급이거나 읽을 수 없음."""
     sql, args = render(DOC_SQL, current=current_predicate(today), version=version_id, derivable=derivable_sql("d"))
     doc = await conn.fetchrow(sql, *args)
     if doc is None or not derivable(read_level(header_or_empty(doc["raw_markdown"]), doc["security_level"])):
         return None
     concepts = tuple(dict(c) for c in await conn.fetch(CONCEPTS_SQL) if _covers(c, doc))
-    title, body = (hide_pii(text, bars)[0] for text in (doc["title"], body_of(doc["raw_markdown"])))  # 둘 다 LLM 에 보냄
+    title, body = _mask_document(doc["title"], body_of(doc["raw_markdown"]), rules.bars, rules.staff)
     return Basis(version_id, dict(doc) | {"title": title}, concepts, body)
 
 
@@ -134,6 +145,7 @@ class Rules:
     limits: RequestLimitsPolicy
     view: DocumentViewPermissions
     bars: Bars  # 가릴 개인정보의 기준(`InputPiiPolicy.hides`)
+    staff: Staff | None = None
 
 
 class Judge:

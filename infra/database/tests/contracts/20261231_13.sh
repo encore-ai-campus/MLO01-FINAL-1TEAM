@@ -16,7 +16,7 @@ SELECT attname, format_type(atttypid, atttypmod), attnotnull FROM pg_attribute W
 SELECT attacl::text LIKE '%rag_pipeline=r/%' FROM pg_attribute WHERE attrelid = 'public.user_account'::regclass AND attname = 'name';
 SELECT pg_get_triggerdef(oid), tgenabled FROM pg_trigger WHERE tgname IN ('trg_hide_rejected_text', 'trg_v21_guard_audit_action') ORDER BY tgname;"
 # SHA-256 of the bodies in 20261231_12 (two) and 20261231_06, which the undo file must bring back.
-old_digests=868558582b585c0590dcad05689163d4a11cbdbe9892ab5718f92f4443441189,912c703ae1a5925ecbe51e4bcc42a5698e46d5b2eac9ed4b853b5c629e6577c1,39dda070ca13c9c0752c48316e2ea4d00bcc3a2aa8ce7bc5827e37bf84d9ee3b
+old_digests=868558582b585c0590dcad05689163d4a11cbdbe9892ab5718f92f4443441189,ee244bcfba8149782ed913f5f3d829368df85e57f458230226bb753106116422,39dda070ca13c9c0752c48316e2ea4d00bcc3a2aa8ce7bc5827e37bf84d9ee3b
 
 # 1. What the guard and the setting take. The other rows of the guard stay.
 psql_fixture <<'SQL'

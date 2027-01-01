@@ -95,3 +95,21 @@ def test_a_stored_value_without_the_list_means_the_default():
     for wrong in (None, "복사 금지", ["가"], ["복사 금지", "복사 금지"], [" 복사 금지"], [1]):
         with pytest.raises(ValueError):
             parse_setting("upload_formats", old | {"copy_ban_words": wrong})
+
+
+def test_invisible_chars_varying_headers_and_margin_tables_cannot_bypass_copy_ban():
+    import unicodedata
+    from convert_files import grid
+
+    nfd = unicodedata.normalize("NFD", "복사 금지")
+    assert answer(docx(*BODY, header1=p("복\u200b사\u200e 금\ufeff지")), "docx") == REFUSED
+    assert answer(docx(*BODY, header1=p(nfd)), "docx") == REFUSED
+    # 쪽마다 다른 장 제목 · 대소문자 변형 · 세로 흔들림이 있어도 같은 금지어가 두 쪽 이상 여백에 나오면 차단
+    varied = [
+        text(60, 810, "제1장 보안규정 - COPY PROHIBITED") + lines(*BODY),
+        text(60, 795, "제2장 인사규정 - copy prohibited") + lines("제3조(시행) 공포한 날부터 시행한다."),
+    ]
+    assert answer(pdf(*varied), limits=replace(LIMITS, copy_ban=("copy prohibited",))) == REFUSED
+    # 여백 대역 안의 표 칸에 든 복사 금지 문구도 차단
+    header_table = grid(60, 825, (200, 200), [["보안등급", "복사 금지"]], height=20)
+    assert answer(pdf(header_table + lines(*BODY))) == REFUSED

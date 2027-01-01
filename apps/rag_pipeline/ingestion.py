@@ -45,7 +45,7 @@ from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
-from rag_shared.source_check import DOC_ID, FORM_DOC_ID, security_level, validate_source
+from rag_shared.source_check import DOC_ID, FORM_DOC_ID, is_doc_id, security_level, validate_source
 from rag_shared.source_header import invalid, number_prefix, trial_number, with_header, write_replaces
 from rag_shared.upload_formats import FORMATS
 from rag_shared.version_lookup import Unseen, not_found
@@ -72,8 +72,7 @@ async def put_raw(state, doc_id: str, data: bytes, reservation: UploadReservatio
     """원천 저장소에 사전 확정한 SHA-256 과 원본을 저장해 주소·판 ID 를 받습니다.
     메타데이터는 대조가 빠진 접수를 되살릴 때 쓰는 `intake_id`·`uploaded_by` 만(16차 2절 #7, 사유는 감사에만, pipeline.md §9)."""
     timeout_s = S3_IO_TIMEOUT_S if S3_IO_TIMEOUT_S != DEFAULT_S3_IO_TIMEOUT_S else getattr(state.cfg, "s3_io_timeout_s", S3_IO_TIMEOUT_S)
-    async with asyncio.timeout(timeout_s):
-        return await asyncio.to_thread(state.original_store.put_version, doc_id, reservation, data, reservation.sha256)
+    return await version_original.run_store(state, timeout_s, lambda: state.original_store.put_version(doc_id, reservation, data, reservation.sha256))
 
 
 def _require_store(request: Request) -> None:
@@ -372,7 +371,7 @@ async def rejected_original(request: Request, doc_id: str, version_id: UUID, ctx
     """그 판을 올린 사람과 검수할 수 있는 사람. 바뀐 글 받기와 같은 판정이고, 원문 보기와 같은 호출 한도."""
     tid, state, ip = trace_id(request), request.app.state, audit.client_ip(request)
     await enforce(request, ctx, "document", tid)
-    if not DOC_ID.fullmatch(doc_id):
+    if not is_doc_id(doc_id):
         raise not_found()
     reader = request_reader(request, ctx)
     who = DocAccess(reader, granted(reader, request_policy(request, "document_permissions").rules), granted(reader, upload_review_policy(request).review_rules))
@@ -382,8 +381,8 @@ async def rejected_original(request: Request, doc_id: str, version_id: UUID, ctx
         await state.intake.acl_denied(ctx.user_id, denial_detail(ctx, doc_id, version_original.VIA, e.reason, tid), ip, tid)
         raise not_found() from None
     _require_store(request)
-    source_format, file = await version_original.read(state.original_store, receipt, state.cfg.s3_io_timeout_s)
-    await audit.try_record(state.pool, tid, "doc_view", ctx.user_id, None, opened.detail(ctx, tid), ip)
+    source_format, file = await version_original.read(state.original_store, receipt, state.cfg.s3_io_timeout_s, getattr(state, "servers", None))
+    await version_original.record_view(state.pool, ctx.user_id, opened.detail(ctx, tid), ip)
     return Response(file, media_type=FORMATS[source_format].media_type, headers={
         "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
         "Content-Disposition": f'attachment; filename="{doc_id}_{opened.doc_version}.{source_format}"'})

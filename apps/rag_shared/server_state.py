@@ -36,6 +36,7 @@ class Probe:
         self._ask, self._close = ask, close
         self._every_s, self._limit_s = every_s or EVERY_S, limit_s or LIMIT_S
         self._hurry = asyncio.Event()
+        self._closed = False
 
     async def _answers(self) -> bool:
         try:
@@ -61,6 +62,13 @@ class Probe:
             async with asyncio.timeout(self._every_s):
                 await self._hurry.wait()
 
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self._close is not None:
+            await self._close()
+
     async def watch(self) -> None:
         try:
             while True:
@@ -68,8 +76,7 @@ class Probe:
                 await self.look()
                 await self._rest()
         finally:
-            if self._close is not None:
-                await self._close()
+            await self.close()
 
 
 class ServerState:
@@ -117,10 +124,15 @@ class ServerStates(dict[str, ServerState]):
         if name in self:
             self[name].suspect()
 
+    def _probes(self) -> list[Probe]:
+        return list({id(probe): probe for state in self.values() for probe in state.probes}.values())
+
     def start(self) -> list[asyncio.Task]:
         """부른 쪽이 끝낼 때 취소하고 기다림."""
-        probes = {id(probe): probe for state in self.values() for probe in state.probes}
-        return [asyncio.create_task(probe.watch()) for probe in probes.values()]
+        return [asyncio.create_task(probe.watch()) for probe in self._probes()]
+
+    async def close(self) -> None:
+        await asyncio.gather(*(probe.close() for probe in self._probes()), return_exceptions=True)
 
 
 class InThread:
@@ -132,5 +144,10 @@ class InThread:
     async def __call__(self) -> None:
         await asyncio.get_running_loop().run_in_executor(self._thread, self._call)
 
-    def close(self) -> None:
+    def close(self, on_close: Callable[[], object] | None = None) -> None:
+        if on_close is not None:
+            with suppress(RuntimeError):
+                self._thread.submit(on_close)
+            self._thread.shutdown(wait=False, cancel_futures=False)
+            return
         self._thread.shutdown(wait=False, cancel_futures=True)

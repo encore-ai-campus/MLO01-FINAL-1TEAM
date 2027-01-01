@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from rag_shared.chunking import Chunk, ChunkTokenLimitExceeded, Cut, TooManyChunks, chunk_markdown
-from rag_shared.cleanse import cleanse, without_format_characters
+from rag_shared.cleanse import _HALFWIDTH, cleanse, without_format_characters
 from rag_shared.source_check import validate_source
 from rag_shared.source_header import HEADER_TEXT_KEYS
 from rag_shared.version_header import content_hash, parse_source, version_id
@@ -59,11 +59,14 @@ class Processed:
     warnings: tuple[str, ...] = ()
 
 
-def _plain(value: Any) -> Any:
-    """본문의 `cleanse` 처럼 완성형 한글로, 탭 · 제어 문자는 빈칸으로. 판의 머리말과 문서 · 판의 칸이 같은 글이라야 걸린 자리를 모두 가릴 수 있음."""
+def _plain(value: Any, *, halfwidth: bool = True) -> Any:
+    """본문의 `cleanse` 처럼 완성형 한글로, 형식 문자(Cf) 제거 및 탭 · 제어 문자는 빈칸으로(비-URL 칸은 반각 숫자·하이픈·괄호 포함)."""
     if isinstance(value, list):
-        return [_plain(item) for item in value]
-    return _CONTROL.sub(" ", unicodedata.normalize("NFC", value)) if isinstance(value, str) else value
+        return [_plain(item, halfwidth=halfwidth) for item in value]
+    if not isinstance(value, str):
+        return value
+    cleaned = _CONTROL.sub(" ", without_format_characters(unicodedata.normalize("NFC", value)))
+    return cleaned.translate(_HALFWIDTH) if halfwidth else cleaned
 
 
 def read_source(text: str) -> Source:
@@ -75,7 +78,7 @@ def read_source(text: str) -> Source:
         meta, body = parse_source(text)
     except ValueError:
         return Source({}, text.strip(), False, "DATA:FRONTMATTER_PARSE")
-    return Source(meta | {key: _plain(meta[key]) for key in HEADER_TEXT_KEYS if key in meta}, body, True)
+    return Source(meta | {key: _plain(meta[key], halfwidth=key != "source_url") for key in HEADER_TEXT_KEYS if key in meta}, body, True)
 
 
 def _is_same_content(prev: Previous, digest: str | None) -> bool:

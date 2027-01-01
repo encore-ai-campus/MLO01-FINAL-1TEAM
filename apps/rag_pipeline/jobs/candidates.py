@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date
 from typing import Any
 
-from rag_pipeline import candidate_store as store
+from rag_pipeline import candidate_store as store, document_pii
 from rag_pipeline.candidate_answer import KNOWN_MAX, MAX_ITEMS, MAX_PIECES, Answer, Dropped, Found, merged, messages, pieces
 from rag_pipeline.jobs import JobConfigError, Tally, job_setting, skip_failed
 from rag_shared.current_version import today_kst
@@ -133,7 +133,7 @@ class _Run:
         return left
 
     async def _read(self, version_id: str) -> store.Basis | None:
-        return await store.read_basis(self.conn, self.today, version_id, self.rules.bars)
+        return await store.read_basis(self.conn, self.today, version_id, self.rules)
 
     async def _one(self, version_id: str) -> None:
         basis = await self._read(version_id)
@@ -261,8 +261,9 @@ async def _extract(conn, tally: Tally, counts: Counter, dropped: Counter) -> Non
         raise _Stop("no_llm")
     try:
         today = today_kst()
+        staff = await document_pii.staff_of(conn)
         rules = store.Rules(await job_setting(conn, "request_limits"), await job_setting(conn, "document_view_permissions"),
-                            (await job_setting(conn, "input_pii_policy")).hides)
+                            (await job_setting(conn, "input_pii_policy")).hides, staff)
         await _Run(conn, llm, policy, rules, today, await Seen.load(conn, today), tally, counts, dropped).go()
     finally:
         await llm.close()

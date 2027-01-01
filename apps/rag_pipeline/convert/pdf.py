@@ -4,7 +4,7 @@
 """
 import io
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pdfplumber
@@ -12,13 +12,13 @@ from pdfminer.pdfdocument import PDFEncryptionError, PDFPasswordIncorrect
 from pdfplumber.page import Page
 from pypdfium2 import PdfiumError
 
-from rag_pipeline.convert.blocks import Block
+from rag_pipeline.convert.blocks import Block, flat
 from rag_pipeline.convert.copy_ban import check_pages
 from rag_pipeline.convert.errors import ConvertError, Limits, Notices
 from rag_pipeline.convert.pdf_checks import Look, check_page, check_text
 from rag_pipeline.convert.pdf_lines import Line, join_lines, without_margins
 from rag_pipeline.convert.pdf_tables import Box, PageTable, find_tables, join_tables, page_table
-from rag_pipeline.convert.pdf_text import cell_text, lines_of, readable
+from rag_pipeline.convert.pdf_text import MARGIN_SHARE, cell_text, lines_of, readable
 from rag_pipeline.convert.scans import Pictures, Scans
 from rag_pipeline.convert.tables import table
 
@@ -29,6 +29,7 @@ class _Page:
     tables: list[PageTable]
     look: Look
     read: list[Line | PageTable] | None = None  # 그림에서 읽은 쪽이면 읽은 차례
+    margin_lines: list[Line] = field(default_factory=list)
 
     @property
     def is_scan(self) -> bool:
@@ -62,10 +63,10 @@ def read_pdf(data: bytes, limits: Limits, notices: Notices, pictures: Pictures |
         if any(isinstance(cause, MemoryError) for cause in causes):  # 도구가 감싸 내므로 풀어서 봄
             raise MemoryError from None
         raise ConvertError("ENCRYPTED" if any(isinstance(cause, (PDFPasswordIncorrect, PDFEncryptionError)) for cause in causes) else "BROKEN") from None
-    check_pages([page.lines for page in pages], words)  # 그림을 읽기 전에. 스캔본에 찍힌 글자는 읽은 글로 바뀌며 빠짐
+    check_pages([[*page.lines, *page.margin_lines] for page in pages], words)  # 그림을 읽기 전에. 스캔본에 찍힌 글자는 읽은 글로 바뀌며 빠짐
     if pictures:
         pages = _with_scans(data, pages, pictures, notices)
-        check_pages([page.lines for page in pages], words)
+        check_pages([[*page.lines, *page.margin_lines] for page in pages], words)
     _note_pictures(pages, notices)
     kept, removed = without_margins([page.lines for page in pages])
     for number, lines in enumerate(kept, 1):
@@ -131,7 +132,18 @@ def _read_page(page: Page, notices: Notices) -> _Page:
     check_text(page, chars, lines, notices)
     beside = sum(one.bbox[1] <= (line.top + line.bottom) / 2 <= one.bbox[3] for one in found for line in lines)
     notices.add("TEXT_BESIDE_TABLE", beside, page.page_number)  # 선 밖의 글은 표의 줄과 떨어져 뒤섞일 수 있음
-    return _Page(lines, [page_table(one, lambda box: cell_text(inside.get(box, []))) for one in found], look)
+    tables = [page_table(one, lambda box: cell_text(inside.get(box, []))) for one in found]
+    margin_lines = [line for raw, built in zip(found, tables) for line in _table_margin_lines(raw, built, float(page.height))]
+    return _Page(lines, tables, look, margin_lines=margin_lines)
+
+
+def _table_margin_lines(raw: Any, built: PageTable, height: float) -> list[Line]:
+    margin = height * MARGIN_SHARE
+    top, bottom = raw.bbox[1], raw.bbox[3]
+    if not (bottom < margin or top > height - margin > 0):
+        return []
+    parts = [part.strip() for cell in built.cells for part in flat(cell.blocks).splitlines() if part.strip()]
+    return [Line(text, raw.bbox[0], raw.bbox[2], top, bottom, 0.0, False, in_margin=True) for text in parts]
 
 
 def _box_of(char: dict[str, Any], boxes: list[Box]) -> Box | None:

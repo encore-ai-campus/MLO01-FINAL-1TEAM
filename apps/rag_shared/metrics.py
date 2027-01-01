@@ -23,6 +23,7 @@ from rag_shared.text_reading import FAILURES
 
 PATH = "/metrics"
 CHECK = "X-Server-Check"  # 다른 앱이 상태를 물을 때 다는 머리: 2초마다 오는 것이 사람의 요청을 묽게 하지 않게 세지 않음
+CHECK_PATHS = frozenset({"/api/v1/auth/me", "/internal/v1/settings/sync", "/health", "/healthz"})
 OTHER = "other"
 # 목표가 검색 1초 · 답변 5초(요구사항 T4-02)라 1 과 5 가 경계에 있어야 함
 LATENCY = (.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 20, 30, 60)
@@ -38,7 +39,6 @@ def _allow(metric, values: Iterable[str], preset: Iterable[str] | None = None) -
     _known[metric] = frozenset(values)
     for value in (*values, OTHER) if preset is None else preset:
         metric.labels(value)
-
 
 def _labelled(kind, name: str, label: str, values: Iterable[str], **options):
     metric = kind(name, name, [label], registry=None, **options)
@@ -112,7 +112,6 @@ _DB_COUNTS = {
     "swap_s": ("rag_embedding_swap_stopped_seconds", None),  # 임베딩 모델을 바꾸느라 적재가 멈춘 지. 진행 중이 아니면 None
 }
 
-
 db_counts = Reading(_DB_COUNTS)
 unverified = Reading({"unverified": ("rag_documents_unverified_items", None)})  # 읽는 주기가 달라 따로
 _AUDIT = (AUDIT_EVENTS, AUDIT_FAILURES)
@@ -131,6 +130,9 @@ def registry(collectors: Iterable) -> CollectorRegistry:
 
 
 # --- 내보내기 ----------------------------------------------------------------------------------------------------
+def is_server_check(scope: Scope) -> bool:
+    return scope["path"].removeprefix(scope.get("root_path", "")) in CHECK_PATHS and CHECK in Headers(scope=scope)
+
 class RequestMetrics:
     """응답의 수와 시간. 시간은 응답이 시작될 때까지: 진행 상태(SSE)와 내려받기는 몇 분씩 이어져 응답 시간이 아님. 수집 요청 자신과 다른 앱의 상태 확인은 뺌."""
 
@@ -139,7 +141,7 @@ class RequestMetrics:
 
     @staticmethod
     def _is_check(scope: Scope) -> bool:
-        return scope["path"] == PATH or CHECK in Headers(scope=scope)
+        return scope["path"].removeprefix(scope.get("root_path", "")) == PATH or is_server_check(scope)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or self._is_check(scope):

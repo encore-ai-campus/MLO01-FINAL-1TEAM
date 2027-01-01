@@ -343,6 +343,7 @@ APPLY = {"create": _create, "update": _update, "revoke": _revoke}
 async def approve_candidate(edit: Edit, task_id: UUID, body: CandidateApproveRequest) -> CandidateApproveResponse:
     note, warnings = _pii("note", body.note, edit.pii_policy)
     async with edit.pool.acquire() as conn, conn.transaction():
+        await lock_dictionary(conn, shared=False)
         task = await _locked_pending(conn, edit, task_id)
         payload = _parsed(CandidatePayload, task["payload"], task_type=task["task_type"])
         tagged = replace(edit, audit={"task_id": str(task_id), "origin": payload.origin})

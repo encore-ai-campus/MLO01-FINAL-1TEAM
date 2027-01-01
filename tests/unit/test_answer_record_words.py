@@ -20,7 +20,8 @@ from rag_shared.current_version import KST
 from rag_shared.source_check import DOC_ID, DOC_ID_MAX
 
 MIGRATIONS = Path(__file__).parents[2] / "infra/database/migrations/v2.1"
-SQL = "".join((MIGRATIONS / f"{name}.sql").read_text(encoding="utf-8") for name in ("20261231_07_answer_llm_version", "20261231_11_index_profile"))
+INDEX_PROFILE_SQL = (MIGRATIONS / "20261231_11_index_profile.sql").read_text(encoding="utf-8")
+SQL = (MIGRATIONS / "20261231_07_answer_llm_version.sql").read_text(encoding="utf-8") + INDEX_PROFILE_SQL
 FLOW = ast.parse(Path(service.__file__).read_text(encoding="utf-8"))
 
 
@@ -57,15 +58,18 @@ def test_every_response_has_a_word_and_every_strategy_is_declared():
     assert set(RESULTS) == kinds and assigned("strategy") <= WRITES["strategy"]
 
 
-def shapes(before: str) -> list[str]:
+def shapes(before: str, text: str = SQL) -> list[str]:
     """DB 검사에서 `before` 바로 뒤에 적힌 정규식."""
-    return re.findall(rf"{re.escape(before)} !?~ '([^']+)'", SQL)
+    return re.findall(rf"{re.escape(before)} !?~ '([^']+)'", text)
 
 
 def test_chunk_and_document_numbers_have_one_shape():
     chunk = f"^{re.sub('[()]', '', CHUNK_ID.pattern)}$"
+    doc_id = f"^{DOC_ID.pattern}$"
     assert shapes("chunk_id #>> '{}'") == shapes("->> 'chunk_id'") == [chunk]
-    assert shapes("->> 'doc_id'") == [f"^{DOC_ID.pattern}$"] and f"length(d.doc ->> 'doc_id') <= {DOC_ID_MAX}" in SQL
+    assert shapes("->> 'doc_id'") == [doc_id, doc_id]
+    assert shapes("->> 'doc_id'", INDEX_PROFILE_SQL) == [doc_id]
+    assert f"length(d.doc ->> 'doc_id') <= {DOC_ID_MAX}" in INDEX_PROFILE_SQL
 
 
 def test_the_versions_the_code_makes_fit_the_database():

@@ -515,17 +515,124 @@ def test_without_the_database_every_other_request_ends_at_the_door(app_and_path,
     assert error["code"] == "SERVICE_UNAVAILABLE" and error["trace_id"] and response.headers["cache-control"] == "no-store"
     assert [(r.event, r.trace_id) for r in caplog.records if getattr(r, "event", "") == "request.error"] == [("request.error", error["trace_id"])]
     caplog.clear()
-    assert request(app, "GET", "/slow", headers={metrics.CHECK: "1"}).status_code == 503 and not caplog.records  # 상대 앱의 확인은 막기만 함
+    probe_path = "/api/v1/auth/me" if path == "/health" else "/internal/v1/settings/sync"
+    assert request(app, "GET", probe_path, headers={metrics.CHECK: "1"}).status_code == 503 and not caplog.records  # 상대 앱의 확인은 막기만 함
+    assert request(app, "GET", "/slow", headers={metrics.CHECK: "1"}).status_code == 503 and len(caplog.records) == 1
     assert request(app, "GET", metrics.PATH).status_code == 200  # 감시는 DB 가 죽은 동안에도 읽음
     app.state.servers["db"].alive = True
     assert request(app, "GET", "/no-such-path").status_code == 404
 
 
 def test_the_other_apps_checks_are_not_counted_as_requests(app_and_path):
-    app, _ = app_and_path
+    app, path = app_and_path
     count = lambda: sum(child._value.get() for child in metrics.HTTP_REQUESTS._metrics.values())  # noqa: E731
     before = count()
-    request(app, "GET", "/no-such-path", headers={metrics.CHECK: "1"})
+    probe_path = "/api/v1/auth/me" if path == "/health" else "/internal/v1/settings/sync"
+    request(app, "GET", probe_path, headers={metrics.CHECK: "1"})
     assert count() == before
-    request(app, "GET", "/no-such-path")
+    request(app, "GET", "/no-such-path", headers={metrics.CHECK: "1"})
     assert count() == before + 1
+    request(app, "GET", "/no-such-path")
+    assert count() == before + 2
+    assert metrics.RequestMetrics._is_check({"path": f"/prefix{metrics.PATH}", "root_path": "/prefix", "headers": []})
+    assert metrics.RequestMetrics._is_check({"path": "/prefix/api/v1/auth/me", "root_path": "/prefix", "headers": [(b"x-server-check", b"1")]})
+
+
+def test_probe_and_server_states_close_are_idempotent():
+    closed = []
+
+    async def close():
+        closed.append(1)
+
+    async def go():
+        probe = Probe(Answers(), close)
+        states = ServerStates()
+        states.add("a", probe)
+        states.add("b", probe)
+        await states.close()
+        await states.close()
+        await probe.close()
+    asyncio.run(go())
+    assert closed == [1]
+
+
+def test_leftover_text_reading_ca_file_does_not_affect_embedding_or_llm():
+    cfg = Config(database_url="x", embed_base_url="http://127.0.0.1:1/v1", llm_base_url="http://127.0.0.1:2/v1", llm_model="m")
+    reading = TextReadingSettings(text_reading_origin="", text_reading_ca_file="/nonexistent/ca.pem")
+    states = api_main.app_states(cfg, reading, None)
+    assert {EMBEDDING, LLM} <= set(states)
+    asyncio.run(states.close())
+
+
+def test_briefly_clamps_downwards_and_store_probe_defers_close(tmp_path):
+    from botocore.exceptions import ClientError
+    from rag_pipeline.server_check import STORE_ANSWER_S, briefly, store_probe
+    from rag_pipeline.storage import OriginalStore
+    from rag_pipeline.storage.folder import FolderStorage
+    from rag_pipeline.storage.s3 import S3Storage
+    from storage_fakes import prepare_folder
+
+    assert STORE_ANSWER_S == 5.0
+    tight = PipeConfig("x", "raw", s3_connect_timeout_s=1.0, s3_read_timeout_s=1.0, reconcile_stale_minutes=1)
+    assert (briefly(tight).s3_connect_timeout_s, briefly(tight).s3_read_timeout_s) == (1.0, 1.0)
+    wide = PipeConfig("x", "raw", s3_connect_timeout_s=5.0, s3_read_timeout_s=15.0)
+    assert (briefly(wide).s3_connect_timeout_s, briefly(wide).s3_read_timeout_s) == (2, 2)
+
+    listed = []
+
+    class FakeS3:
+        def __init__(self, error=None):
+            self.error = error
+
+        def head_object(self, **kw):
+            if self.error:
+                raise self.error
+            return {}
+
+        def get_paginator(self, name):
+            listed.append(name)
+            raise AssertionError("must not list")
+
+    not_found = ClientError({"Error": {"Code": "404"}, "ResponseMetadata": {"HTTPStatusCode": 404}}, "HeadObject")
+    S3Storage(FakeS3(not_found), "b").ping()
+    assert listed == []
+    server_err = ClientError({"Error": {"Code": "InternalError"}, "ResponseMetadata": {"HTTPStatusCode": 500}}, "HeadObject")
+    with pytest.raises(Exception) as exc:
+        S3Storage(FakeS3(server_err), "b").ping()
+    assert getattr(exc.value, "kind", None) == "transient"
+
+    folder = FolderStorage(prepare_folder(tmp_path / "f", "original"), "original", versioned=True)
+    folder.ping()
+    (tmp_path / "f" / ".rag-store").unlink()
+    with pytest.raises(Exception) as exc2:
+        folder.ping()
+    assert getattr(exc2.value, "kind", None) == "transient"
+
+    events_order = []
+    started = threading.Event()
+    release = threading.Event()
+
+    class SlowStore:
+        def __init__(self):
+            self.storage = self
+
+        def ping(self):
+            events_order.append("ping_start")
+            started.set()
+            release.wait(5)
+            events_order.append("ping_end")
+
+        def close(self):
+            events_order.append("close")
+
+    async def run_close():
+        probe = store_probe(SlowStore())
+        task = asyncio.create_task(probe.look())
+        await asyncio.to_thread(started.wait, 5)
+        await probe.close()
+        assert "close" not in events_order
+        release.set()
+        await task
+        await until(lambda: "close" in events_order, 2)
+    asyncio.run(run_close())
+    assert events_order == ["ping_start", "ping_end", "close"]

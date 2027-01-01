@@ -63,6 +63,7 @@ def test_departments_we_cannot_read_are_not_guessed(app, written):
 @pytest.mark.parametrize("written", [
     "allowed_depts:\n  - HR\n", " allowed_depts :\n\n- HR\n", "allowed_depts:\n  # 인사만\n  - HR\n", "allowed_depts:\n# 인사만\n- HR\n"])
 def test_departments_listed_one_per_line_are_what_the_file_says(app, written):
+    act_as(app, who(extra=("HR",)))
     text = UNSAID.replace("dept_owner", written + "dept_owner")
     looked_up(app, DocInfo("FIN", ("FIN",), "B"))
     assert issues(upload(app, text, **REVISION)) == ["DATA:ACL_CHANGED"]

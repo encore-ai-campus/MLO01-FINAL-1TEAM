@@ -8,6 +8,7 @@ from rag_api.documents.admin.findings import AROUND, in_lines
 from rag_pipeline.document_pii import DocumentPii, look, look_again
 from rag_shared.cleanse import LABELS, Finding, find_pii
 from rag_shared.policy_settings import DEFAULTS, parse_setting
+from rag_shared.processing import read_source
 from rag_shared.version_header import render_header
 
 POLICY = DEFAULTS["input_pii_policy"]
@@ -41,7 +42,7 @@ def test_a_title_the_header_writes_in_another_way_is_pointed_at_as_a_whole():
     title = "'홍길동' 연봉: 오천이백"  # 머리말에는 따옴표가 두 개씩
     raw = render_header({"doc_id": "X-1", "title": title, "allowed_depts": ["FIN"]}) + "본문이다.\n"
     [one] = DocumentPii(header=(("title", Finding("salary", 0, len(title), 1.0)),)).in_raw(raw)
-    assert raw[one.start:one.end] == "'''홍길동'' 연봉: 오천이백'"
+    assert raw[one.start:one.end] == "''홍길동'' 연봉: 오천이백"
 
 
 def test_the_text_values_of_the_header_are_looked_at_like_the_body():
@@ -78,3 +79,23 @@ def test_the_line_is_counted_from_the_body_and_a_long_line_is_cut_around_the_pla
     _, words, lines = places("규정", f"첫 줄\n둘째 010-3456-7890\n{long}\n010\n4567 8901 끝")
     assert [line.line for line in lines] == [2, 3, 4] and [line.text[line.start:line.end] for line in lines] == [word for _, word in words]
     assert lines[0].text == "둘째 010-3456-7890" and len(lines[1].text) == 2 * AROUND + len("010-2345-6789") and lines[2].text == "010\n4567 8901 끝"
+
+
+def test_in_raw_deduplicates_same_span_and_kind_keeping_max_score():
+    title = "'홍길동' 연봉: 오천이백"
+    raw = render_header({"doc_id": "X-1", "title": title, "allowed_depts": ["FIN"]}) + "본문이다.\n"
+    dup = DocumentPii(header=(
+        ("title", Finding("salary", 0, len(title), 0.6)),
+        ("title", Finding("salary", 0, len(title), 0.9)),
+    ))
+    [one] = dup.in_raw(raw)
+    assert one.kind == "salary" and one.score == 0.9
+
+
+def test_fullwidth_and_zwsp_header_salary_is_normalized_and_detected():
+    doc = '---\ndoc_id: X-1\ntitle: "홍길동 연봉 ５,２\u200b００만원"\nsource_url: "https://a.test/path\u200b/１"\n---\n본문이다.\n'
+    source = read_source(doc)
+    assert source.meta["title"] == "홍길동 연봉 5,200만원"
+    assert source.meta["source_url"] == "https://a.test/path/１"
+    found_direct = look({"title": "홍길동 연봉 ５,２\u200b００만원"}, "본문이다.\n", POLICY)
+    assert any(one.kind == "salary" for _, one in found_direct.header)

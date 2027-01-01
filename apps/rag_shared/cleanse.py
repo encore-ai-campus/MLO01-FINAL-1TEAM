@@ -153,31 +153,40 @@ def _split_numbers(text: str, wanted: _Wanted, offsets: list[int]) -> Iterator[F
         closed = _rewrite(closed, (span[:2] for span in spans), LABELS[kind], places)
 
 
+_RANK = {kind: i for i, kind in enumerate(LABELS)}
+
+
 def _merged(found: Iterable[Finding]) -> list[Finding]:
-    """정제본에서 이어진 값은 중간 주석까지. 두 탐지 결과가 겹치면 한 건."""
+    """정제본에서 이어진 값은 중간 주석까지. 두 탐지 결과가 겹치면 한 건(우선순위가 높은 종류를 유지)."""
     merged: list[Finding] = []
     for one in sorted(found, key=lambda one: (one.start, -one.end)):
         if merged and one.start < merged[-1].end:
-            merged[-1] = merged[-1]._replace(end=max(one.end, merged[-1].end), score=max(one.score, merged[-1].score))
+            prev = merged[-1]
+            kind = one.kind if _RANK[one.kind] < _RANK[prev.kind] else prev.kind
+            merged[-1] = prev._replace(kind=kind, end=max(one.end, prev.end), score=max(one.score, prev.score))
         else:
             merged.append(one)
     return merged
 
 
-def find_pii(text: str, bars: Bars = Bars(), kinds: Collection[str] = DEFAULT_PII_TYPES) -> list[Finding]:
-    """걸린 자리를 앞에서부터. 자리는 받은 글의 것이고 글은 바꾸지 않음. 가리거나 검수로 보내는 것은 부르는 쪽.
-    `SURE` 부터인 것을 먼저 찾고, 기준이 더 낮으면 나머지 글에서만 이어진 번호를 다시 봄: 낮은 점수가 높은 점수의 자리를 덮지 않게."""
+def _find_all(text: str, bars: Bars, kinds: Collection[str]) -> list[Finding]:
     if unknown := set(kinds) - set(LABELS):
         raise ValueError(f"모르는 개인정보 종류: {sorted(unknown)}")
     wanted = _Wanted(tuple(kind for kind in LABELS if kind in kinds), bars._replace(least=max(bars.least, SURE)))
-    found = _find(text, wanted)
+    found = _find_raw(text, wanted)
     if bars.least >= SURE:
         return found
     numbers = _Wanted(tuple(kind for kind in wanted.kinds if kind in NUMBERS), bars)
-    return sorted((*found, *_find(hide(text, found), numbers)), key=lambda one: one.start)
+    return [*found, *_find_raw(hide(text, _merged(found)), numbers)]
 
 
-def _find(text: str, wanted: _Wanted) -> list[Finding]:
+def find_pii(text: str, bars: Bars = Bars(), kinds: Collection[str] = DEFAULT_PII_TYPES) -> list[Finding]:
+    """걸린 자리를 앞에서부터. 자리는 받은 글의 것이고 글은 바꾸지 않음. 가리거나 검수로 보내는 것은 부르는 쪽.
+    `SURE` 부터인 것을 먼저 찾고, 기준이 더 낮으면 나머지 글에서만 이어진 번호를 다시 봄: 낮은 점수가 높은 점수의 자리를 덮지 않게."""
+    return _merged(_find_all(text, bars, kinds))
+
+
+def _find_raw(text: str, wanted: _Wanted) -> list[Finding]:
     offsets = list(range(len(text)))
     clean_offsets = offsets.copy()
     found = _look(text, wanted, offsets.copy())
@@ -185,7 +194,7 @@ def _find(text: str, wanted: _Wanted) -> list[Finding]:
         found += _look(cleaned, wanted, clean_offsets)
     if "<!--" in text:  # 구분자의 '-'가 인접 번호를 끊지 않도록 닫히지 않은 시작 구분자도 공백으로 봄
         found += _look(_open_comments(text.translate(_HALFWIDTH)), wanted, offsets)
-    return _merged(found)
+    return found
 
 
 def labelled(text: str, found: Iterable[Finding], offsets: list[int] | None = None) -> str:
@@ -228,11 +237,11 @@ def _protect(text: str, block: Collection[str], bars: Bars) -> tuple[str, list[s
     """(가린 글, 막을 종류, 가린 종류). 막을 종류가 있으면 거기서 멈춤."""
     hidden: set[str] = set()
     while True:
-        found = find_pii(text, bars)
-        kinds = {one.kind for one in found}
+        raw = _find_all(text, bars, DEFAULT_PII_TYPES)
+        kinds = {one.kind for one in raw}
         blocked = [kind for kind in LABELS if kind in block and kind in kinds]
-        if blocked or not found:
+        if blocked or not raw:
             return text, blocked, [kind for kind in LABELS if kind in hidden]
         # 앞의 것을 가려야 드러나는 번호까지 확인. 매 회차 탐지된 숫자는 제거됨.
-        text = hide(text, found)
+        text = hide(text, _merged(raw))
         hidden |= kinds

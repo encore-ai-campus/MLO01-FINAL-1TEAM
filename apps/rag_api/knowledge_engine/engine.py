@@ -2,6 +2,7 @@
 import asyncio
 import inspect
 import logging
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
@@ -15,7 +16,7 @@ from rag_api.knowledge_engine.failures import attempt
 from rag_api.knowledge_engine.graph import _referenced_ids, _step_doc_ids, build_graph_meta, collect_graph_edges, filter_graph
 from rag_api.knowledge_engine.laws import LAW_TOP_K, LawQuery, fuse_laws, rank_laws
 from rag_api.knowledge_engine import ranking
-from rag_api.knowledge_engine.ports import (Embedder, GraphStore, IndexUnavailable, KeywordHit, KeywordIndex,
+from rag_api.knowledge_engine.ports import (Embedder, EmbedEgress, GraphStore, IndexUnavailable, KeywordHit, KeywordIndex,
                                             LawIndex, LawRow, VectorHit, VectorIndex)
 from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, GraphQuery, GraphSeed, KeywordToken,
                                             MatchedConcept, RelatedLaw, RetrievalQuery, RetrievalResult, RetrievedChunk,
@@ -143,8 +144,8 @@ async def _timed(ms: dict[str, int], step: str, call):
         ms[step] = round((time.monotonic() - started) * 1000)
 
 
-def _accepts_pack_kwarg(embedder: Embedder) -> bool:
-    """`Embedder.embed_query` 가 `pack` 키워드를 받는지 초기화 시 1회만 판별합니다."""
+def _accepts_egress_kwarg(embedder: Embedder) -> bool:
+    """`Embedder.embed_query` 가 `egress` 키워드를 받는지 초기화 시 1회만 판별합니다."""
     embed_fn = getattr(embedder, "embed_query", None)
     if embed_fn is None:
         return False
@@ -152,7 +153,7 @@ def _accepts_pack_kwarg(embedder: Embedder) -> bool:
         params = inspect.signature(embed_fn).parameters
     except (TypeError, ValueError):
         return False
-    return "pack" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    return "egress" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
 class KnowledgeEngine:
@@ -168,7 +169,7 @@ class KnowledgeEngine:
         self.cfg = cfg
         self.waits = waits
         self.server: ServerState | None = None  # 임베딩을 돌리는 엔진의 상태. 앱이 넣음
-        self._embedder_accepts_pack = _accepts_pack_kwarg(embedder)
+        self._embedder_accepts_egress = _accepts_egress_kwarg(embedder)
 
     async def retrieve(self, q: RetrievalQuery, who: Reader, *, today: date) -> RetrievalResult:
         """`today`(한국 날짜)는 현행 판 조건의 "오늘". 부르는 쪽이 요청마다 한 번 계산해 배지와 같은 값을 넘김(기본값 없음: 빠뜨리면 TypeError).
@@ -208,12 +209,18 @@ class KnowledgeEngine:
         # law_text 가 따로 주어지면(멀티턴 rule_rewrite 폴백) 법령 검색만 원 질문 텍스트·임베딩을 씀
         ms: dict[str, int] = {}
         sent: list[str] = []
-        vec = asyncio.ensure_future(_timed(ms, "embed", self._embed(q.text, sent, pack=who.ctx.active_pack, question_text=q.question_text)))
+
+        def record_embed(what: str) -> None:
+            sent.append(what)
+            if q.on_embed is not None:
+                q.on_embed(what)
+
+        vec = asyncio.ensure_future(_timed(ms, "embed", self._embed(q.text, record_embed, pack=who.ctx.active_pack, question_text=q.question_text)))
         law_query = orig_query if q.law_text is None else " ".join(tokenize_ko(q.law_text))
         law_vec = (
             vec
             if (q.law_min is None or q.law_text is None)
-            else asyncio.ensure_future(self._embed(q.law_text, sent, pack=who.ctx.active_pack))
+            else asyncio.ensure_future(self._embed(q.law_text, record_embed, pack=who.ctx.active_pack))
         )
         exp_hits: list[KeywordHit] = []
         related_hits: list[KeywordHit] = []
@@ -316,24 +323,29 @@ class KnowledgeEngine:
         hits = await attempt(call(*args), what, "keyword", event="search.keyword_fallback")
         return None if hits is None else list(hits)
 
-    async def _embed(self, text: str, sent: list[str], *, pack: str | None = None, question_text: str | None = None) -> list[float] | None:
-        """질의 임베딩. 못 쓰면(꺼짐·장애·정책 거부·시간 초과) None: 사내·법령 모두 키워드만. 원격에 보낸 것은 `sent` 에 더함."""
+    def _call_embedder(self, text: str, egress: EmbedEgress, cancelled: threading.Event) -> list[float] | None:
+        if cancelled.is_set():
+            return None
+        if self._embedder_accepts_egress:
+            return self.embedder.embed_query(text, egress=egress)
+        return self.embedder.embed_query(text)
+
+    async def _embed(self, text: str, on_embed: Callable[[str], None] | None = None, *,
+                     pack: str | None = None, question_text: str | None = None) -> list[float] | None:
+        """질의 임베딩. 못 쓰면(꺼짐·장애·정책 거부·시간 초과) None: 사내·법령 모두 키워드만. 원격에 보낸 것은 `on_embed` 에 알림."""
         if not self.cfg.vector_channel_enabled:
             return None
         if self.server is not None and not self.server.alive:
             metrics.search_fallback("embedding")
             return None
+        cancelled = threading.Event()
+        egress = EmbedEgress(pack=pack, question_text=question_text, note=on_embed)
         try:
-            # ponytail: to_thread 는 기본 실행기를 같이 씀. 시간 초과 뒤에도 스레드는 HTTP 시간 제한까지 남음. 문제가 되면 임베딩 전용 실행기.
-            extra = {"question_text": question_text} if question_text else {}
-            coro = (
-                asyncio.to_thread(self.embedder.embed_query, text, pack=pack, note=sent.append, **extra)
-                if self._embedder_accepts_pack
-                else asyncio.to_thread(self.embedder.embed_query, text)
-            )
+            # ponytail: to_thread 는 기본 실행기를 같이 씀. 시간 초과 뒤에도 이미 보낸 HTTP 요청은 제한까지 남음.
             with metrics.embedding():
-                return await asyncio.wait_for(coro, self.cfg.embed_timeout_s)
+                return await asyncio.wait_for(asyncio.to_thread(self._call_embedder, text, egress, cancelled), self.cfg.embed_timeout_s)
         except Exception as e:
+            cancelled.set()
             # 예외 글은 남기지 않음(값이 들 수 있음, logs.py). 종류만. 요청마다 남아 traceback 도 뺌
             log.warning("임베딩 실패, 키워드 채널만 씀: %s", type(e).__name__,
                         extra={"event": "search.fallback", "code": type(e).__name__})
@@ -341,6 +353,8 @@ class KnowledgeEngine:
             if self.server is not None and is_unanswered(e):
                 self.server.suspect()
             return None
+        finally:
+            cancelled.set()
 
     async def _vector(self, vec: asyncio.Future, flt: AccessFilter, k: int) -> list[VectorHit] | None:
         """사내 벡터 채널. 임베딩·벡터 색인을 못 쓰면 None(키워드만). 법령과 같은 임베딩을 기다리므로 shield."""
@@ -374,7 +388,7 @@ class KnowledgeEngine:
         """조문 찾기(조회 API): `q.on` 에 시행 중인 판의 조각을 순위대로, 바뀌지 않는 번호가 있는 법만. 관련 법령과 같은 채널과 노출 하한(`similarity_min`).
         채널 하나가 죽으면 남은 것으로, 둘 다 죽으면 `IndexUnavailable`(문서 검색과 같음)."""
         async def by_vector() -> list[LawRow] | None:
-            vector = await self._embed(q.text, [], pack=q.pack)
+            vector = await self._embed(q.text, pack=q.pack)
             return None if vector is None else await self.laws.vector(q.on, vector, q.k, numbered=True)
         lost = "법령 채널 하나 실패, 남은 채널만 씀"
         keyword_rows, vector_rows = await gather_or_cancel(

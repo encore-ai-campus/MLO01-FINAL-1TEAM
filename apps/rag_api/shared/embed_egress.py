@@ -3,9 +3,9 @@
 `knowledge_engine` 바깥(`rag_api.shared`)에 두어 `test_static.py` 의 LLM 모듈 미import 경계를 유지합니다.
 로컬(루프백) 임베딩은 기존대로 바로 호출하고, 비-루프백 원격 임베딩은 `TransferPolicy` 승인이 있을 때만 보냅니다.
 """
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 
-from rag_api.knowledge_engine.ports import Embedder
+from rag_api.knowledge_engine.ports import Embedder, EmbedEgress
 from rag_api.shared.config import Config
 from rag_shared.embed_check import EmbeddingModelMismatch
 from rag_shared.env_config import origin
@@ -40,16 +40,17 @@ class PolicyCheckedEmbedder:
         self.closed: str | None = None  # 저장된 벡터가 이 모델의 것이 아닌 까닭(`stored_model`). 있으면 `ClosedEmbedder` 와 같음
         self._origin = origin(cfg.embed_base_url, env_name="EMBED_BASE_URL") if cfg.vector_channel_enabled else None
 
-    def embed_query(self, text: str, *, pack: str | None = None, trace_id: str | None = None,
-                    question_text: str | None = None, note: Callable[[str], None] = lambda what: None) -> list[float]:
-        """`question_text` 가 있으면 `text` 에 앞 대화가 섞임: 이력까지 승인되면 섞인 글, 아니면 이번 질문만 보냄.
-        `note` 는 무엇을 보내는지(`SENT`) 받음. 보내기 바로 앞에 부르므로 답을 기다리다 그만둔 것도 보낸 것으로 셈."""
+    def embed_query(self, text: str, *, pack: str | None = None, egress: EmbedEgress | None = None) -> list[float]:
+        """`egress.question_text` 가 있으면 `text` 에 앞 대화가 섞임: 이력까지 승인되면 섞인 글, 아니면 이번 질문만 보냄.
+        `egress.note` 는 무엇을 보내는지(`SENT`) 받음. 보내기 바로 앞에 부르므로 답을 기다리다 그만둔 것도 보낸 것으로 셈."""
         if self.closed:
             raise EmbeddingModelMismatch
         if self.cfg.embed_is_local:
             return self.inner.embed_query(text)
+        ctx = egress or EmbedEgress(pack=pack)
+        note = ctx.note or (lambda what: None)
         try:
-            what, text = self._allowed(text, pack, trace_id, question_text)
+            what, text = self._allowed(text, ctx.pack if ctx.pack is not None else pack, ctx.trace_id, ctx.question_text)
         except EmbeddingTransferBlocked:
             note(BLOCKED)
             raise

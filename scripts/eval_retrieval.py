@@ -613,6 +613,8 @@ def packs_of(cases: list[dict]) -> set[str]:
 def check_embedding_model(cfg: Config, packs: Collection[str]) -> None:
     """임베딩 서버가 기준 파일(`EMBED_REFERENCE_PATH`)의 모델인지. 결과에 적는 모델이 실제로 잰 모델이게. 재는 팩 가운데 하나라도 전송 승인이
     없으면 멈춤: 엔진은 막히면 키워드만으로 찾아, 그 결과가 잰 값으로 남음."""
+    if not cfg.vector_channel_enabled:
+        return
     embedder = approved(cfg, embedding_client(cfg))
     for pack in sorted(packs):
         try:
@@ -685,7 +687,7 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
     trace = outside_repo(trace).resolve() if trace else None
 
     cached: CachedEmbedder | None = None
-    if embed_cache is not None:
+    if embed_cache is not None and cfg.vector_channel_enabled:
         cached = CachedEmbedder(embed_cache, cfg.embed_model, embedding_client(cfg))
         if not cfg.embed_is_local:  # 질문을 보내기 앞에
             check_embedding_model(cfg, packs_of(cases))

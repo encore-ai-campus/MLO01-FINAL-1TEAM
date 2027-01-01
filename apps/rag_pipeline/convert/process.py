@@ -40,9 +40,11 @@ class Reading:
         """서버가 없거나 회사가 끄면 None: 스캔본은 `SCANNED` 로 실패."""
         return cls(reader, policy.max_pages, policy.timeout_seconds) if reader and policy.enabled else None
 
-    async def read(self, picture: bytes) -> bytes:
+    async def read(self, picture: bytes) -> tuple[bytes, float]:
+        clock = asyncio.get_running_loop().time
         async with self.reader.slot():
-            return dump_blocks(await self.reader.read(picture))
+            started = clock()
+            return dump_blocks(await self.reader.read(picture)), clock() - started
 
 
 async def convert(data: bytes, kind: str, limits: Limits, reading: Reading | None = None) -> Converted:
@@ -55,10 +57,16 @@ async def convert(data: bytes, kind: str, limits: Limits, reading: Reading | Non
     try:
         answer = await _talk(child, data, limits.timeout_seconds, reading)
     finally:  # 시간 초과 · 취소 · 읽지 못함
-        if child.returncode is None:
-            child.kill()
-            await child.wait()
+        await _stop_child(child)
     return _result(child.returncode, answer)
+
+
+async def _stop_child(child: asyncio.subprocess.Process) -> None:
+    if child.returncode is not None:
+        return
+    with suppress(ProcessLookupError):
+        child.kill()
+    await child.wait()
 
 
 async def _talk(child: asyncio.subprocess.Process, data: bytes, seconds: float, reading: Reading | None) -> bytes:
@@ -74,10 +82,10 @@ async def _talk(child: asyncio.subprocess.Process, data: bytes, seconds: float, 
         seconds -= clock() - started
         if kind != PICTURE:
             return message
-        started = clock()
-        kind, message = BLOCKS, await reading.read(message)  # 도중에 끊지 않음: 답 없는 서버는 `ReadFailed` 로 다시 할 일
-        reading_seconds -= clock() - started
-        if reading_seconds < 0:
+        message, spent = await reading.read(message)  # 도중에 끊지 않음: 답 없는 서버는 `ReadFailed` 로 다시 할 일
+        kind = BLOCKS
+        reading_seconds -= spent
+        if reading_seconds <= 0:
             raise ConvertError("SCAN_TIMEOUT")
 
 

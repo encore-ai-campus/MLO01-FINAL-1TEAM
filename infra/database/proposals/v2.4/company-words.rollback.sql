@@ -8,6 +8,17 @@
 -- too, so that the release tool knows it has to apply the file again:
 --   DELETE FROM db_release.migration_history WHERE version = '20261231_10';
 -- Safe to run twice.
+DO $undo_order$
+BEGIN
+    IF to_regclass('public.document_pii_finding') IS NOT NULL
+       OR EXISTS (
+           SELECT FROM pg_catalog.pg_proc
+           WHERE oid = to_regprocedure('public.fn_check_setting_input_pii_policy(jsonb)') AND prosrc LIKE '%''feedback''%'
+       ) THEN
+        RAISE EXCEPTION 'Undo 20261231_13 and 20261231_12 first (pii-and-copy-ban.rollback.sql, pii-review.rollback.sql): they depend on fn_setting_is_words and input_pii_policy';
+    END IF;
+END;
+$undo_order$;
 DO $stored_items$
 BEGIN
     IF EXISTS (SELECT FROM public.system_setting WHERE setting_key = 'input_pii_policy' AND setting_value ?| ARRAY['person_titles', 'questions']) THEN

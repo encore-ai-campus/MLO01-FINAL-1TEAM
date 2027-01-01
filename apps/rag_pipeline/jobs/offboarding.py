@@ -259,14 +259,15 @@ async def purge_offboarded(conn, tally, **asked) -> None:
         raise JobConfigError("증분 20261227_11 · 20261229_01 과 user_account 의 칸 읽기 권한(rag-v2.4.31.prepare.sql)이 있어야 합니다")
     policy, now = await job_setting(conn, "offboarding_purge"), await conn.fetchval("SELECT now()")
     order = _Order(policy, now, asked["since"], asked["account"] or (), asked["by"], asked["dry_run"])
+    disabled = not policy.enabled and not order.dry_run
+    if disabled and order.picked:
+        raise JobConfigError("퇴사자 폐기(offboarding_purge)가 꺼져 있습니다")
     enabled_since = await _enabled_since(conn, order)
     rule = Rule.of(order.policy, order.since or enabled_since, order.now)
     chosen = await _choose(conn, order, rule)
     if not order.dry_run:  # 꺼 둔 동안에도: 되살아난 것을 놓치면 감사가 떼어진 뒤에 다시 고르게 됨
         await _reconcile_reactivated(conn, chosen.back, rule)
-    if not policy.enabled and not order.dry_run:
-        if order.picked:
-            raise JobConfigError("퇴사자 폐기(offboarding_purge)가 꺼져 있습니다")
+    if disabled:
         log.info("퇴사자 폐기가 꺼져 있음", extra={"event": "offboarding.disabled"})
         return
     if not order.dry_run:

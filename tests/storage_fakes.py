@@ -56,6 +56,10 @@ class MemoryStorage(Storage):
     def check(self) -> None:
         self._raise("check")
 
+    def ping(self) -> None:
+        self._raise("ping")
+        self._raise("find")
+
     def close(self) -> None:
         self.closed = True
 

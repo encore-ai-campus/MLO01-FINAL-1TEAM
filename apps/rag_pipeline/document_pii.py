@@ -3,6 +3,7 @@
 자리는 판의 `raw_markdown`(머리말 포함)의 글자 자리로 `document_pii_finding` 에 한 건 한 줄. 값은 표에도 로그에도 적지 않음.
 검수 화면이 읽고(`rag_api/documents/admin/findings.py`), 반려하면 DB 트리거가 그 자리를 가림(증분 20261231_12).
 """
+import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -10,7 +11,7 @@ from typing import Any
 from uuid import UUID
 
 from rag_pipeline.convert.errors import Notices
-from rag_shared.cleanse import NUMBERS, Bars, Finding, find_pii, labelled
+from rag_shared.cleanse import NUMBERS, Bars, Finding, _cleanse, find_pii, labelled
 from rag_shared.person_names import Staff, people
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.salary import SALARY_NOTICES, Pay, pay_scores
@@ -39,10 +40,21 @@ class DocumentPii:
         """`raw_markdown` 의 자리로. 머리말의 것은 그 칸의 줄에서 찾고, 머리말이 글자를 달리 적었으면(`\\_`, 목록의 쉼표) 그 줄 전체.
         판의 머리말에 남지 않은 칸(너무 긴 용어 목록)은 자리가 없음."""
         at = len(raw) - len(body_of(raw))
-        placed = {one._replace(start=one.start + at, end=one.end + at) for one in self.body}
+        placed: dict[tuple[int, int, str], Finding] = {}
+        for one in self.body:
+            _keep(placed, one._replace(start=one.start + at, end=one.end + at))
         kept = header_or_empty(raw) if self.header else {}
-        placed.update(_in_line(raw, key, one, _said(kept[key])) for key, one in self.header if kept.get(key))
-        return sorted(placed, key=lambda one: one[1:])
+        for key, one in self.header:
+            if kept.get(key):
+                _keep(placed, _in_line(raw, key, one, _said(kept[key])))
+        return sorted(placed.values(), key=lambda one: one[1:])
+
+
+def _keep(placed: dict[tuple[int, int, str], Finding], one: Finding) -> None:
+    key = (one.start, one.end, one.kind)
+    prev = placed.get(key)
+    if prev is None or one.score > prev.score:
+        placed[key] = one
 
 
 def _said(value: Any) -> str:
@@ -50,12 +62,20 @@ def _said(value: Any) -> str:
     return " ".join(map(str, value)) if isinstance(value, list) else str(value or "")
 
 
+def _unquoted(raw: str, start: int, end: int) -> tuple[int, int]:
+    same = end - start > 2 and raw[start] == raw[end - 1]
+    return (start + 1, end - 1) if same and raw[start] in ("'", '"') else (start, end)
+
+
 def _in_line(raw: str, key: str, one: Finding, said: str) -> Finding:
     name = f"\n{key}: "
     line = raw.index(name) + len(name)
     line_end, words = raw.index("\n", line), said[one.start:one.end]
     start = raw.find(words, line + one.start, line_end)
-    return one._replace(start=start, end=start + len(words)) if start >= 0 else one._replace(start=line, end=line_end)
+    if start >= 0:
+        return one._replace(start=start, end=start + len(words))
+    lo, hi = _unquoted(raw, line, line_end)
+    return one._replace(start=lo, end=hi)
 
 
 async def staff_of(conn) -> Staff:
@@ -83,7 +103,10 @@ class _Hidden:
 
     def __init__(self, text: str, found: Iterable[Finding]) -> None:
         self._places = list(range(len(text)))
-        self.text = labelled(text, found, self._places)
+        masked = labelled(text, found, self._places)
+        kept = [(ch, pos) for ch, pos in zip(masked, self._places) if unicodedata.category(ch) != "Cf"]
+        self._places = [pos for _, pos in kept]
+        self.text = _cleanse("".join(ch for ch, _ in kept), self._places)
 
     def pay(self, amounts: Iterable[Pay], policy: InputPiiPolicy) -> list[Finding]:
         return [Finding("salary", self._places[one.start], self._places[one.end - 1] + 1, one.score) for one in amounts if one.score >= policy.salary_check_score]

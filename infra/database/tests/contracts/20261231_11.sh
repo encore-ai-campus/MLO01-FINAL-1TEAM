@@ -13,8 +13,8 @@ as_migrator() {
 }
 catalog="SELECT proname, proowner, proacl, prosecdef, provolatile, proconfig, md5(prosrc) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ('fn_is_qa_answer', 'fn_check_setting_index_profile', 'v21_guard_audit_action') ORDER BY proname;
 SELECT conname, pg_get_constraintdef(oid), convalidated FROM pg_constraint WHERE conname IN ('chk_answer_pending_event', 'chk_system_setting_index_profile') ORDER BY conname;"
-# SHA-256 of the body in 20261226_04, which the undo file must bring back.
-old_digest=dcb8d26b32a5aa49cfe6ab18b853762bd55b936ceb8bf7a34587027bdd2aba3a
+# SHA-256 of the body in 20261231_07, which the undo file must bring back.
+old_digest=74d0d803511c77f7c0b196377b26a7d4ab6afeed861814617be609c71255dc1d
 digest="SELECT encode(sha256(convert_to(prosrc, 'UTF8')), 'hex') FROM pg_proc WHERE oid = 'public.fn_is_qa_answer(jsonb)'::regprocedure;"
 
 # 1. Both functions belong to the migration role and only rag_app may run them. The two CHECKs are validated.
@@ -52,7 +52,7 @@ CREATE FUNCTION pg_temp.numbers(p_change jsonb, p_want text) RETURNS void LANGUA
 CREATE FUNCTION pg_temp.wait_for_feedback(n int, p_change jsonb) RETURNS void LANGUAGE sql AS \$f\$
     INSERT INTO public.answer_pending (trace_id, user_id, answered_at, event, run)
     VALUES (pg_temp.tid(n), '00000000-0000-4000-8000-000000000021', now(), pg_temp.event(n, p_change),
-            '{"attempts": [], "evidence": [], "rewrite": "none", "sentences": null, "llm_error": null, "ms": {}, "versions": {"code": "c", "prompt": "p", "dictionary": "v", "embedding": "m", "data": null, "policy": {}}}')
+            '{"attempts": [], "evidence": [], "rewrite": "none", "sentences": null, "llm_error": null, "ms": {}, "versions": {"code": "0123456789abcdef", "prompt": "fedcba9876543210", "dictionary": "v", "embedding": "m", "data": null, "policy": {}}}')
 \$f\$;
 CREATE FUNCTION pg_temp.move(n int) RETURNS void LANGUAGE sql AS \$f\$
     INSERT INTO public.auth_audit_log (action, actor_user_id, detail_json)
@@ -65,9 +65,11 @@ result=$(psql_fixture <<SQL
 BEGIN;
 $helpers
 SET LOCAL ROLE rag_app;
-SELECT pg_temp.audit(v, '') FROM (VALUES ('{}'::jsonb), ('{"embedding": "none"}'), ('{"embedding": "question"}'), ('{"embedding": "history"}'), ('{"embedding": "blocked"}')) AS ok(v);
+SELECT pg_temp.audit(v, '') FROM (VALUES ('{}'::jsonb), ('{"embedding": "none"}'), ('{"embedding": "question"}'), ('{"embedding": "history"}'), ('{"embedding": "blocked"}'),
+    ('{"docs": [{"doc_id": "CS_OPS-01", "version_id": "00000000-0000-4000-8000-000000000001", "security_level": "B", "shown": true, "sent": false}]}')) AS ok(v);
 SELECT pg_temp.audit(v, '23514') FROM (VALUES ('{"embedding": "sent"}'::jsonb), ('{"embedding": null}'), ('{"embedding": true}'), ('{"embedding": ["question"]}'),
-    ('{"embedding": "question", "question": "x"}'), ('{"embedded": "question"}'), ('{"llm": "history"}')) AS bad(v);
+    ('{"embedding": "question", "question": "x"}'), ('{"embedded": "question"}'), ('{"llm": "history"}'),
+    ('{"docs": [{"doc_id": "what was asked", "version_id": "00000000-0000-4000-8000-000000000001", "security_level": "B", "shown": true, "sent": false}]}')) AS bad(v);
 SELECT pg_temp.numbers(v, '') FROM (VALUES ('{}'::jsonb), ('{"target_max_chars": 1050}'), ('{"target_min_chars": 879}'), ('{"table_max_chars": 10000}'), ('{"tiny_chars": 1}')) AS ok(v);
 SELECT pg_temp.numbers(v, '23514') FROM (VALUES ('{"target_max_chars": 1051}'::jsonb), ('{"target_min_chars": 880}'), ('{"table_max_chars": 1049}'), ('{"table_max_chars": 10001}'),
     ('{"tiny_chars": 0}'), ('{"tiny_chars": "40"}'), ('{"tiny_chars": 1.5}'), ('{"tiny_chars": null}'), ('{"embed_max_tokens": 1024}')) AS bad(v);
@@ -127,12 +129,14 @@ test "$after" = "$old_digest
 6:- 7:-
 $before"
 
-# 7. The undo of 20261226_04 is refused while this increment is in place, and runs after the undo of this one and of 20261231_07.
-if output=$({ printf 'BEGIN;\n'; as_migrator "$llm_undo"; as_migrator "$first_undo"; printf 'ROLLBACK;\n'; } | psql_fixture 2>&1); then
-    echo 'contract 20261231_11: the undo of 20261226_04 ran over this increment'
-    exit 1
-fi
-grep -F 'Undo 20261231_11 first (index-profile.rollback.sql)' <<<"$output"
+# 7. The undos of 20261231_07 and 20261226_04 are both refused while this increment is in place, and run after the undo of this one.
+for earlier in "$llm_undo" "$first_undo"; do
+    if output=$({ printf 'BEGIN;\n'; as_migrator "$earlier"; printf 'ROLLBACK;\n'; } | psql_fixture 2>&1); then
+        echo "contract 20261231_11: $earlier ran over this increment"
+        exit 1
+    fi
+    grep -F 'Undo 20261231_11 first (index-profile.rollback.sql)' <<<"$output"
+done
 { printf 'BEGIN;\n'; as_migrator "$undo_file"; as_migrator "$llm_undo"; as_migrator "$first_undo"; printf 'ROLLBACK;\n'; } | psql_fixture
 
 # 8. Migration history: every versioned file up to this one, read from the folder.

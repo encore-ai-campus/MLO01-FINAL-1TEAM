@@ -9,11 +9,9 @@ from rag_api.shared.access_audit import audit_later
 from rag_shared.policy import permission
 from rag_shared.policy.document_view import blocks, can_view_doc_and_version
 from rag_shared.policy.permission import Action, Decision, covers, decide
-from rag_shared.policy.permission_sql import any_of, visible_clauses
 from rag_shared.policy.protection import Gate
 from rag_shared.policy.version_access import (  # noqa: F401  문서 관리는 이 이름으로 씀
-    DocAccess, check_can_review, pending_version, review_access as _review_access, review_level, version_unseen_reason as _unseen_reason)
-from rag_shared.sql import Sql
+    DocAccess, check_can_review, manageable_docs, pending_version, review_access as _review_access, review_level, version_unseen_reason as _unseen_reason)
 from rag_shared.policy_settings.answer_texts import DEFAULT_ANSWER_TEXTS
 from rag_shared.policy_settings.document_permissions import ManageAction
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
@@ -57,18 +55,6 @@ class Access(DocAccess):
             if refused.hidden:
                 return missing
         return ApiError(403, "ROLE_REQUIRED", "이 문서에 이 일을 할 권한이 없습니다.")
-
-
-def manageable_docs(who: Access, *, review: bool, pending: bool = True) -> Sql:
-    """이 사람에게 보이는 문서(`{scope}`): 관리 규칙의 문서, `review` 면 검수 규칙의 문서도(`pending` 이면 검수 대기 판이 있는 것만).
-    볼 수 없는 문서는 여기서 빠지고, 번호로 부른 것이면 `Access.not_opened` 가 감사를 남김."""
-    found = visible_clauses(who.manage)
-    if review:
-        waiting = " AND EXISTS (SELECT 1 FROM document_version pv WHERE pv.doc_id = d.doc_id AND pv.version_status = 'pending_review')"
-        found += [Sql("(") + clause + Sql(waiting + ")") if pending else clause
-                  for clause in visible_clauses(who.review, gate=Gate.REVIEW) if clause not in found]
-    return any_of(found)
-
 
 
 def allowed_actions(who: Access, doc: Mapping[str, Any], *, pending: bool) -> list[str]:

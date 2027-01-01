@@ -70,6 +70,7 @@ class AnswerTrail:
     rewrite: str = "none"
     llm: str = "none"  # 답변 LLM 을 불렀으면 local(앱 서버 안) · remote(앱 서버 밖, 전송 정책이 허용한 주소). 회사 안인지는 모름
     sent: bool = False  # 근거가 LLM 으로 나갔는지(정책이 막음 · 자리 없음 · 접속 실패면 아님)
+    embedding_sent: list[str] = field(default_factory=list)  # 원격 임베딩 전송 기록(검색 실패 시에도 유지)
     llm_error: str | None = None
     sentences: dict[str, int] | None = None  # LLM 이 쓴 문장 수와 인용 확인 뒤 남은 수
     ms: dict[str, int] = field(default_factory=dict)
@@ -99,7 +100,10 @@ class AnswerTrail:
         return {
             "trace_id": self.trace_id, "answered_at": self.answered_at.isoformat(timespec="milliseconds"),
             "result": RESULTS[ended] if ended else FAILED, "llm": self.llm,
-            "embedding": widest(what for attempt in self.attempts for what in attempt.found.trace.embedding),
+            "embedding": widest((
+                *self.embedding_sent,
+                *(what for attempt in self.attempts for what in attempt.found.trace.embedding),
+            )),
             "docs": [{"doc_id": doc.doc_id, "version_id": str(doc.version_id), "security_level": doc.security_level,
                       "shown": doc.doc_id in shown, "sent": self.sent} for doc in docs.values()],
         }

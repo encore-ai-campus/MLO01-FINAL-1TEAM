@@ -22,7 +22,7 @@ from rag_shared.policy_settings import DEFAULTS, KEYS
 
 PAY = "탁봄 매니저의 연봉은 5,200만 원이다."
 HIDDEN = PAY.replace("5,200만 원", "●●●●●● ●")
-UNDO, LATER = (MIGRATIONS.parents[1] / "proposals" / "v2.4" / f"{name}.rollback.sql" for name in ("company-words", "pii-and-copy-ban"))
+UNDO, LATER_12, LATER_13 = (MIGRATIONS.parents[1] / "proposals" / "v2.4" / f"{name}.rollback.sql" for name in ("company-words", "pii-review", "pii-and-copy-ban"))
 NONE = DEFAULTS["input_pii_policy"].model_dump(mode="json")
 STORE_SQL = ("INSERT INTO system_setting (setting_key, setting_value) VALUES ('input_pii_policy', $1::jsonb)"
              " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, version = system_setting.version + 1")
@@ -94,14 +94,20 @@ def test_an_application_that_does_not_know_the_added_items(monkeypatch, caplog):
                     await load_app_snapshot(db.owner)
 
                 before = await db.owner.fetch("SELECT setting_key, setting_value, version FROM system_setting ORDER BY 1")
+                with pytest.raises(Exception, match="Undo 20261231_13 and 20261231_12 first"):
+                    async with db.owner.transaction():
+                        await db.owner.execute(UNDO.read_text(encoding="utf-8"))
                 with pytest.raises(Exception, match="names person_titles or questions. Save it with an empty person_titles and questions off through the policy API first"):
                     async with db.owner.transaction():
+                        await db.owner.execute(LATER_13.read_text(encoding="utf-8"))
+                        await db.owner.execute(LATER_12.read_text(encoding="utf-8"))
                         await db.owner.execute(UNDO.read_text(encoding="utf-8"))
                 assert await db.owner.fetch("SELECT setting_key, setting_value, version FROM system_setting ORDER BY 1") == before
             assert await db.owner.fetchval("SELECT to_regprocedure('fn_setting_is_words(jsonb)') IS NOT NULL")
             await db.owner.execute(STORE_SQL, json.dumps(new(person_titles=()).model_dump(mode="json")))
             async with db.owner.transaction():
-                await db.owner.execute(LATER.read_text(encoding="utf-8"))  # 뒤의 증분이 낱말의 검사를 씀
+                await db.owner.execute(LATER_13.read_text(encoding="utf-8"))
+                await db.owner.execute(LATER_12.read_text(encoding="utf-8"))  # 뒤의 증분이 낱말의 검사를 씀
                 await db.owner.execute(UNDO.read_text(encoding="utf-8"))
             assert (await load_app_snapshot(db.owner)).input_pii_policy.block_types == new().block_types
     asyncio.run(run())

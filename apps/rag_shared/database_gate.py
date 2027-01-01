@@ -73,7 +73,7 @@ class RefuseWithoutDatabase:
             return await self.app(scope, receive, send)
         request = Request(scope)
         trace = self.trace_id(request)
-        if metrics.CHECK not in request.headers:  # 상대 앱이 몇 초마다 묻는 것에 사람의 요청이 막힌 줄이 묻히지 않게
+        if not metrics.is_server_check(scope):  # 상대 앱이 몇 초마다 묻는 것에 사람의 요청이 막힌 줄이 묻히지 않게
             log.error("DB 가 죽어 있어 받지 않음", extra={"event": "request.error", "trace_id": trace, "code": "SERVICE_UNAVAILABLE"})
         await error_response(503, {"code": "SERVICE_UNAVAILABLE", "message": UNAVAILABLE_MESSAGE, "trace_id": trace})(scope, receive, send)
 

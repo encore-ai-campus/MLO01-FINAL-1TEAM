@@ -1,5 +1,5 @@
 """knowledge_engine 안쪽 형. 밖에 내보내는 계약(Pydantic)은 `contracts/` 가 따로 둡니다."""
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Literal, NamedTuple
@@ -30,6 +30,7 @@ class RetrievalQuery:
     law_text: str | None = None  # None 이면 text 와 동일. 멀티턴 rule_rewrite 폴백 시 법령만 원 질문 유지
     question_text: str | None = None  # text 에 앞 대화가 섞였을 때의 이번 질문. None 이면 섞이지 않음
     ranker: Ranker | None = None  # 후보의 차례를 정하는 모델. 답변만 넘김: 검색 화면은 견줘 본 적이 없어 늘 규칙
+    on_embed: Callable[[str], None] | None = None  # 원격 임베딩 전송 기록 콜백(검색 실패 시에도 감사 누락 방지)
 
 
 @dataclass(frozen=True)

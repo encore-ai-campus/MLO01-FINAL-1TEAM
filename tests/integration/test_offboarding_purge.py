@@ -737,7 +737,7 @@ def test_cancelling_purge_during_external_delete_holds_lock_until_thread_finishe
     import threading
     from datetime import time as clock_time
     from rag_pipeline.jobs import Tally
-    from rag_pipeline.jobs.offboarding import NIGHTLY_AT, purge_offboarded
+    from rag_pipeline.jobs.offboarding import purge_offboarded
     from rag_pipeline.storage import ArchiveStore, OriginalStore
 
     async def go(k: Scene):
@@ -782,7 +782,7 @@ def test_cancelling_purge_during_external_delete_holds_lock_until_thread_finishe
             monkeypatch.setenv("DATABASE_URL", k.s.pipe_pool._connect_args[0])
             conn = await asyncpg.connect(k.s.pipe_pool._connect_args[0])
             try:
-                opts = {"since": None, "account": None, "by": None, "nightly_at": NIGHTLY_AT, "dry_run": False}
+                opts = {"since": None, "account": None, "by": None, "dry_run": False}
                 purge_task = asyncio.create_task(purge_offboarded(conn, Tally(), **opts))
                 async with asyncio.timeout(10):
                     while not entered.is_set():

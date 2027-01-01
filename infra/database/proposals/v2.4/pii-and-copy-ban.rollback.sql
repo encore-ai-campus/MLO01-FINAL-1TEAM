@@ -31,30 +31,89 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     v_places INT4MULTIRANGE;
+    v_span INT4RANGE;
+    v_head_end INT;
+    v_prev_nl INT;
+    v_line_start INT;
+    v_line TEXT;
     v_words TEXT;
+    v_masked TEXT;
+    v_orig_title TEXT;
+    v_new_title TEXT;
+    v_orig_org TEXT;
+    v_orig_url TEXT;
+    v_s INT;
+    v_len INT;
 BEGIN
-    IF NEW.raw_markdown IS DISTINCT FROM OLD.raw_markdown THEN
+    IF OLD.version_status = 'pending_review' AND NEW.version_status = 'rejected' THEN
+        SELECT range_agg(int4range(start_at + 1, end_at + 1)) INTO v_places
+        FROM public.document_pii_finding WHERE version_id = NEW.version_id;
+        IF v_places IS NOT NULL THEN
+            IF left(NEW.raw_markdown, 4) = E'---\n' THEN
+                v_head_end := strpos(NEW.raw_markdown, E'\n---\n');
+                IF v_head_end > 0 THEN
+                    SELECT d.title INTO v_orig_title FROM public.document d
+                    WHERE d.doc_id = NEW.doc_id
+                      AND NOT EXISTS (SELECT FROM public.document_version v WHERE v.doc_id = d.doc_id AND v.version_status IN ('active', 'archived'));
+                    v_new_title := v_orig_title;
+                    v_orig_org := NEW.source_org;
+                    v_orig_url := NEW.source_url;
+                    FOR v_span IN
+                        SELECT r FROM unnest(v_places) AS u(r)
+                        WHERE upper(r) - 1 <= v_head_end
+                        ORDER BY upper(r) - lower(r) DESC
+                    LOOP
+                        v_words := substr(NEW.raw_markdown, lower(v_span), upper(v_span) - lower(v_span));
+                        v_masked := regexp_replace(v_words, '[^ \t\n\v\f\r|-]', '●', 'g');
+                        v_prev_nl := strpos(reverse(substr(NEW.raw_markdown, 1, lower(v_span) - 1)), E'\n');
+                        v_line_start := CASE WHEN v_prev_nl > 0 THEN lower(v_span) - v_prev_nl + 1 ELSE 1 END;
+                        v_line := substr(NEW.raw_markdown, v_line_start, upper(v_span) - v_line_start);
+                        IF v_orig_org IS NOT NULL THEN
+                            IF strpos(v_orig_org, v_words) > 0 THEN
+                                NEW.source_org := replace(NEW.source_org, v_words, v_masked);
+                            ELSIF v_line ~ '(^|\n)source_org:' THEN
+                                NEW.source_org := regexp_replace(NEW.source_org, '[^ \t\n\v\f\r|-]', '●', 'g');
+                            END IF;
+                        END IF;
+                        IF v_orig_url IS NOT NULL THEN
+                            IF strpos(v_orig_url, v_words) > 0 THEN
+                                NEW.source_url := replace(NEW.source_url, v_words, v_masked);
+                            ELSIF v_line ~ '(^|\n)source_url:' THEN
+                                NEW.source_url := regexp_replace(NEW.source_url, '[^ \t\n\v\f\r|-]', '●', 'g');
+                            END IF;
+                        END IF;
+                        IF v_orig_title IS NOT NULL THEN
+                            IF strpos(v_orig_title, v_words) > 0 THEN
+                                v_new_title := replace(v_new_title, v_words, v_masked);
+                            ELSIF v_line ~ '(^|\n)title:' THEN
+                                v_new_title := regexp_replace(v_new_title, '[^ \t\n\v\f\r|-]', '●', 'g');
+                            END IF;
+                        END IF;
+                    END LOOP;
+                    IF v_new_title IS DISTINCT FROM v_orig_title THEN
+                        UPDATE public.document d SET title = v_new_title
+                        WHERE d.doc_id = NEW.doc_id
+                          AND NOT EXISTS (SELECT FROM public.document_version v WHERE v.doc_id = d.doc_id AND v.version_status IN ('active', 'archived'));
+                    END IF;
+                END IF;
+            END IF;
+            FOR v_span IN
+                SELECT r FROM unnest(v_places) AS u(r) ORDER BY lower(r) DESC
+            LOOP
+                v_s := lower(v_span);
+                v_len := least(upper(v_span) - v_s, greatest(length(NEW.raw_markdown) - v_s + 1, 0));
+                IF v_len > 0 THEN
+                    NEW.raw_markdown := overlay(
+                        NEW.raw_markdown
+                        PLACING regexp_replace(substr(NEW.raw_markdown, v_s, v_len), '[^ \t\n\v\f\r|-]', '●', 'g')
+                        FROM v_s FOR v_len
+                    );
+                END IF;
+            END LOOP;
+            DELETE FROM public.chunk_history WHERE version_id = NEW.version_id;
+        END IF;
+    ELSIF NEW.raw_markdown IS DISTINCT FROM OLD.raw_markdown THEN
         DELETE FROM public.document_pii_finding WHERE version_id = NEW.version_id;
-    END IF;
-    IF NOT (OLD.version_status = 'pending_review' AND NEW.version_status = 'rejected') THEN
-        RETURN NEW;
-    END IF;
-    SELECT range_agg(int4range(start_at + 1, end_at + 1)) INTO v_places
-    FROM public.document_pii_finding WHERE version_id = NEW.version_id;
-    FOR v_words IN
-        SELECT substr(NEW.raw_markdown, start_at + 1, end_at - start_at) FROM public.document_pii_finding
-        WHERE version_id = NEW.version_id AND end_at <= strpos(NEW.raw_markdown, E'\n---\n')  -- in the header: the title
-        ORDER BY end_at - start_at DESC  -- one may be the end of another: the longer one first
-    LOOP
-        UPDATE public.document d SET title = replace(d.title, v_words, regexp_replace(v_words, '[^\s|-]', '●', 'g'))
-        WHERE d.doc_id = NEW.doc_id AND strpos(d.title, v_words) > 0
-          AND NOT EXISTS (SELECT FROM public.document_version v WHERE v.doc_id = d.doc_id AND v.version_status IN ('active', 'archived'));
-    END LOOP;
-    IF v_places IS NOT NULL THEN
-        SELECT string_agg(CASE WHEN v_places @> place::int AND letter !~ '[\s|-]' THEN '●' ELSE letter END, '' ORDER BY place)
-        INTO NEW.raw_markdown
-        FROM unnest(string_to_array(NEW.raw_markdown, NULL)) WITH ORDINALITY AS t(letter, place);
-        DELETE FROM public.chunk_history WHERE version_id = NEW.version_id;
     END IF;
     RETURN NEW;
 END;

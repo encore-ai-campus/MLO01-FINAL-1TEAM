@@ -39,4 +39,5 @@ async def admin_get_version_markdown(request: Request, doc_id: DocIdPath, versio
     await rate_limits.enforce(request, ctx, "document", who.trace_id)
     name, text = await documents_admin.get_version_markdown(request.app.state.pool, doc_id, version_id, who)
     return Response(text, media_type="text/markdown", headers={
-        "Cache-Control": _PRIVATE_NO_STORE, "Content-Disposition": f'attachment; filename="{name}"'})
+        "Cache-Control": _PRIVATE_NO_STORE, "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": f'attachment; filename="{name}"'})

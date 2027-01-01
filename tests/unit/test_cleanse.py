@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from masking import mask_kinds
 
-from rag_shared.cleanse import DEFAULT_PII_TYPES, LABELS, cleanse, mask_pii
+from rag_shared.cleanse import DEFAULT_PII_TYPES, LABELS, PII_BLOCK, Bars, cleanse, find_pii, hide, mask_pii, protect_pii
 
 GOLDEN = {k: v for k, v in json.loads((Path(__file__).parents[1] / "fixtures" / "pii_golden.json").read_text(encoding="utf-8")).items()
           if not k.startswith("_")}
@@ -121,3 +121,18 @@ def test_less_common_and_two_letter_surnames_are_names_too(name):
     "부장 기준으로 연봉 9,000만원", "과장 이상으로 연봉 5,000만원", "팀장 임금으로 월급 500만원"])
 def test_words_after_a_title_that_only_begin_like_a_surname_are_not_a_name(text):
     assert mask_kinds(text, ["salary"]) == (text, {"salary": 0})
+
+
+def test_two_pass_overlap_merges_without_leaking_or_corrupting():
+    text = "110-123<!-- 010-1234-5678 -->-456789"
+    found = find_pii(text, Bars(least=0.05))
+    assert len(found) == 1 and found[0].kind == "account_number"
+    assert all(a.end <= b.start for a, b in zip(found, found[1:]))
+    masked = hide(text, found)
+    assert len(masked) == len(text) and not any(ch.isdigit() for ch in masked)
+
+
+def test_wider_mask_span_cannot_shadow_blocked_kind():
+    text = "010<!-- 900101-1234567 -->-1234-5678"
+    _, blocked, _ = protect_pii(text, PII_BLOCK, Bars())
+    assert "resident_registration_number" in blocked

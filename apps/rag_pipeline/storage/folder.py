@@ -83,6 +83,10 @@ class FolderStorage(Storage):
         finally:
             twin.unlink(missing_ok=True)
 
+    def ping(self) -> None:
+        """표시 파일을 읽어 마운트가 살아 있는지 확인함."""
+        self._marker()
+
     def _marker(self) -> bytes:
         try:
             return (self.root / MARKER).read_bytes()

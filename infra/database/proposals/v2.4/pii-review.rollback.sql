@@ -11,6 +11,16 @@
 -- too, so that the release tool knows it has to apply the file again:
 --   DELETE FROM db_release.migration_history WHERE version = '20261231_12';
 -- Safe to run twice.
+DO $undo_order$
+BEGIN
+    IF EXISTS (
+        SELECT FROM pg_catalog.pg_attribute
+        WHERE attrelid = to_regclass('public.document_pii_finding') AND attname = 'score' AND NOT attisdropped
+    ) OR has_column_privilege('rag_pipeline', 'public.user_account', 'name', 'SELECT') THEN
+        RAISE EXCEPTION 'Undo 20261231_13 first (pii-and-copy-ban.rollback.sql): it extends document_pii_finding and grants user_account.name';
+    END IF;
+END;
+$undo_order$;
 DO $stored_items$
 DECLARE
     v_waiting BOOLEAN := false;

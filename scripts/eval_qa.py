@@ -555,7 +555,8 @@ def same_judgment(config: dict, company: Company, model_sha256: str | None = Non
 
 def evaluation_config(cfg: Config, data: Path, golden: Path, ref_path: Path, company: Company) -> dict:
     safe = {f.name: getattr(cfg, f.name) for f in fields(cfg) if f.repr
-            and f.name not in {"llm_base_url", "embed_base_url", "rules_path", "embed_tokenizer_path", "embed_reference_path"}}
+            and f.name not in {"llm_base_url", "embed_base_url", "embed_health_urls", "llm_health_urls",
+                               "rules_path", "embed_tokenizer_path", "embed_reference_path"}}
     db = urlsplit(cfg.database_url)
     embed = urlsplit(cfg.embed_base_url)
     # Keep identity changes visible without copying keys, passwords or URL query values.
@@ -769,7 +770,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
 
     rules = values.load(cfg.rules_path)
     async with AsyncExitStack() as stack:
-        cached = CachedEmbedder(embed_cache, cfg.embed_model, embedding_client(cfg)) if embed_cache else None
+        cached = CachedEmbedder(embed_cache, cfg.embed_model, embedding_client(cfg)) if (embed_cache and cfg.vector_channel_enabled) else None
         if cached and not cfg.embed_is_local:
             check_embedding_model(cfg, packs_of(cases))
         pool, engine = await open_engine(cfg, packs=packs_of(cases), embedder=cached and approved(cfg, cached), today=today)

@@ -18,6 +18,7 @@ from rag_pipeline.pack_ontology import check_terms, write_terms
 from rag_pipeline.publish import ChunkOwner, NewVersion, insert_chunks, insert_document, insert_version, point_to_version, version_head
 from rag_pipeline.reservation_locks import lock_document_id
 from rag_shared.current_version import KST, quarter, today_kst
+from rag_shared.index_lock import lock_index_profile
 from rag_shared.source_check import ID_PREFIX, WHOLE, security_level
 from rag_shared.source_header import LINK_KEYS
 
@@ -154,6 +155,7 @@ async def _leave_other_document(run: Run, doc: PackDocument) -> None:
 async def _write_document(run: Run, doc: PackDocument, vectors) -> int:
     conn, this_quarter = run.conn, quarter(datetime.now(KST))
     await lock_dictionary(conn)
+    await lock_index_profile(conn, shared=True)
     await lock_document_id(conn, doc.doc_id)
     if is_other := doc.doc_id in _others(run) or bool(await _other_documents(conn, [doc])):
         await _leave_other_document(run, doc)

@@ -134,9 +134,9 @@ def test_offboarding_time_left_handles_midnight_wrap():
 
 def test_salary_table_masks_fullwidth_colon():
     text = "| 성명： 홍길동 | 연봉： 5,200 |\n|---|---|\n| 입사 | 2026-03-02 |"
-    masked, counts = mask_pii(cleanse(text), ["salary"])
+    masked, counts = mask_pii(cleanse(text))
     assert counts["salary"] == 1
-    assert "[급여]" in masked
+    assert "●" in masked
     assert "5,200" not in masked
 
 

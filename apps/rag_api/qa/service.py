@@ -179,7 +179,10 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     async def look(kind: str, text: str, asked: Question, **options) -> tuple[RetrievalResult, Judged]:
         """한 번 찾고 근거가 부족한지 판정."""
         with trail.timed("retrieve"):
-            found = await engine.retrieve(RetrievalQuery(text, strategy, doc_ids=doc_ids, gate=gate, tuning=settings.tuning, ranker=settings.ranker, **options), who, today=today)
+            found = await engine.retrieve(
+                RetrievalQuery(text, strategy, doc_ids=doc_ids, gate=gate, tuning=settings.tuning,
+                               ranker=settings.ranker, on_embed=trail.embedding_sent.append, **options),
+                who, today=today)
         judged = judge(found, asked, stats, settings.evidence)
         trail.attempts.append(Attempt(kind, strategy, found, judged))
         return found, judged

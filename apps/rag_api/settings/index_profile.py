@@ -2,6 +2,18 @@
 from rag_api.documents.admin.common import _conflict
 from rag_shared.index_lock import HAS_CHUNKS, lock_index_profile
 from rag_shared.policy_settings import read_policy
+from rag_shared.policy_settings.index_profile import DEFAULT_INDEX_PROFILE, IndexProfile
+
+SAVED_SQL = "SELECT metadata_json::text FROM pipeline_checkpoint WHERE pipeline_name = 'index-profile'"
+
+
+async def _current_profile(conn, key: str) -> dict:
+    try:
+        return (await read_policy(conn, key)).model_dump(mode="json")
+    except ValueError:
+        saved = await conn.fetchval(SAVED_SQL)
+        profile = IndexProfile.model_validate_json(saved) if saved else DEFAULT_INDEX_PROFILE
+        return profile.model_dump(mode="json")
 
 
 async def check_saved(conn, key: str, after: dict) -> None:
@@ -9,5 +21,7 @@ async def check_saved(conn, key: str, after: dict) -> None:
     if key != "index_profile":
         return
     await lock_index_profile(conn, shared=False)
-    if after != (await read_policy(conn, key)).model_dump(mode="json") and await conn.fetchval(f"SELECT {HAS_CHUNKS}"):
+    if not await conn.fetchval(f"SELECT {HAS_CHUNKS}"):
+        return
+    if after != await _current_profile(conn, key):
         raise _conflict("REINDEX_REQUIRED", "이미 쪼갠 사내 문서가 있어 쪼개는 숫자를 바꿀 수 없습니다. 모든 문서를 다시 쪼개야 바꿀 수 있습니다.")

@@ -159,9 +159,9 @@ def test_a_department_turned_off_does_not_stop_a_term_from_a_document_already_op
             t1, t2 = [await _task(owner, "ontology_candidate", name, payload) for name, payload in (("끈부서후보", drawn), ("끈부서요청", asked))]
             await owner.execute("UPDATE department SET is_active = FALSE WHERE dept_code = 'LGL'")
             async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
-                ok = await client.post(f"{TASKS}/{t1}/approve")
+                ok = await client.post(f"{TASKS}/{t1}/approve", headers=_as("chief"))
                 assert ok.status_code == 200 and ok.json()["concept"]["allowed_depts"] == ["FIN", "LGL"], ok.text
-                refused = await client.post(f"{TASKS}/{t2}/approve")
+                refused = await client.post(f"{TASKS}/{t2}/approve", headers=_as("chief"))
                 assert (refused.status_code, refused.json()["error"]["field"]) == (422, "allowed_depts"), refused.text
                 assert await _status(owner, t2) == "pending"
     asyncio.run(run())

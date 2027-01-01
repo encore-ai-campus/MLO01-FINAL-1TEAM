@@ -9,6 +9,7 @@ from test_qa import FIN, RULES, SETTINGS, TODAY, FakeEngine, chunk, dictionary, 
 
 from rag_api.contracts.qa import QARequest
 from rag_api.qa import service
+from rag_api.qa.trail import AnswerTrail
 from rag_api.settings.departments import QADepartments
 from rag_api.shared.question_pii import without_pii
 from rag_shared.policy.protection import Gate
@@ -54,5 +55,5 @@ def test_a_suggested_question_with_a_number_still_leaves_grade_a_out():
     engine = FakeEngine(result([chunk("D-1")]))
     for policy, seen, question, gate in ((p, s, q, g) for p, s in ((OFF, "010-1234-5678"), (MASK, "●●●-●●●●-●●●●")) for q, g in ((shown, Gate.DERIVE), (shown + " 네", Gate.READ))):
         settings = replace(SETTINGS, pii_policy=policy, qa_departments=QADepartments({}, {"FIN": [shown]}))
-        asyncio.run(service.answer(engine, None, RULES, settings, QARequest(question=question), default_reader(FIN), "t", TODAY, pool=None, ip=None))
+        asyncio.run(service.answer(engine, None, RULES, settings, QARequest(question=question), default_reader(FIN), "t", TODAY, trail=AnswerTrail()))
         assert engine.queries[-1].gate is gate and engine.queries[-1].text == question.replace("010-1234-5678", seen)

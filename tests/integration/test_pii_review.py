@@ -57,6 +57,7 @@ def asking(s, monkeypatch):
     from rag_api import main
     install(monkeypatch)
     monkeypatch.setenv("DATABASE_URL", s.pipe_pool._connect_args[0].replace("rag_pipeline@", "rag_app@"))
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
     monkeypatch.setenv("EMBED_BASE_URL", "http://127.0.0.1:1/v1")  # 상태를 묻는 주소
     monkeypatch.setattr(main, "OpenAIEmbeddingClient", lambda *args: FakeEmbedder())
     monkeypatch.setattr(main, "_embeds_as_promised", lambda *args: True)
