@@ -1,6 +1,5 @@
-"""APP 불변 설정 스냅샷(`system_setting` 3키 + 등록부의 정책 키 + `department` 4열) 및 요청 고정(settings.md §1)."""
+"""APP 불변 설정 스냅샷(`system_setting` 2키 + 등록부의 정책 키 + `department` 4열) 및 요청 고정(settings.md §1)."""
 import asyncio
-import json
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -18,7 +17,11 @@ from rag_shared.policy_settings.anomaly_rules import AnomalyRules
 from rag_shared.policy_settings.answer_evidence import AnswerEvidence
 from rag_shared.policy_settings.answer_record import AnswerRecordPolicy
 from rag_shared.policy_settings.answer_texts import AnswerTexts
+from rag_shared.policy_settings.auto_classify import AutoClassifyPolicy
+from rag_shared.policy_settings.builder_limits import BuilderLimits
 from rag_shared.policy_settings.candidate_extraction import CandidateExtractionPolicy
+from rag_shared.policy_settings.dept_grants import DeptGrantsPolicy
+from rag_shared.policy_settings.document_conflicts import DocumentConflicts
 from rag_shared.policy_settings.document_permissions import DocumentPermissions
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.document_terms import DocumentTermsPolicy
@@ -31,7 +34,8 @@ from rag_shared.policy_settings.model_gate import ModelGate
 from rag_shared.policy_settings.model_slot import ModelChoice
 from rag_shared.policy_settings.offboarding_purge import OffboardingPurge
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
-from rag_shared.policy_settings.pack_gate import PackGate
+from rag_shared.policy_settings.original_reconcile import OriginalReconcilePolicy
+from rag_shared.policy_settings.pack_gate import PackGate, PackGateMode
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import RetentionPolicy
@@ -44,7 +48,7 @@ from rag_shared.settings_order import reload_in_order
 
 log = logging.getLogger(__name__)
 APP_POLICY_KEYS = tuple(KEYS)  # APP 은 등록부 키 모두
-APP_SETTING_KEYS = ("active_packs", "public_ojt_questions", "pack_gate_mode", *stored_keys(APP_POLICY_KEYS))
+APP_SETTING_KEYS = ("active_packs", "public_ojt_questions", *stored_keys(APP_POLICY_KEYS))
 
 APP_FINGERPRINT_SQL = """
 SELECT md5(
@@ -79,8 +83,6 @@ class AppSettingsSnapshot:
     active_packs_version: int
     public_ojt_questions: tuple[str, ...]
     public_ojt_version: int
-    pack_gate_enforce: bool
-    pack_gate_version: int
     departments: Mapping[str, str]
     qa_departments: QADepartments
     fingerprint: str
@@ -106,25 +108,20 @@ class AppSettingsSnapshot:
     answer_texts: AnswerTexts = DEFAULTS["answer_texts"]
     search_tuning: SearchTuning = DEFAULTS["search_tuning"]
     pack_gate: PackGate = DEFAULTS["pack_gate"]  # 목록 · 저장만. 전환은 그 트랜잭션에서 DB 를 바로 읽음(packs.py)
+    pack_gate_mode: PackGateMode = DEFAULTS["pack_gate_mode"]  # 위와 같음
     anomaly_rules: AnomalyRules = DEFAULTS["anomaly_rules"]  # APP 은 목록 · 저장만, 쓰는 곳은 DB 정리 함수와 스트리밍
     model_ranking: ModelChoice = DEFAULTS["model_ranking"]  # 가리킨 모델은 따로 읽음(models.py)
     model_gate: ModelGate = DEFAULTS["model_gate"]  # APP 은 목록 · 저장만, 쓰는 곳은 관문 명령
     training_data: TrainingData = DEFAULTS["training_data"]  # APP 은 목록 · 저장만, 쓰는 곳은 DB 함수와 PIPE 의 작업
     offboarding_purge: OffboardingPurge = DEFAULTS["offboarding_purge"]  # APP 은 목록 · 저장만, 쓰는 곳은 PIPE 의 작업
     candidate_extraction: CandidateExtractionPolicy = DEFAULTS["candidate_extraction"]  # APP 은 목록 · 저장만, 쓰는 곳은 PIPE 의 작업
+    dept_grants: DeptGrantsPolicy = DEFAULTS["dept_grants"]  # 목록 · 저장만. 한시 열람은 그 트랜잭션에서 DB 를 바로 읽음
+    document_conflicts: DocumentConflicts = DEFAULTS["document_conflicts"]  # 우선순위는 APP, 올릴 때 찾기는 워커
+    builder_limits: BuilderLimits = DEFAULTS["builder_limits"]  # 사규 빌더. 근거의 개수는 접수 앱도 봄
+    original_reconcile: OriginalReconcilePolicy = DEFAULTS["original_reconcile"]  # APP 은 목록 · 저장만, 쓰는 곳은 워커의 대조
+    auto_classify: AutoClassifyPolicy = DEFAULTS["auto_classify"]  # APP 은 목록 · 저장만, 쓰는 곳은 PIPE 의 이관 명령
     # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
     policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
-
-
-def parse_gate_enforce(raw: object) -> bool:
-    if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except ValueError:
-            return False
-    if isinstance(raw, Mapping) and isinstance(raw.get("enforce"), bool):
-        return raw["enforce"]
-    return False
 
 
 async def _warn_moved_keys_changed_later(conn) -> None:
@@ -154,7 +151,6 @@ async def load_app_snapshot(conn, *, current: AppSettingsSnapshot | None = None)
         pack = parse_active_packs_setting(by_key["active_packs"][0])
         pack_ver = by_key["active_packs"][1]
         pub_raw, pub_ver = by_key.get("public_ojt_questions", ("[]", 0))
-        gate_raw, gate_ver = by_key.get("pack_gate_mode", ('{"enforce": false}', 0))
         policies = read_policies(by_key, APP_POLICY_KEYS, current)
         if current is None:  # 기동 때 한 번
             await _warn_moved_keys_changed_later(conn)
@@ -164,8 +160,6 @@ async def load_app_snapshot(conn, *, current: AppSettingsSnapshot | None = None)
         active_packs_version=pack_ver,
         public_ojt_questions=sanitize_questions(pub_raw),
         public_ojt_version=pub_ver,
-        pack_gate_enforce=parse_gate_enforce(gate_raw),
-        pack_gate_version=gate_ver,
         departments=MappingProxyType(dept_names),
         qa_departments=qa_depts,
         fingerprint=fp,

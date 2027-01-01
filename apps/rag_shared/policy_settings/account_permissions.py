@@ -1,7 +1,8 @@
-"""누가 누구의 계정에 무슨 일을 하는지: 역할 바꾸기 · 이용 종료일 · 되살리기(23차 75줄). 역할을 바꿀 때는 앞의 역할과 뒤의 역할이 둘 다 `roles` 에 있어야 한다.
+"""누가 누구의 계정에 무슨 일을 하는지: 역할 바꾸기 · 이용 종료일 · 되살리기 · 바로 끄기(23차 75줄), 겸직 부서 · 한시 열람(23차 120줄). 역할을 바꿀 때는 앞의 역할과 뒤의 역할이 둘 다 `roles` 에 있어야 한다.
 
-- 다른 부서 A급이 열리는 역할의 계정은 세 일 모두 전사 관리자만 한다: 되살리는 것은 그 역할을 다시 주는 것과 같다. A급이 걸린 일(`can`)이 든 역할은 그 일이 모두 자기에게도 있는 사람만
+- 다른 부서 A급이 열리는 역할의 계정은 모든 일을 전사 관리자만 한다: 되살리는 것은 그 역할을 다시 주는 것과 같다. A급이 걸린 일(`can`)이 든 역할은 그 일이 모두 자기에게도 있는 사람만
   다룬다: 안 그러면 동료에게 준 일로 남의 부서 A급이 열린다.
+- 겸직으로 다른 부서 A급이 새로 열리거나 더 오래 열리는 바꾸기는 이 설정이 허락해도 `roles` 의 일 `open_extra_a` 가 있는 사람만 한다(`RolesPolicy.opened_by_extra`). 기본은 전사 관리자뿐이다.
 - `*` 는 그 사람이 다룰 수 있는 역할 모두라, 회사가 만든 역할을 따로 적지 않아도 된다. 그 밖의 역할은 이름으로 적어도 듣지 않는다.
 - `actions` 를 적지 않은 줄은 역할 바꾸기다: 이 칸이 생기기 전에 저장한 줄이 새 일을 열지 않는다.
 - 규칙이 0줄이면 전사 관리자만 한다. 전사 관리자 계정이 하나도 없을 때(상태와 관계없이) 시스템 관리자가 한 명을 정하는 길은 이 설정과 상관없이 열린다.
@@ -18,8 +19,8 @@ from rag_shared.policy.who import ANY, COMPANY_ADMIN, PolicyModel, RoleName, Who
 from rag_shared.policy_settings.roles import RolesPolicy
 
 
-AccountAction = Literal["change_role", "set_end_date", "reactivate"]
-CHANGE_ROLE, SET_END_DATE, REACTIVATE = ACTIONS = get_args(AccountAction)
+AccountAction = Literal["change_role", "set_end_date", "reactivate", "deactivate", "set_extra_depts", "grant_dept"]  # grant_dept 는 주기와 거두기(25차 39줄이 한 사람에게 맡김)
+CHANGE_ROLE, SET_END_DATE, REACTIVATE, DEACTIVATE, SET_EXTRA_DEPTS, GRANT_DEPT = ACTIONS = get_args(AccountAction)
 
 
 class AccountRule(PolicyModel):
@@ -58,6 +59,7 @@ class Reach:
     by_action: Mapping[AccountAction, frozenset[str]]
     everyone: bool = False  # 전사 관리자: 역할을 가리지 않음. 설정에서 빠진 역할에 남은 사람도 찾고 바꿈
     first: frozenset[str] = frozenset()  # 첫 전사 관리자로 올릴 수 있는 앞의 역할. 전사 관리자 계정이 있으면 비어 있음
+    opens_extra_a: bool = False  # 겸직으로 다른 부서 A급이 열리게 할 수 있는지
 
     @property
     def shared(self) -> frozenset[str]:
@@ -94,7 +96,7 @@ def reach(ctx: AuthContext, roles: RolesPolicy, rules: AccountPermissions, *, ch
     """`chiefs` 는 상태와 관계없이 센 전사 관리자 계정의 수. 0일 때만 시스템 관리자가 한 명을 정함(12-26 사용자): 처음 설치 때 필요하고, 규칙이 0줄이어도 열림."""
     alone = chiefs == 0 and has_role(ctx, (ADMIN,))
     return Reach({action: rules.changeable(ctx, roles, action) for action in ACTIONS}, has_role(ctx),
-                 frozenset(key for key in roles.roles if not roles.opens_other_depts(key)) if alone else frozenset())
+                 frozenset(key for key in roles.roles if not roles.opens_other_depts(key)) if alone else frozenset(), "open_extra_a" in roles.abilities(ctx))
 
 
 def changes_any(ctx: AuthContext, roles: RolesPolicy, rules: AccountPermissions, *actions: AccountAction) -> bool:
@@ -102,10 +104,11 @@ def changes_any(ctx: AuthContext, roles: RolesPolicy, rules: AccountPermissions,
     return bool(reach(ctx, roles, rules, chiefs=0).take(*(actions or ACTIONS)))
 
 
-# 회사가 안 바꿨을 때(12-31 사용자, #237 검토 4): 계정 일은 인사팀장(부서 관리자까지 역할 바꾸기, 사원 · 신입 이용 종료일).
-# 시스템 관리자 · 전사 관리자 계정과 되살리기는 전사 관리자만(처음 설치 때 첫 전사 관리자 한 명만 `reach` 가 엶)
+# 회사가 안 바꿨을 때(#237 검토 4): 계정 일은 인사팀장(부서 관리자까지 역할 바꾸기 · 겸직, 사원 · 신입 이용 종료일 · 한시 열람).
+# 시스템 관리자 · 전사 관리자 계정과 되살리기 · 바로 끄기는 전사 관리자만(처음 설치 때 첫 전사 관리자 한 명만 `reach` 가 엶).
+# 겸직으로 A급이 열리는 쪽은 여기서 허락해도 전사 관리자만(`open_extra_a`)
 _HR_MANAGER = {"roles": ["DEPT_MANAGER"], "depts": ["HR"]}
 DEFAULT_ACCOUNT_PERMISSIONS = AccountPermissions.model_validate({"rules": [
-    {"who": _HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE", "DEPT_MANAGER"], "actions": [CHANGE_ROLE]},
-    {"who": _HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE"], "actions": [SET_END_DATE]},
+    {"who": _HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE", "DEPT_MANAGER"], "actions": [CHANGE_ROLE, SET_EXTRA_DEPTS]},
+    {"who": _HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE"], "actions": [SET_END_DATE, GRANT_DEPT]},
 ]})

@@ -298,7 +298,7 @@ def test_sdk_qa_from_ojt_excludes_grade_a_matching_rest(test_dsn, app_settings, 
                                                      condition_json, source_doc_id, evidence_version_id,
                                                      security_level, allowed_depts, status)
                     VALUES ('conflictsWith', 'T-FIN', 'T-FIN', 'T-FIN-A', 'T-FIN-A',
-                            '{"clause_pair":"재무 제1조 ↔ 기밀 제1조","priority_rule":"재무 기밀 우선"}'::jsonb,
+                            '{"clause_pair":"제1조 ↔ 제1조"}'::jsonb,
                             'T-FIN', $1, 'B', '{FIN}', 'approved')
                 """, fin_vid)
 

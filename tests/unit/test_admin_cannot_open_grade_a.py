@@ -8,7 +8,7 @@ from typing import get_args
 
 import pytest
 from company_rules import new_setting
-from view_rules import COMPANY_PEOPLE, MADE, PEOPLE, STAFF, person, random_roles, random_settings, settings
+from view_rules import COMPANY_PEOPLE, MADE, PEOPLE, STAFF, person, random_roles, random_settings, settings, with_roles
 
 from rag_shared.policy.document_view import can_view, reader
 from rag_shared.policy.permission import GATES, Action, decide, granted
@@ -67,6 +67,8 @@ def test_no_change_an_administrator_makes_opens_grade_a(seed):
             for doc in A_DOCS:
                 opened = _opened_by_role(raw, ctx, doc)
                 assert opened or not can_view(who.view, doc), (ctx, doc)
+                if can_view(who.view, doc) and not roles.opens_other_depts(ctx.role) and ctx.dept_code not in doc["allowed_depts"]:  # 계정 바꾸기의 문이 견주는 부서가 빠짐없는지
+                    assert roles.opened_by_extra(ctx.role, ctx.dept_code, ctx.extra_depts) & set(doc["allowed_depts"]), (ctx, doc)
                 for g in (granted(who, manage.rules), granted(who, review.rules)):
                     allowed = {action for action in READS if decide(g, action, doc, doc).allowed}
                     if not opened:  # 남는 것은 `review_a` 를 가진 시스템 관리자의 검수뿐
@@ -79,6 +81,13 @@ def test_no_change_an_administrator_makes_opens_grade_a(seed):
                 assert not [key for key in may.take(*ACTIONS) if roles.opens_other_depts(key)] and not [key for key in may.shared if roles.opens_other_depts(key)]
                 works = {key: set(role.get("can", [])) for key, role in raw["roles"].items()}
                 assert not [key for roles_ in may.by_action.values() for key in roles_ if works[key] - works.get(ctx.role, set())] and may.give <= may.shared | {"COMPANY_ADMIN"}  # 자기에게 없는 일도 주거나 거두지 못함
+
+
+def test_what_a_second_department_opens():
+    """주 부서는 빼고, "all" 과 없는 역할과 겸직 칸이 없는 역할은 겸직으로 열리는 것이 없음."""
+    roles = RolesPolicy.model_validate(with_roles(WIDE={"name": "실장", "grade_a": ["extra_depts", "FIN"]}, C_LEVEL={"name": "임원", "grade_a": "all"}, LEAD={"name": "팀장", "grade_a": ["own_dept"]}))
+    opened = {key: set(roles.opened_by_extra(key, "HR", ["HR", "LGL"])) for key in (*roles.roles, "GHOST")}
+    assert opened == {**dict.fromkeys((*roles.roles, "GHOST"), set()), "DEPT_MANAGER": {"LGL"}, "WIDE": {"LGL"}}
 
 
 def test_the_samples_reach_every_side():

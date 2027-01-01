@@ -1,6 +1,6 @@
 """사원 · 신입 · 겸직 사원이 자기 부서 A급에 닿던 길 열셋이 모두 닫혔는지, 부서 관리자에게는 열려 있는지(서비스 기획서 v2.0 46줄).
 
-부서마다 문서 셋: `ZA` 는 지금 A급이고 옛 판의 머리말은 C급, `ZC` 는 지금 C급이고 옛 판이 A급, `ZD` 는 C급이고 흐름도가 `ZA` 를 가리킴.
+부서마다 문서 셋: `ZA` 는 지금 A급이고 옛 판의 머리말은 C급, `ZC` 는 지금 C급이고 옛 판이 A급, `ZD` 는 C급이고 흐름도가 `ZA` 를 가리킴. `ZB` 는 B급(한시로 받은 사람에게 그 부서가 정말 열렸는지).
 열셋째 길인 MCP 는 REST 의 검색 · 답변과 같은 함수를 부름.
 """
 import ast
@@ -23,6 +23,7 @@ from rag_shared.tokenize import tsv_source
 
 STAFF = {"사원": ("lgl", "LGL"), "신입": ("ops_newhire", "OPS"), "겸직 사원": ("pln", "SLS")}
 MANAGER = ("inf", "INF")
+LENT = {"한시 사원": ("eng", "LGL"), "한시 부서 관리자": ("fin", "INF")}  # 문서의 부서를 한시로 받은 다른 부서 사람
 WORDS = "인수합병 대상 명단 검토"
 QA, DOCS, ADMIN_DOCS = "/api/v1/qa/answers", "/api/v1/documents", "/admin/v1/documents"
 
@@ -69,14 +70,15 @@ def documents(test_dsn):
             await _add(conn, f"ZA-{dept}", dept, "A", [("v2.0", "active", "A", WORDS), ("v1.0", "archived", "C", WORDS), ("v3.0", "rejected", "A", WORDS)])
             await _add(conn, f"ZC-{dept}", dept, "C", [("v2.0", "active", "C", "회의실 예약"), ("v1.0", "archived", "A", WORDS)])
             await _add(conn, f"ZD-{dept}", dept, "C", [("v1.0", "active", "C", "출입증 발급")])
+            await _add(conn, f"ZB-{dept}", dept, "B", [("v1.0", "active", "B", "주차 안내")])
             await conn.execute("INSERT INTO knowledge_assertion (relation_type, subject_key, subject_name, object_key, object_name, condition_json, source_doc_id,"
                                " evidence_version_id, security_level, allowed_depts, status) SELECT 'precedes', doc_id, doc_id, $2::varchar, $2::varchar, '{}', doc_id, current_version_id, 'C',"
                                " ARRAY['ALL_EMP'], 'approved' FROM document WHERE doc_id = $1", f"ZD-{dept}", f"ZA-{dept}")
 
     async def clear(conn):
         for sql in ("DELETE FROM answer_feedback WHERE query_text = '길 시험'", "DELETE FROM knowledge_assertion WHERE source_doc_id LIKE 'ZD-%'",
-                    "UPDATE document SET current_version_id = NULL WHERE doc_id ~ '^Z[ACD]-'", "DELETE FROM chunk WHERE doc_id ~ '^Z[ACD]-'",
-                    "DELETE FROM chunk_history WHERE doc_id ~ '^Z[ACD]-'", "DELETE FROM document_version WHERE doc_id ~ '^Z[ACD]-'", "DELETE FROM document WHERE doc_id ~ '^Z[ACD]-'"):
+                    "UPDATE document SET current_version_id = NULL WHERE doc_id ~ '^Z[ABCD]-'", "DELETE FROM chunk WHERE doc_id ~ '^Z[ABCD]-'",
+                    "DELETE FROM chunk_history WHERE doc_id ~ '^Z[ABCD]-'", "DELETE FROM document_version WHERE doc_id ~ '^Z[ABCD]-'", "DELETE FROM document WHERE doc_id ~ '^Z[ABCD]-'"):
             await conn.execute(sql)
     asyncio.run(run(seed))
     yield
@@ -174,6 +176,21 @@ def test_grade_a_of_ones_own_department_is_closed_to_staff_and_open_to_the_manag
             found[name] = await path(Caller(client, conn, key, dept))
     api(run)
     assert found == {**dict.fromkeys(STAFF, False), "부서 관리자": True}
+
+
+@pytest.mark.parametrize("path", PATHS, ids=lambda path: path.__name__)
+def test_a_department_opened_for_a_time_does_not_open_its_grade_a(api, monkeypatch, path):
+    install(monkeypatch)
+
+    async def run(client, conn):
+        for name, (key, dept) in LENT.items():
+            me = Caller(client, conn, key, dept)
+            await conn.execute("INSERT INTO user_dept_grant (user_id, dept_code, valid_until) SELECT user_id, $2, '2099-01-01' FROM user_account WHERE login_id = $1", me.login, dept)
+            try:
+                assert ((await me.get(f"{DOCS}/ZB-{dept}")).status_code, await path(me)) == (200, False), name
+            finally:
+                await conn.execute("DELETE FROM user_dept_grant")
+    api(run)
 
 
 def test_a_report_tells_the_reporter_nothing_about_a_citation(api, monkeypatch):

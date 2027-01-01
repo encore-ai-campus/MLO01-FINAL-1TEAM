@@ -2,6 +2,7 @@
 
 글자가 아니라 코드 구조를 읽는다. 다음을 찾고, 볼 수 있는지를 정하는 것이 아니면 까닭을 적는다.
 - 요청자의 겸직 부서(`.extra_depts`)를 읽음: 자기 부서를 모두 모으는 자리는 여기뿐이어야 함.
+- 한시로 열린 부서(`.granted_depts` · `.reads` · `.lent`)를 읽음: 읽기에만 듣는 것이라 관리 · 검수 · 올리기가 쓰면 그 부서의 관리가 열림.
 - 요청자의 부서나 문서의 열람 부서(담은 이름 포함)를 견주거나 집합으로 겹침.
 - 볼 수 있는 범위를 요청의 규칙(`request_reader`) 밖에서 만들거나 넓힘: `document_view` 의 `viewer` · `reader` · `Viewer` · `EVERY_DEPT` · `Group` 을 가져옴(모듈째, 그리고 다른 `rag_` 모듈이
   다시 내보낸 것도 이름만 보고),
@@ -32,8 +33,23 @@ ORDER = "볼 수 있는 것으로 거른 뒤 보여 주는 차례와 기준 부�
 SAME = "두 열람 값이 같은지. 요청자를 보지 않음"
 GUARD = "DB 의 제약이 이 글 그대로인지. 문서를 보지 않음"
 REAL = "부서 표에 있는 코드인지. 요청자를 보지 않음"
+RULES = "두 규정이 같은 사람에게 적용되는지, 어느 쪽이 부서 세칙인지. 요청자를 보지 않음"
 TYPE = "넘겨받은 범위의 형 표기. 만들지 않음"
+READS = "읽기의 자리: 한시로 열린 부서까지. 관리 · 검수 · 올리기는 `who.view`"
 ALLOWED = {
+    ("rag_shared/auth_context.py", ".granted_depts"): "인증 제공자가 채워 보내면 막음. 문서를 보지 않음",
+    ("rag_api/knowledge_engine/engine.py", ".granted_depts"): "답을 만드는 사이에 닫혔는지 견줄 값을 넘김",
+    ("rag_api/knowledge_engine/acl.py", ".granted_depts"): "답을 만드는 사이에 닫혔는지. 문서와 견주지 않음",
+    **dict.fromkeys((("rag_api/" + name, ".reads") for name in ("knowledge_engine/acl.py", "documents/service.py", "search/archive.py", "feedback/service.py", "feedback/review.py")), READS),
+    ("rag_pipeline/ingestion.py", ".reads"): "올린 사람이 읽을 수 있는 상대와 부딪칠 때만 검수로 돌리려고 작업 행에 적어 둠. 올릴 수 있는지는 정하지 않음",
+    ("rag_api/accounts/dept_access.py", "body.dept_code in (locked.row['dept_code'], *locked.row['extra_depts'])"): "바꿀 사람에게 이미 열려 있는 부서인지. 문서를 보지 않음",
+    ("rag_api/accounts/dept_access.py", "locked.row['dept_code'] in new"): "더하려는 겸직이 주 부서인지. 문서를 보지 않음",
+    ("rag_api/accounts/dept_access.py", "code not in before"): "이미 있는 겸직인지. 문서를 보지 않음",
+    ("rag_api/accounts/dept_access.py", "code not in body.remove"): "뺄 겸직인지. 문서를 보지 않음",
+    ("rag_api/accounts/dept_access.py", "after == before"): "겸직이 바뀌는지. 문서를 보지 않음",
+    ("rag_api/knowledge_engine/conflict_priority.py", "base.isdisjoint({rule.dept_owner, *(rule.allowed_depts if rule.closed else ())})"): RULES,
+    ("rag_api/knowledge_engine/conflict_priority.py", "self.dept_owner not in self.allowed_depts"): RULES,
+    ("rag_shared/policy/protection.py", "set(a['allowed_depts']).isdisjoint(b['allowed_depts'])"): RULES,
     ("rag_api/auth/account_operations.py", "'\\x00' in data.dept_code"): SHAPE,
     ("rag_shared/source_header.py", 'k not in form'): SHAPE,
     ("rag_shared/source_header.py", "line.partition(':')[0].strip() not in given"): SHAPE,
@@ -58,22 +74,30 @@ ALLOWED = {
     ("rag_pipeline/ingestion.py", "set(meta['allowed_depts']) != set(existing.allowed_depts)"): SAME,
     ("rag_pipeline/restore_request.py", "(doc['current_version_id'], doc['security_level'], sorted(doc['allowed_depts']), doc['is_discoverable'], current['effective_to'] if current else None)"
      " != (self.current_id, self.security_level, sorted(self.allowed_depts), self.is_discoverable, self.current_end)"): SAME,
+    ("rag_pipeline/batch_import.py", "(document['allowed_depts'], document['security_level']) == (depts, security_level({'allowed_depts': depts}))"): SAME,
     ("rag_shared/term_overlap.py", "allowed_depts <@ $3::"): SAME,
     ("rag_shared/term_overlap.py", "allowed_depts @> $3::"): SAME,
-    ("rag_api/settings/ontology_admin.py", "d not in active"): REAL,
     ("rag_pipeline/pack_knowledge.py", "used - known"): REAL,
     ("rag_pipeline/pack_knowledge.py", "{code for row in owned for code in (row['dept_owner'], *row['allowed_depts'])} - WHOLE.keys()"): REAL,
     ("rag_pipeline/pack_knowledge_input.py", "{code for row in (*(doc.meta for doc in docs), *concepts) for code in (row['dept_owner'], *row['allowed_depts'])} - WHOLE.keys()"): REAL,
     ("rag_shared/source_check.py", "d not in departments"): REAL,
     ("rag_shared/db_contract_v24.py", "array_position(accepted_allowed_depts"): GUARD,
     ("rag_shared/policy_settings/__init__.py", "import reader"): "요청에 고정한 설정으로 범위를 만드는 `request_reader`. 여기뿐이어야 함",
-    ("rag_shared/policy_settings/roles.py", ".grade_a"): "저장할 역할의 A급 칸이 받을 수 있는 값인지, 다른 부서 A급이 열리는 역할인지. 사람의 범위는 만들지 않음",
+    ("rag_shared/policy_settings/roles.py", ".grade_a"): "저장할 역할의 A급 칸이 받을 수 있는 값인지, 다른 부서나 겸직 부서의 A급이 열리는 역할인지. 사람의 범위는 만들지 않음",
     ("rag_shared/concept_access.py", "import Viewer"): TYPE,
     ("rag_api/knowledge_engine/acl.py", "import Viewer"): TYPE,
     ("rag_api/feedback/review.py", "import Viewer"): TYPE,
+    ("rag_pipeline/builder_upload.py", "import Viewer"): TYPE,
     ("rag_api/search/archive.py", "import Viewer"): TYPE,
     ("rag_api/documents/admin/access.py", "import Viewer"): TYPE,
     ("rag_shared/concept_access.py", ".any_type"): "출처 문서가 없는 용어: 종류가 없어 부서와 A급만 봄",
+    ("rag_api/knowledge/tasks.py", "import Viewer"): TYPE,
+    ("rag_pipeline/intake_models.py", "import Viewer"): TYPE,
+    ("rag_pipeline/worker.py", "import Viewer"): TYPE,
+    ("rag_pipeline/conflict_check.py", "import Viewer"): TYPE,
+    ("rag_api/knowledge/candidate_lines.py", "import Viewer"): TYPE,
+    ("rag_shared/policy/protection_sql.py", "allowed_depts && $?::"): "그 부서가 이미 그 문서를 보는지(추천). 요청자를 보지 않고, 무엇을 추천했는지는 알리지 않음",
+    ("rag_api/knowledge/departments.py", "body.dept_code in WHOLE"): "부서 코드로 쓸 수 없는 이름인지",
     ("rag_api/knowledge_engine/acl.py", ".among"): "참고 사례를 빼고 찾을 때 SQL 을 짧게 함. 뺀 종류는 옆의 조건이 막아 넓어지지 않음",
     ("rag_api/knowledge_engine/acl.py", "doc_type = ANY"): "찾기의 종류 필터. 보기 조건 위에 좁히기만 함",
     ("rag_shared/policy/permission_sql.py", "doc_type = ANY"): "권한 규칙의 종류. 볼 수 있는지는 `view_sql` 이 따로 봄",
@@ -88,7 +112,7 @@ SQL = re.compile(rf"allowed_depts{CAST}\s*\)*{CAST}\s*(?:&&|@>|<@)[^A-Z]{{0,20}}
                  rf"|\S+\s*(?:=|<>|!=)\s*(?:ANY|ALL|SOME)\s*\(+\s*[\w.$]*allowed_depts{CAST}\s*\)|(?:unnest|array_positions?)\s*\(+\s*[\w.$]*allowed_depts", re.I)
 
 KINDS = re.compile(rf"doc_type{CAST}\s*\)*{CAST}\s*(?:(?:=|<>|!=)\s*(?:ANY|ALL|SOME)|(?:NOT\s+)?IN)\b", re.I)
-MODULE, MAKES, RANGE = "document_view", {"viewer", "reader", "Viewer", "EVERY_DEPT", "Group", "*"}, {"any_dept", "any_type", "among", "every_dept", "groups", "grade_a"}
+MODULE, MAKES, RANGE = "document_view", {"viewer", "reader", "Viewer", "EVERY_DEPT", "Group", "*"}, {"any_dept", "any_type", "among", "every_dept", "groups", "grade_a", "granted_depts", "reads", "lent"}
 
 
 def _may_hand_on(n: ast.ImportFrom) -> bool:
@@ -232,6 +256,7 @@ def test_asking_or_passing_the_values_on_is_not_a_check(body):
     "from rag_shared.policy.document_view import *", "from .document_view import viewer", "from rag_shared.policy.document_view import EVERY_DEPT",
     "def f(who):\n    return view_sql(who.view.any_dept())", "def f(who, doc):\n    return can_view(who.view.any_type(), doc)", "widen = Viewer.any_dept",
     "def f(who, doc):\n    return any(doc['doc_type'] in (g.doc_types or ()) for g in who.view.groups)", "def f(who, depts):\n    return replace(who.view, grade_a=depts)",
+    "def f(who, doc):\n    return can_view(who.reads, doc)", "def f(v):\n    return v.lent", "def f(ctx):\n    return list(ctx.granted_depts)",
     "def f():\n    return 'SELECT 1 FROM document d WHERE d.doc_type = ANY($1)'", "def f():\n    return 'WHERE (d.doc_type)::text <> ALL($1)'", "def f():\n    return 'WHERE d.doc_type NOT IN ($1)'",
 ])
 def test_a_range_made_or_widened_outside_the_request_is_caught(source):

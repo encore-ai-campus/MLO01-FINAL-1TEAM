@@ -10,7 +10,6 @@
 """
 from collections.abc import Collection
 from dataclasses import dataclass, field
-from typing import get_args
 from uuid import UUID
 
 from rag_api.auth.context import AuthContext
@@ -32,20 +31,22 @@ from rag_shared.concept_input import ConceptCreateRequest, ConceptLevel, cleaned
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader, view_sql
-from rag_shared.source_check import COMMON_DEPT, WHOLE
+from rag_shared.source_check import COMMON_DEPT, WHOLE, added_depts
 from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.sql import Sql, render
 from rag_shared.term_overlap import find_overlap
 
-# {visible} = 요청자가 볼 수 있는 문서(`document_view.view_sql(who.view, "d")`). 문서는 ID · 등급 · 허용 부서 · 종류만 읽음.
+# {visible} = 요청자가 볼 수 있는 문서(`docs_sql`). 문서는 ID · 등급 · 허용 부서 · 종류만 읽음.
 # 출처 문서의 등급 · 부서 · 종류(source_*, 사전 후보의 열람 범위용, `Concept` 응답에 없음)는 개념과 같은 문장에서 읽음(사이에 바뀐 값이 섞이지 않게)
 ADMIN_CONCEPTS_SQL = """
 SELECT c.concept_id, c.canonical_term, c.synonyms, c.description, c.term_type,
        coalesce(c.dept_owner, {common}) AS dept_owner, c.related_doc_ids AS stored_related_doc_ids,
        ARRAY(SELECT r.doc_id FROM unnest(c.related_doc_ids) WITH ORDINALITY AS r(doc_id, n)
              WHERE NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id = r.doc_id AND NOT {visible}) ORDER BY r.n) AS related_doc_ids,
+       ARRAY(SELECT r.doc_id FROM unnest(c.related_doc_ids) WITH ORDINALITY AS r(doc_id, n)
+             WHERE EXISTS (SELECT 1 FROM document d WHERE d.doc_id = r.doc_id AND {visible} AND NOT {open}) ORDER BY r.n) AS restricted_doc_ids,
        c.knowledge_pack, c.security_level, c.allowed_depts, c.status, c.is_active, c.source_type, c.source_doc_id, c.dict_version,
        s.security_level AS source_security_level, s.allowed_depts AS source_allowed_depts, s.doc_type AS source_doc_type
 FROM ontology_concept c
@@ -64,7 +65,6 @@ SELECT dict_version FROM ontology_concept WHERE status = 'approved' AND is_activ
 GROUP BY dict_version ORDER BY count(*) DESC, dict_version DESC LIMIT 1
 """
 WHOLE_DEPTS = {level: [dept] for dept, level in WHOLE.items()}  # 서버가 채우는 열람 값(명세 3.2 3번, 등급 짝 계약 값)
-DEPT_SCOPED = frozenset(get_args(ConceptLevel)) - set(WHOLE_DEPTS)  # 열람 값이 부서 코드인 사전 등급(B)
 ACL_FIELDS = ("security_level", "allowed_depts")
 SOURCE_FIELDS = ("source_type", "source_doc_id")  # 추가 때만 받는 출처(후보 승인)
 TERM_FIELDS = {"canonical_term", "synonyms", *ACL_FIELDS}
@@ -93,10 +93,16 @@ class Edit:
         return self.who.ctx
 
 
+def docs_sql(who: Reader) -> Sql:
+    """관리 화면에서 요청자가 볼 수 있는 문서 `d`."""
+    return view_sql(who.view, "d")
+
+
 async def _concepts(conn, who: Reader, filters: Sql, *, lock: bool = False) -> list[dict]:
     """사전 화면(편집 · 변경 요청)에서 이 사람이 볼 수 있는 개념."""
+    visible = docs_sql(who)
     sql, args = render(
-        ADMIN_CONCEPTS_SQL, common=COMMON_DEPT, visible=view_sql(who.view, "d"),
+        ADMIN_CONCEPTS_SQL, common=COMMON_DEPT, visible=visible, open=visible,
         concept_visible=concept_view_sql(who.view, "c.security_level", "c.allowed_depts", "s.doc_type"),
         filters=filters, lock=Sql(" FOR UPDATE OF c" if lock else ""),
     )
@@ -145,9 +151,10 @@ def _acl(level: str, depts: list[str] | None, sent: set[str]) -> list[str]:
     return deduped
 
 
-async def _check_depts(conn, row: dict, sent: set[str]) -> None:
-    owner = [row["dept_owner"]] if "dept_owner" in sent else []
-    depts = row["allowed_depts"] if row["security_level"] in DEPT_SCOPED and sent & set(ACL_FIELDS) else []
+async def _check_depts(conn, current: dict, row: dict) -> None:
+    """새로 더하는 부서만 켜져 있는지 봄(문서의 열람 부서와 같음)."""
+    owner = [row["dept_owner"]] if row["dept_owner"] != current.get("dept_owner") else []
+    depts = added_depts(row["allowed_depts"] or (), current["allowed_depts"] or ())
     active = await dept_store.active_codes(conn, [*owner, *depts]) if owner or depts else set()
     if any(d not in active for d in owner):
         raise invalid("dept_owner", "있는 부서 코드가 아닙니다.")
@@ -181,7 +188,7 @@ async def _resolve(conn, who: Reader, current: dict, sent: dict) -> dict:
             raise invalid("allowed_depts", "본인이 열람할 수 없는 범위의 개념은 저장할 수 없습니다.")
     if names & {"canonical_term", "synonyms"}:
         row["synonyms"] = [s for s in row["synonyms"] if s != row["canonical_term"]]
-    await _check_depts(conn, row, names)
+    await _check_depts(conn, current, row)
     if "related_doc_ids" in names:
         hidden = [d for d in current["stored_related_doc_ids"] if d not in current["related_doc_ids"]]
         row["related_doc_ids"] = await _related(conn, who, row["related_doc_ids"], hidden)
@@ -203,10 +210,10 @@ def create_fields(edit: Edit, body: ConceptCreateRequest) -> dict:
     return sent | {name: value for name, value in edit.policy.create_defaults.model_dump().items() if name not in body.model_fields_set}
 
 
-async def insert_concept(conn, edit: Edit, sent: dict) -> dict:
-    """호출한 쪽 트랜잭션 안의 추가. `sent` 에 `source_type` · `source_doc_id` 가 있으면 그 값(후보 승인), 없으면 manual."""
+async def insert_concept(conn, edit: Edit, sent: dict, had: list[str] | None = None) -> dict:
+    """호출한 쪽 트랜잭션 안의 추가. `sent` 에 `source_type` · `source_doc_id` 가 있으면 그 값(후보 승인), 없으면 manual. `had` 는 출처 문서가 이미 열려 있는 부서."""
     await lock_dictionary(conn, shared=False)
-    row = await _resolve(conn, edit.who, NEW_CONCEPT, sent)  # 번호 겹침보다 먼저: 틀린 값으로 못 보는 용어의 번호를 물어보지 못하게
+    row = await _resolve(conn, edit.who, NEW_CONCEPT | {"allowed_depts": had}, sent)  # 번호 겹침보다 먼저: 틀린 값으로 못 보는 용어의 번호를 물어보지 못하게
     if await conn.fetchval("SELECT EXISTS (SELECT 1 FROM ontology_concept WHERE concept_id = $1)", sent["concept_id"]):
         raise _conflict("CONCEPT_EXISTS", "이미 있는 개념 ID 입니다(회수한 개념 포함).")
     stored = {name: row[name] for name in ("concept_id", *EDITABLE)}

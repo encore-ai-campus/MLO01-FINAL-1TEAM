@@ -146,6 +146,13 @@ class StoredVersion:
 
 
 @dataclass(frozen=True)
+class Removal:
+    """그 판이 저장소에 없음. `marker` 는 지운 흔적(S3 의 삭제 표시)의 판 ID, 흔적이 없으면 None."""
+
+    marker: str | None = None
+
+
+@dataclass(frozen=True)
 class OpenedVersion:
     stored: StoredVersion
     read: Callable[..., bytes]
@@ -186,6 +193,14 @@ class Storage(ABC):
     def scan(self, folder: str = "", *, with_leftovers: bool = False) -> Iterator[StoredVersion]:
         """`folder`(빈 글이거나 / 로 끝남) 아래의 모든 이름의 모든 판. 한 이름의 판은 이어서, 새것부터.
         `with_leftovers` 는 남김없이 지울 때: 지운 표시와 쓰다 만 것도."""
+
+    def live(self) -> Iterator[StoredVersion]:
+        """지금 지워지지 않은 판 모두. 지운 흔적을 남기지 않는 저장소는 있는 것이 곧 지워지지 않은 것."""
+        return self.scan()
+
+    def removed(self, key: str, version_id: str) -> Removal | None:
+        """그 판이 없으면 `Removal`, 있으면 None. 목록이 아니라 그 판을 직접 물음. 알 수 없으면(자리가 안 보임도) `StorageError`."""
+        return None if self.find(key, version_id) else Removal()
 
     @abstractmethod
     def delete(self, versions: Sequence[StoredVersion]) -> None:

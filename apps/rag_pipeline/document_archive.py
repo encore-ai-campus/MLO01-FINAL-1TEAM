@@ -8,10 +8,12 @@ from pydantic import ValidationError
 
 from rag_pipeline.chunk_history import purgeable_archived_predicate, read_retention, retention_args
 from rag_pipeline.config import DEFAULT_ARCHIVE_IO_TIMEOUT_S
+from rag_pipeline.periodic import Failure, repeat
 from rag_pipeline.reconcile import RECONCILE_PERIOD_S
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock, connection_lost
 from rag_pipeline.storage import ArchiveStore, archive_key, storage_error_name
 from rag_shared import metrics
+from rag_shared.account_state import run_to_finish
 from rag_shared.chunking import archive_json
 
 log = logging.getLogger(__name__)
@@ -96,7 +98,7 @@ async def archive_version(conn, archive_store: ArchiveStore, doc_id, version_id,
         digest = hashlib.sha256(data).hexdigest()
         try:
             async with asyncio.timeout(io_timeout):
-                ref = await asyncio.to_thread(archive_store.put_once, version_id, data, digest)
+                ref = await run_to_finish(archive_store.put_once, version_id, data, digest)
         except (Exception, asyncio.CancelledError):
             _put_unknown(version_id, key)
             raise
@@ -176,9 +178,5 @@ async def reconcile_archives(pool, archive_store: ArchiveStore, *, timeout_s: fl
 
 async def watch_archives(pool, archive_store: ArchiveStore, *, period_s: float | None = None, timeout_s: float | None = None):
     kwargs = {"timeout_s": timeout_s} if timeout_s is not None else {}
-    while True:
-        await asyncio.sleep(RECONCILE_PERIOD_S if period_s is None else period_s)
-        try:
-            await reconcile_archives(pool, archive_store, **kwargs)
-        except Exception as exc:
-            log.warning("청크 보관 대조 실패", extra={"event": "archive.json_failed", "code": storage_error_name(exc)})
+    await repeat(RECONCILE_PERIOD_S if period_s is None else period_s, lambda: reconcile_archives(pool, archive_store, **kwargs),
+                 Failure(log, "청크 보관 대조 실패", "archive.json_failed"))

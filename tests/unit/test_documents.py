@@ -19,6 +19,7 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
 from rag_api.documents import service
 from rag_api.documents.service import parse_chunk_id
+from rag_api.knowledge_engine.conflict_priority import Pair, Side
 from rag_api.knowledge_engine.types import GraphItem
 from rag_api import main
 from rag_api.main import create_app
@@ -63,6 +64,8 @@ class Pool:
     async def fetch(self, sql, *args):
         self.sqls.append(sql)
         self.args.append(args)
+        if "FROM knowledge_assertion ka JOIN law_reference" in sql:  # 본문이 가리키는 법령
+            return []
         assert "FROM document d" in sql and "{" not in sql  # 문서를 읽는 SQL 은 모두 조각이 채워진 채로
         return self.versions
 
@@ -76,11 +79,18 @@ class Pool:
 
     @asynccontextmanager
     async def acquire(self):
-        if self.audit_fail:
-            raise ConnectionError("감사 DB 없음")
         yield self
 
+    @asynccontextmanager
+    async def transaction(self, **_):
+        yield
+
+    async def execute(self, sql):
+        assert sql.startswith("SET LOCAL statement_timeout")
+
     async def fetchval(self, sql, *args):
+        if self.audit_fail:
+            raise ConnectionError("감사 DB 없음")
         self.audit.append(args)
         return uuid.uuid4()
 
@@ -394,21 +404,21 @@ def test_body_has_no_version_header():
     assert r.body == "# 제목\n본문" and "allowed_depts" not in r.model_dump_json()
 
 
-def test_workflow_only_with_current_view():
+def test_workflow_is_todays_graph_for_every_version():
     cur, old = version("v2.0", True), version("v1.0")
     graph = {"workflow_name": "시험 절차", "current_step": 2,
              "prev_steps": [{"step": 1, "doc_id": "P", "title": "앞", "dept_code": "FIN", "is_active": True, "source_doc_id": "D"}],
              "next_steps": [{"step": 3, "doc_id": "N", "title": "뒤", "dept_code": "FIN", "is_active": False, "source_doc_id": "D",
                              "required_form_id": "F"}],
-             "conflicts": [{"source_doc_id": "D", "target_doc_id": "X", "target_title": "상대", "clause_pair": "제1조 ↔ 제1조",
-                            "priority_rule": "규칙", "target_dept_owner": "HR"}]}
+             "conflicts": [Pair((Side("D", "문서", "COMMON", "C", ("ALL_EMP",)), Side("X", "상대", "HR", "C", ("ALL_EMP",))), ("제1조", "제2조"))]}
     engine = Engine(graph)
     r = view(Pool([cur, old], body_for(cur, old)), engine=engine)
     assert engine.calls == [["D"]] and r.workflow.workflow_name == "시험 절차" and r.workflow.next_steps[0].required_form_id == "F"
-    assert r.workflow.prev_steps[0].required_form_id is None and r.workflow.conflicts[0].target_doc_id == "X"
-    assert "target_dept_owner" not in r.model_dump_json()  # 엔진 안쪽 키는 내지 않음(03B 와 같음)
+    assert r.workflow.prev_steps[0].required_form_id is None and [c.model_dump() for c in r.workflow.conflicts] == [
+        {"source_doc_id": "D", "target_doc_id": "X", "target_title": "상대", "clause_pair": "제1조 ↔ 제2조",
+         "priority_rule": "「상대」(인사·노무 소관)의 기준을 우선 적용합니다.", "priority_doc_id": "X"}]  # 답변의 카드와 같은 모양
     engine = Engine(graph)
-    assert view(Pool([cur, old], body_for(cur, old)), engine=engine, doc_version="v1.0").workflow is None and engine.calls == []
+    assert view(Pool([cur, old], body_for(cur, old)), engine=engine, doc_version="v1.0").workflow == r.workflow and engine.calls == [["D"]]
     assert view(Pool([cur], body_for(cur)), engine=Engine(None)).workflow is None  # 그래프 없는 문서
 
 
@@ -510,7 +520,7 @@ def test_department_label_of_active_pack_wins_in_403():
 
 async def _deny_with(departments):
     with pytest.raises(ApiError) as e:
-        await service._deny(Pool(denied=denied()), default_reader(FIN), dataclasses.replace(DISPLAY, departments=departments), "HR-1", None, "doc-test", None, TODAY)
+        await service._deny(service.Visit(Pool(denied=denied()), default_reader(FIN), dataclasses.replace(DISPLAY, departments=departments), "doc-test", None, TODAY), "HR-1", None)
     await later.drain()
     return e.value
 

@@ -9,6 +9,7 @@ DECLARE
     review_update boolean;
     document_review boolean;
     upload_formats boolean;
+    intake_read boolean;
     version text;
     broken text;
     audit_guard text;
@@ -117,7 +118,18 @@ DECLARE
          "setting_functions": ["public.fn_check_setting_candidate_extraction(jsonb)"]},
         {"version": "20261230_02"},
         {"version": "20261231_01"},
-        {"version": "20261231_02", "definers": {"public.fn_deactivate_expired_accounts()": true}}
+        {"version": "20261231_02", "definers": {"public.fn_deactivate_expired_accounts()": true}},
+        {"version": "20261231_03"},
+        {"version": "20261231_04", "setting_checks": ["dept_grants"],
+         "setting_functions": ["public.fn_check_setting_dept_grants(jsonb)"]},
+        {"version": "20261231_05", "audit_guard": "1027657628b7dc086d75412cdfee488459992d9b05c472cfc9a83f459b8c5553",
+         "setting_checks": ["document_conflicts"],
+         "setting_functions": ["public.fn_check_setting_document_conflicts(jsonb)"]},
+        {"version": "20261231_06", "audit_guard": "39dda070ca13c9c0752c48316e2ea4d00bcc3a2aa8ce7bc5827e37bf84d9ee3b",
+         "setting_checks": ["auto_classify", "builder_limits", "original_reconcile"],
+         "setting_functions": ["public.fn_check_setting_auto_classify(jsonb)",
+            "public.fn_check_setting_builder_limits(jsonb)", "public.fn_check_setting_original_reconcile(jsonb)"]},
+        {"version": "20261231_07"}
     ]$increments$;
 BEGIN
     IF to_regclass('db_release.migration_history') IS NOT NULL THEN
@@ -141,6 +153,7 @@ BEGIN
     review_update := '20261209_01' = ANY(applied);
     document_review := '20261210_01' = ANY(applied);
     upload_formats := '20261226_01' = ANY(applied);
+    intake_read := '20261231_03' = ANY(applied);
     IF current_database() <> 'rag_v21_teamdev'
        OR current_setting('server_version_num')::int / 10000 <> 17
        OR EXISTS (
@@ -468,6 +481,14 @@ BEGIN
         ) OR (review_update AND (SELECT relowner FROM pg_class WHERE oid='public.review_task'::regclass)
                               <> 'rag_db_migrator'::regrole) THEN
             RAISE EXCEPTION 'review_task UPDATE grants do not match the migration history';
+        END IF;
+        IF has_table_privilege('rag_app','public.document_intake','SELECT') OR EXISTS (
+            SELECT FROM pg_attribute a
+            WHERE a.attrelid='public.document_intake'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+              AND has_column_privilege('rag_app',a.attrelid,a.attnum,'SELECT') IS DISTINCT FROM
+                  (intake_read AND a.attname IN ('intake_id','kind','via','source_type','source_format','trace_id','created_at'))
+        ) THEN
+            RAISE EXCEPTION 'document_intake read grants do not match the migration history';
         END IF;
     END IF;
 

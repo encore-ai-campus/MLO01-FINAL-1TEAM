@@ -13,8 +13,10 @@ from rag_shared.policy_settings import DEFAULTS
 HEAD, LEAD = {"name": "본부장", "grade_a": ["own_dept", "FIN"]}, {"name": "팀장", "grade_a": ["own_dept"]}
 MADE = roles_with(DIVISION_HEAD=HEAD, TEAM_LEAD=LEAD)
 HR_MANAGER = {"roles": ["DEPT_MANAGER"], "depts": ["HR"]}
-DEFAULT_RULES = {"rules": [{"who": HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE", "DEPT_MANAGER"]},
-                           {"who": HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE"], "actions": ["set_end_date"]}]}
+DEFAULT_RULES = {"rules": [{"who": HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE", "DEPT_MANAGER"], "actions": ["change_role", "set_extra_depts"]},
+                           {"who": HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE"], "actions": ["set_end_date", "grant_dept"]}]}
+# 역할 바꾸기와 계정 일을 시스템 관리자에게 다시 준 회사
+GIVEN_BACK = {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"], "actions": ["change_role", "set_end_date", "reactivate", "deactivate", "set_extra_depts", "grant_dept"]}, *DEFAULT_RULES["rules"]]}
 RULES = {"기본": DEFAULT_RULES, "0줄": {"rules": []}, "회사": {"rules": [{"who": {"roles": ["TEAM_LEAD"]}, "roles": ["EMPLOYEE", "TEAM_LEAD"]}, {"who": {"roles": ["ADMIN"]}, "roles": ["NEW_HIRE", "ADMIN"]}]},
          "일을 옮김": {"rules": [{"who": {"roles": ["ADMIN", "TEAM_LEAD", "DEPT_MANAGER"]}, "roles": ["*"]}]}}
 WORKS = ["change_a_access", "edit_permissions"]
@@ -98,10 +100,10 @@ def test_someone_who_only_edits_permissions_does_not_make_an_administrator(monke
 
 
 def test_an_administrator_whose_works_were_moved_does_not_hand_them_out(monkeypatch):
-    """일 셋을 다른 역할로 옮긴 회사: 시스템 관리자는 그 역할을 동료에게 주지도 거두지도 못함. 대표이사는 됨."""
+    """일 셋을 다른 역할로 옮긴 회사: 시스템 관리자는 그 역할을 동료에게 주지도 거두지도 못함. 전사 관리자는 됨."""
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await only(owner, client, roles=MOVED, account_permissions={"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"]}]})
+            await only(owner, client, roles=MOVED, account_permissions=GIVEN_BACK)
             for name, role in (("company_admin", "company_admin"), ("admin", "admin"), ("peer", "employee"), ("lead", "team_lead")):
                 await add(owner, name, role)
             assert code(*await change(client, "admin", "peer", "TEAM_LEAD")) == code(*await change(client, "admin", "lead", "EMPLOYEE")) == "ROLE_REQUIRED"
@@ -150,16 +152,22 @@ def test_the_cursor_of_a_person_the_asker_cannot_see_is_an_unknown_one(monkeypat
     asyncio.run(run())
 
 
-def test_by_default_only_hr_manager_and_company_admin_change_roles(monkeypatch):
-    """결정 18(12-31 사용자, #237 검토 4): 시스템 관리자는 전사 관리자가 있으면 역할 바꾸기 403, 인사팀장은 사원·신입·부서 관리자 사이에서 됨, 시스템 관리자·전사 관리자는 전사 관리자만."""
+def test_by_default_appointments_belong_to_the_hr_manager_and_not_to_the_administrator(monkeypatch):
+    """시스템 관리자의 역할을 주고 거두는 것은 전사 관리자뿐. 회사가 다시 주면 시스템 관리자도 함."""
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            for name, role, dept in (("company_admin", "company_admin", "EXEC"), ("admin", "admin", "HR"), ("hr_mgr", "dept_manager", "HR"), ("peer", "employee", "FIN")):
-                await add(owner, name, role, dept)
-            assert [code(*await change(client, "admin", "peer", role)) for role in ("DEPT_MANAGER", "ADMIN", "EMPLOYEE")] == ["ROLE_REQUIRED"] * 3
-            assert [code(*await change(client, "hr_mgr", "peer", role)) for role in ("DEPT_MANAGER", "NEW_HIRE", "EMPLOYEE")] == ["ok"] * 3
-            assert code(*await change(client, "hr_mgr", "peer", "ADMIN")) == code(*await change(client, "hr_mgr", "admin", "EMPLOYEE")) == "ROLE_REQUIRED"
-            assert code(*await change(client, "company_admin", "peer", "ADMIN")) == code(*await change(client, "company_admin", "peer", "EMPLOYEE")) == "ok"
+            await only(owner, client)
+            for name, role in (("company_admin", "company_admin"), ("admin", "admin"), ("admin2", "admin"), ("hr", "dept_manager"), ("peer", "employee")):
+                await add(owner, name, role)
+            below = ("DEPT_MANAGER", "NEW_HIRE", "EMPLOYEE")
+            for role in (*below, "ADMIN", "COMPANY_ADMIN"):
+                assert code(*await change(client, "admin", "peer", role)) == "ROLE_REQUIRED", role
+            assert [code(*await change(client, "hr", "peer", role)) for role in below] == ["ok"] * 3
+            assert code(*await change(client, "hr", "peer", "ADMIN")) == code(*await change(client, "hr", "admin2", "EMPLOYEE")) == code(*await change(client, "admin", "admin2", "EMPLOYEE")) == "ROLE_REQUIRED"
+            assert [code(*await change(client, "company_admin", who, role)) for who, role in (("peer", "ADMIN"), ("peer", "EMPLOYEE"), ("admin2", "EMPLOYEE"))] == ["ok"] * 3
+            assert code(*await change(client, "company_admin", "admin", "EMPLOYEE")) == "LAST_HOLDER"
+            assert (await put(client, "company_admin", "account_permissions", GIVEN_BACK))[0] == 200
+            assert [code(*await change(client, "admin", "peer", role)) for role in ("DEPT_MANAGER", "ADMIN", "EMPLOYEE")] == ["ok"] * 3
     asyncio.run(run())
 
 
@@ -188,8 +196,8 @@ def test_a_change_holds_from_the_next_request_and_leaves_one_line(monkeypatch):
             await add(owner, "staff", "employee", "FIN")
             assert (await client.get("/admin/v1/documents", headers={"x-actor": "staff"})).status_code == 403
             status, body = await change(client, "company_admin", "staff", "DEPT_MANAGER", reason="승진 010-1234-5678")
-            assert (status, body) == (200, {"user_id": str(uid("staff")), "name": "role-staff", "dept_code": "FIN", "extra_depts": [], "role": "DEPT_MANAGER", "role_name": "부서 관리자",
-                                              "status": "ACTIVE", "access_end_date": None, "can": ["change_role", "set_end_date"], "personal_data_removal_on": None})
+            assert (status, body) == (200, {"user_id": str(uid("staff")), "name": "role-staff", "dept_code": "FIN", "extra_depts": [], "dept_grants": [], "role": "DEPT_MANAGER", "role_name": "부서 관리자",
+                                              "status": "ACTIVE", "access_end_date": None, "can": ["change_role", "set_end_date", "deactivate", "set_extra_depts", "grant_dept"], "extra_a_blocked": False, "personal_data_removal_on": None})
             assert (await client.get("/admin/v1/documents", headers={"x-actor": "staff"})).status_code == 200
             assert (await change(client, "company_admin", "staff", "DEPT_MANAGER"))[0] == 200  # 같은 역할은 바꾸지 않고 감사도 없음
             [line] = await audits(owner, "role_dept_change")
@@ -233,7 +241,7 @@ def test_the_list_shows_only_the_people_whose_role_can_change(monkeypatch):
             names, body = await found("c-mgr")
             assert names == ["a-staff", "b-new", "c-mgr"] and body["total"] == 3 and body["next_cursor"] is None
             assert body["assignable_roles"] == [{"role": "DEPT_MANAGER", "name": "부서 관리자"}, {"role": "EMPLOYEE", "name": "사원"}, {"role": "NEW_HIRE", "name": "신입"}]
-            assert set(body["accounts"][0]) == {"user_id", "name", "dept_code", "extra_depts", "role", "role_name", "status", "access_end_date", "can", "personal_data_removal_on"}
+            assert set(body["accounts"][0]) == {"user_id", "name", "dept_code", "extra_depts", "dept_grants", "role", "role_name", "status", "access_end_date", "can", "extra_a_blocked", "personal_data_removal_on"}
             names, body = await found("d-admin")  # 전사 관리자가 없어 한 명을 정할 수 있음
             assert names == ["a-staff", "b-new", "c-mgr", "d-admin", "e-lead"] and "COMPANY_ADMIN" in {r["role"] for r in body["assignable_roles"]}
             assert (await client.get("/api/v1/ui/context", headers={"x-actor": "d-admin"})).json()["workflow_capabilities"]["can_change_roles"] is True
@@ -266,7 +274,7 @@ def test_the_list_shows_only_the_people_whose_role_can_change(monkeypatch):
 def test_two_people_demoting_each_other_leave_one(monkeypatch, role):
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await only(owner, client, account_permissions={"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"]}]})
+            await only(owner, client, account_permissions=GIVEN_BACK)
             for round_ in range(5):
                 a, b = f"a{round_}", f"b{round_}"
                 await add(owner, a, role)
@@ -278,15 +286,19 @@ def test_two_people_demoting_each_other_leave_one(monkeypatch, role):
     asyncio.run(run())
 
 
-def test_only_one_first_chief_is_named(monkeypatch):
+@pytest.mark.parametrize("rules", ["0줄", "기본"])
+def test_only_one_first_chief_is_named(monkeypatch, rules):
+    """전사 관리자가 없을 때만 시스템 관리자가 한 명을 정함. 역할 바꾸기가 없는 기본값에서도 되고, 정한 뒤에는 닫힘."""
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await only(owner, client, account_permissions={"rules": []})
-            for name, role in (("admin1", "admin"), ("admin2", "admin"), ("x", "employee"), ("y", "dept_manager")):
+            await only(owner, client, account_permissions=RULES[rules])
+            for name, role in (("admin1", "admin"), ("admin2", "admin"), ("x", "employee"), ("y", "dept_manager"), ("z", "employee")):
                 await add(owner, name, role)
             answers = await asyncio.gather(change(client, "admin1", "x", "COMPANY_ADMIN"), change(client, "admin2", "y", "COMPANY_ADMIN"))
             assert sorted(code(*got) for got in answers) == ["ROLE_REQUIRED", "ok"], answers
             assert await owner.fetchval("SELECT count(*) FROM user_account WHERE role = 'company_admin' AND status = 'active'") == 1
+            for actor in ("admin1", "admin2"):
+                assert code(*await change(client, actor, "z", "COMPANY_ADMIN")) == code(*await change(client, actor, "z", "DEPT_MANAGER")) == "ROLE_REQUIRED"
     asyncio.run(run())
 
 

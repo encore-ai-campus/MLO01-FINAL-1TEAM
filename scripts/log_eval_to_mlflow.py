@@ -28,8 +28,11 @@ import httpx
 from eval_ragas import KST, REFERENCE_NOTE
 from mlflow_rest import Run, Server, connect
 
+from rag_shared.version_name import NAME_MAX
+
 UNKNOWN = "unknown"
-CODE = re.compile(r"[\w.:<>/()+\-=|,]{0,200}", re.ASCII)  # 문항 번호 · 문서 번호 · 해시 · 시각 · 모델 이름. 띄어 쓴 글과 한글은 걸림
+# 문항 번호 · 문서 번호 · 해시 · 시각 · 모델 이름. 띄어 쓴 글과 한글은 걸림. `@` 는 끝의 지문(`version_name.with_fingerprint`) 앞에서만: 메일 주소가 지나가지 않게
+CODE = re.compile(rf"(?=.{{0,{NAME_MAX}}}\Z)[\w.:<>/()+\-=|,]*(@[0-9a-f]{{16,64}})?", re.ASCII)
 # 아래 두 이름은 `snake` 로 꼴을 맞춘 뒤 견줌
 TEXT_KEYS = {"query", "question", "answer", "answer_text", "contexts", "reference", "expected_answer_points", "text"}
 # 접속 자리 · 계정 · 키가 드는 칸. 앞쪽은 이름 어디에 있어도, 뒤쪽은 끝에 올 때만(`embed_max_tokens`, 문항의 `key` 는 남김)
@@ -52,26 +55,27 @@ TAGS = {
 # 글자 값을 보내는 칸의 자리(설정에는 위의 태그도). `[]` 는 목록의 안, `*` 는 이름 하나. 평가 스크립트에 글자 칸을 더하면 여기에도 적음
 TEXT_FIELDS = {
     "retrieval": """
-        config.answer_evidence.checks[].piece config.answer_texts_sha config.embed_model config.graph_backend config.hnsw_max_scan_tuples config.ontology_expansion_mode
-        config.r3_mode config.settings_from
+        config.answer_evidence.checks[].piece config.answer_texts_sha config.embed_model config.embed_reference_sha256 config.graph_backend config.hnsw_max_scan_tuples
+        config.model_sha256 config.ontology_expansion_mode config.r3_mode config.settings_from config.view_rules_sha
         summary.today summary.unreachable[] summary.reachable_misses[] summary.acl_003.top_docs[] summary.acl_003.discoverable_hints[]
         summary.r3.missed[] summary.r3.wrong[] summary.r3.insufficient_evidence.missed[]
         summary.r3.acl_block.missed[] summary.r3.wrongly_blocked[]
         questions[].id questions[].category questions[].mode questions[].actor questions[].pack questions[].expected[]
         questions[].top_docs[] questions[].graph_top_docs[] questions[].discoverable_hints[]""",
     "qa": """
-        config.answer_evidence.checks[].piece config.answer_texts_sha config.settings_from config.today config.age_graph_name config.documents_sha config.egress_approval_revision config.embed_model config.generation_api
-        config.graph_backend config.llm_model config.llm_options_profile config.llm_provider config.llm_reasoning_effort config.llm_thinking
-        config.ontology_expansion_mode config.qa_rewrite_mode config.r3_mode config.request_options.reasoning_effort
-        config.request_options.thinking.type config.stage1_ref config.transfer_policy_status config.verify_long_interval_chapters
+        config.answer_evidence.checks[].piece config.answer_texts_sha config.settings_from config.today config.age_graph_name config.documents_sha config.egress_approval_revision
+        config.embed_model config.embed_reference_sha256 config.generation_api config.graph_backend config.llm_model config.llm_options_profile config.llm_provider
+        config.llm_reasoning_effort config.llm_thinking config.model_sha256 config.ontology_expansion_mode config.qa_rewrite_mode config.r3_mode config.request_options.reasoning_effort
+        config.request_options.thinking.type config.stage1_ref config.transfer_policy_status config.verify_long_interval_chapters config.view_rules_sha
         summary.must.r3_diff_from_stage1[] summary.case_status_blocked[] summary.fallback_codes[] summary.provider_validation.reason
         summary.no_answer_sentences.questions[].id summary.overlap.low[].id
         questions[].key questions[].kind questions[].id questions[].previous questions[].behavior questions[].result questions[].notices[]
         questions[].top5[][] questions[].sent[] questions[].evidence_docs[] questions[].evidence_chunks[] questions[].excerpt_docs[]
         questions[].cards[][] questions[].discoverable_docs[] questions[].hidden_cited[] questions[].leaks[] questions[].non_current[]
-        questions[].r1_dropped_expected[] questions[].llm.citations[][] questions[].llm.error questions[].llm.reason""",
+        questions[].r1_dropped_expected[] questions[].llm.citations[][] questions[].llm.error questions[].llm.reason
+        follow_ups[].key follow_ups[].id follow_ups[].previous follow_ups[].leaks[]""",
     "ragas": """
-        meta.embed_model meta.judge_model meta.judge_provider meta.judge_thinking meta.metrics[] meta.reference_basis meta.reference_note
+        meta.embed_model meta.judge_model meta.judge_provider meta.judge_thinking meta.metrics[] meta.model_sha256 meta.reference_basis meta.reference_note
         grade_a_or_unknown_excluded_ids[] low_scoring.*[].id low_scoring.*[].behavior
         items[].key items[].id items[].behavior items[].error""",
 }
@@ -230,7 +234,7 @@ def settings(kind: str, config: dict, name: str) -> tuple[dict[str, str], dict[s
     known = named((RENAMED.get(k, k), ",".join(map(str, v)) if isinstance(v, list) else str(v))
                   for k, v in flat(config) if v not in (None, "", []))
     if kind != "ragas":
-        if "vector_channel_enabled" in known:
+        if "vector_channel_enabled" in known and "channel_mode" not in known:  # 벡터만 잰 결과는 스스로 적음
             known["channel_mode"] = "hybrid" if known["vector_channel_enabled"] == "True" else "bm25"
         known = dict.fromkeys(SEARCH_PARAMS, UNKNOWN) | known
     tags = {k: known.get(k, UNKNOWN) for k in TAGS[kind]}

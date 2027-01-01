@@ -25,6 +25,9 @@ VIEW = {
     "사원":             ".... O.O. OO OO",
     "신입":             ".... O.O. OO OO",
     "겸직 사원":         ".... O.OO OO OO",
+    "한시 사원":         ".... O.OO OO OO",  # 재무팀을 한시로 받음: B급까지만(23차 121줄)
+    "한시 부서 관리자":    "O.O. O.OO OO OO",
+    "한시 부서 관리자(법무)": "O.O. OOO. OO OO",  # 소관이지만 안 열린 문서가 읽기로만 열림(19차 39줄: 관리는 열린 것만)
     "승인 전":          ".... .... .. OO",
     "비로그인":          ".... .... .. OO",
 }
@@ -41,14 +44,19 @@ WHAT = {
 }
 for _rows in WHAT.values():
     _rows["전사 관리자"] = EVERYTHING
-_ROLE = {"전사 관리자": "COMPANY_ADMIN", "시스템 관리자": "ADMIN", "부서 관리자": "DEPT_MANAGER", "겸직 부서 관리자": "DEPT_MANAGER", "사원": "EMPLOYEE", "신입": "NEW_HIRE", "겸직 사원": "EMPLOYEE", "승인 전": "EMPLOYEE"}
+_ROLE = {"전사 관리자": "COMPANY_ADMIN", "시스템 관리자": "ADMIN", "부서 관리자": "DEPT_MANAGER", "겸직 부서 관리자": "DEPT_MANAGER", "사원": "EMPLOYEE", "신입": "NEW_HIRE", "겸직 사원": "EMPLOYEE", "한시 사원": "EMPLOYEE", "한시 부서 관리자": "DEPT_MANAGER", "한시 부서 관리자(법무)": "DEPT_MANAGER", "승인 전": "EMPLOYEE"}
 
 
 def requester(who: str) -> AuthContext:
     if who == "비로그인":
         return AuthContext(principal_type="anonymous", active_pack="it_service", snapshot_at="2026-12-27T00:00:00+09:00")
     return AuthContext(principal_type="user", user_id=UUID(int=1), status="PENDING" if who == "승인 전" else "ACTIVE", role=_ROLE[who], dept_code="HR",
-                       extra_depts=["FIN"] if who.startswith("겸직") else [], active_pack="it_service", snapshot_at="2026-12-27T00:00:00+09:00")
+                       extra_depts=["FIN"] if who.startswith("겸직") else [], granted_depts=["LGL" if who.endswith("(법무)") else "FIN"] if who.startswith("한시") else [], active_pack="it_service", snapshot_at="2026-12-27T00:00:00+09:00")
+
+
+def does(rows: dict[str, str], who: str) -> str:
+    """하는 일의 줄. 한시로 받은 부서는 읽기에만 들어 하는 일은 받기 전과 같음."""
+    return rows.get(who.removeprefix("한시 ").removesuffix("(법무)"), NOTHING)
 
 
 def opened(row: str) -> set[tuple[str, str]]:

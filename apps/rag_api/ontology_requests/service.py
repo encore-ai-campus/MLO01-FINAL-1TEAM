@@ -28,7 +28,7 @@ from rag_api.ontology_requests.contracts import (
 )
 from rag_api.settings import ontology_admin
 from rag_api.settings.ontology_admin import WHOLE_DEPTS, Edit, _acl, _concepts, _pii
-from rag_api.settings.ontology_candidates import _shown, found_task, next_page, own_candidates
+from rag_api.settings.ontology_candidates import found_task, next_page, own_candidates, shown_candidate
 from rag_shared.concept_access import concept_in_view
 from rag_shared.concept_candidates import TASK_TYPES, candidate_key, request_scope
 from rag_shared.concept_input import cleaned, invalid
@@ -66,7 +66,7 @@ def _scope_visible(who: Reader, payload) -> bool:
 def _mine(who: Reader, task: dict) -> dict:
     """내 요청 한 줄. 요청 때 적어 둔 개념의 옛 값(`before`)은 그 개념의 지금 · 당시 범위를 모두 볼 수 있을 때만. 자기가 써낸 값(`values`)은 그대로."""
     raw = task["payload"]
-    shown, level = _shown(task, who), task["concept_level"]
+    shown, level = shown_candidate(task, who), task["concept_level"]
     can_now = level is not None and concept_in_view(who.view, level, task["concept_depts"], task["source_doc_type"])
     if not (can_now and _scope_visible(who, raw)):
         shown["payload"].pop("before", None)

@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import re
 
 import httpx
 import pytest
@@ -13,6 +14,7 @@ import test_eval_ragas
 import test_eval_retrieval
 from eval_ragas import REFERENCE_NOTE
 from rag_shared.llm import LLMFailed
+from rag_shared.version_name import with_fingerprint
 
 RETRIEVAL = {
     "config": {"rrf_k": 60, "expansion": False, "ontology_expansion_limit": 5, "vector_channel_enabled": True, "embed_model": "m",
@@ -82,6 +84,12 @@ def test_retrieval_uses_the_agreed_names_and_marks_what_is_missing(tmp_path, ser
     assert "db.internal" not in str(run) + str(saved)
 
 
+@pytest.mark.parametrize("config, mode", [({"vector_channel_enabled": True}, "hybrid"), ({"vector_channel_enabled": False}, "bm25"),
+                                          ({"vector_channel_enabled": True, "channel_mode": "vector"}, "vector"), ({"vector_channel_enabled": True, "channel_mode": None}, "hybrid")])
+def test_the_channels_a_result_was_measured_with_are_named(config, mode):
+    assert cmd.settings("retrieval", config, "x")[0]["channel_mode"] == mode
+
+
 def test_answers_and_their_judging_are_joined_by_the_answer_file(tmp_path, server):
     cmd.main([write(tmp_path / "qa.json", QA), write(tmp_path / "ragas.json", RAGAS)], transport=server)
     qa, ragas = server.runs.values()
@@ -106,7 +114,7 @@ def places(value, at=""):
     return {at} if isinstance(value, str) else set()
 
 
-def test_what_the_three_scripts_write_today_is_accepted(tmp_path, monkeypatch):
+def test_what_the_three_scripts_write_today_is_accepted(tmp_path, monkeypatch, server):
     """평가 스크립트의 시험이 남긴 결과를 그대로 읽음: 글자 칸을 새로 더하고 `TEXT_FIELDS` 에 적지 않으면 여기서 걸림."""
     tmp = {kind: tmp_path / kind for kind in ("retrieval", "qa", "ragas")}
     for path in tmp.values():
@@ -132,6 +140,19 @@ def test_what_the_three_scripts_write_today_is_accepted(tmp_path, monkeypatch):
     piece = {"config": {"answer_evidence": {"checks": [{"piece": "official_documents", "min": 1}]}}}
     blocked = {"summary": {"r3": {"acl_block": {"missed": ["GQA-ACL-001"]}, "wrongly_blocked": ["GQA-STD-008"]}}}
     assert cmd.Screen("qa").keep(piece) == piece and cmd.Screen("retrieval").keep(piece | blocked) == piece | blocked
+    # 서버가 만든 사전의 판(이름과 지문)이 그대로 MLflow 까지
+    cmd.main([str(tmp[kind] / "out.json") for kind in ("retrieval", "qa")], transport=server)
+    for kind, run in zip(("retrieval", "qa"), server.runs.values(), strict=True):
+        version = json.loads((tmp[kind] / "out.json").read_text(encoding="utf-8"))["config"]["dict_version"]
+        assert re.fullmatch(r"v1\.0@[0-9a-f]{32}", version) and run["tags"]["dict_version"] == run["params"]["dict_version"] == version
+
+
+@pytest.mark.parametrize("name, mark, taken", [("v2.1,v2.3", "a" * 32, True), ("v" * 500, "a" * 32, True), ("compatible/org/model-7b", "0123456789abcdef", True), ("v1", "a" * 64, True),
+                                               ("v1", "a" * 15, False), ("v1", "a" * 65, False), ("v1", "example.com", False), ("v1", "A" * 32, False)])
+def test_a_name_with_a_fingerprint_is_taken_and_anything_else_after_the_sign_is_not(name, mark, taken):
+    made = with_fingerprint(name, mark)
+    assert bool(cmd.CODE.fullmatch(made)) is taken and len(made) <= 200
+    assert not cmd.CODE.fullmatch(f"{made}@{mark}") and not cmd.CODE.fullmatch(f"{made}x") and not cmd.CODE.fullmatch(f"x{'v' * 200}@{mark}")
 
 
 def test_file_goes_where_the_server_says(tmp_path, server):
@@ -228,6 +249,7 @@ def test_what_the_server_would_refuse_or_lose_stops_before_sending(head, extra, 
     {"question": "Q"}, {"answer_text": "yes"}, {"contexts": []}, {"note": "법인카드"}, {"note": "due in 5 days"},
     {"note": "a\nb"}, {"note": "https://llm.internal/v1"}, {"note": "x" * 201}, {"정산 기한은 5일": 1}, {"Question": "Overtime"},
     {"note": "10.0.3.7"}, {"note": "10.0.3.7:5432"}, {"note": "llm.internal:8000/v1"}, {"note": "sk-ant-api03-AAAA"},
+    {"note": "kim@example.com"}, {"note": "kim@0123456789abcdef.com"},
     {"p50": {"llm.internal:8000": 1.0}}, {"answerText": "Yes"}, {"context": "Yes"}, {"note": "Yes"}, {"a": {"b": [{"c": "Yes"}]}},
     {"scores": ["Yes"]}, {"id": ["Yes"]}, {"id": {"note": "Yes"}}, {"id": "법인카드"}])
 def test_file_with_text_or_address_is_refused_without_repeating_it(extra, tmp_path, server):
@@ -239,7 +261,7 @@ def test_file_with_text_or_address_is_refused_without_repeating_it(extra, tmp_pa
             cmd.main([good, write(tmp_path / "leak.json", {**payload, rows: more})], transport=server)
         said = str(stopped.value)
         assert said.startswith("2번째 파일") and rows in said
-        assert not any(text in said for text in ("법인카드", "due in", "llm.internal", "10.0.3", "sk-", "xxx", "정산", "Yes", "leak", str(tmp_path)))
+        assert not any(text in said for text in ("법인카드", "due in", "llm.internal", "10.0.3", "sk-", "xxx", "정산", "kim@", "Yes", "leak", str(tmp_path)))
     assert server.calls == 0
 
 

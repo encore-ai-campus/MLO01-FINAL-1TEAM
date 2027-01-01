@@ -29,7 +29,8 @@ class PolicyUpdateRequest(BaseModel):
 
 class PolicySyncDetails(BaseModel):
     """저장은 커밋됨. 반영은 앱마다: `app` 은 응답한 APP 이 저장한 판(이상)을 쓰면 synced, 아니면 stale(다음 주기 갱신에서 따라옴).
-    `pipe` 는 PIPE 도 읽는 키(upload_review_permissions · input_pii_policy · request_limits · upload_formats)만, 나머지 키는 null."""
+    `pipe` 는 PIPE 도 읽는 키(upload_review_permissions · input_pii_policy · request_limits · upload_formats ·
+    document_view_permissions · roles)만, 나머지 키는 null."""
     app: Literal["synced", "stale"]
     pipe: SyncState | None
 
@@ -39,4 +40,5 @@ class PolicyUpdateResponse(BaseModel):
     value: dict[str, Any]
     version: int
     sync_details: PolicySyncDetails
-    warnings: list[str] = Field(default=[], description="저장은 됐지만 고른 모델이 쓰이지 않고 규칙이 답함: `WARN:MODEL_NOT_USED:<설정>:<champion 또는 shadow>:<까닭>`. 없으면 이 칸이 없음")
+    warnings: list[str] = Field(default=[], description="저장은 됐지만 알아야 할 것. 고른 모델이 쓰이지 않고 규칙이 답함: `WARN:MODEL_NOT_USED:<설정>:<champion 또는 shadow>:<까닭>`. "
+                                                "`roles` 저장으로 겸직 부서의 A급이 새로 열린 사람의 수: `WARN:EXTRA_A_OPENED:<수>`. 없으면 이 칸이 없음")

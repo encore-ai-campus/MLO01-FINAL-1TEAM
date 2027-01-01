@@ -36,7 +36,7 @@ def test_render_raw_has_contract_5_1_header_that_the_viewer_reads_back():
     assert rest == body  # 뷰어가 머리말을 떼면 정제 본문 그대로
     assert list(meta) == ["doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",
                           "allowed_depts", "security_level", "effective_from", "source_org", "source_url", "classification_method",
-                          "confidence_score", "review_reason", "step_prev", "step_next", "required_form_id"]  # 5.1 의 19키·순서
+                          "confidence_score", "review_reason", "step_prev", "step_next", "required_form_id", "glossary_terms"]  # 5.1 의 20키·순서
     assert (meta["security_level"], meta["step_prev"], meta["step_next"], meta["required_form_id"]) == ("B", [], [], None)  # 부서 둘 → B
     assert meta["title"] == "시험 규정: 작성 및 정산" and meta["allowed_depts"] == ["FIN", "HR"] and meta["effective_from"] == "2026-12-01"
     assert meta["source_org"] is None and meta["source_url"] is None and meta["review_reason"] is None
@@ -133,9 +133,10 @@ def test_graph_edges_from_steps_form_and_both_conflict_directions():
     rows = graph_edges(head, conflicts)
     assert [(r[0], r[1], r[3], r[6], r[7], r[8]) for r in rows] == [
         ("precedes", "A", "B", "A", "va", "C"), ("requiresForm", "A", "F", "A", "va", "C"),
-        ("conflictsWith", "A", "B", "A", "va", "C"), ("conflictsWith", "B", "A", "B", "vb", "B")]
-    assert rows[2][4] == "나" and rows[1][4] == "F"  # 이름은 가리키는 문서 제목, 없는 문서면 키
-    assert yaml.safe_load(rows[3][5]) == {"clause_pair": "b2 ↔ a3", "priority_rule": "B 우선"}
+        ("conflictsWith", "A", "B", "A", None, "C"), ("conflictsWith", "B", "A", "B", None, "B")]
+    assert rows[0][4] == "나" and rows[1][4] == "F"  # 이름은 가리키는 문서 제목, 없는 문서면 키
+    assert [r[10] for r in rows] == ["rule", "rule", "manual", "manual"] and rows[2][4] == "B"  # 화면에서 등록한 쌍과 같은 꼴
+    assert yaml.safe_load(rows[3][5]) == {"clause_pair": "b2 ↔ a3"}
 
 
 def test_blank_turns_empty_strings_into_null_only():
@@ -350,13 +351,12 @@ def test_chunk_pointing_at_another_documents_version_names_the_chunk(tmp_path):
 
 def test_load_concept_terms_loads_only_approved_active_concepts(monkeypatch):
     monkeypatch.setattr(tokenize, "_state", tokenize._state)  # 시험 뒤 전역 사전을 되돌림
-    monkeypatch.setattr(tokenize, "_loaded_key", tokenize._loaded_key)
     concepts = [{"canonical_term": "가나다라", "synonyms": ["가나"], "dict_version": "v9", "status": "approved", "is_active": True},
                 {"canonical_term": "마바사아", "synonyms": [], "dict_version": "v8", "status": "candidate", "is_active": True},
                 {"canonical_term": "자차카타", "synonyms": [], "dict_version": "v7", "status": "approved", "is_active": False}]
     assert load_concept_terms(concepts) == "v9"
-    words, _, version = tokenize._loaded_key
-    assert words == {"가나다라", "가나"} and version == "v9"
+    words, _ = tokenize._state.key
+    assert words == {"가나다라", "가나"} and tokenize.current_dict_version() == "v9"
 
 
 

@@ -1,11 +1,12 @@
 """볼 수 있나(`rag_shared.policy.document_view`)가 기획 원문의 표(`permission_table`)와 같은지. 같은 표를 SQL 로 고르는 것은 `integration/test_document_view_db`."""
+import json
 from typing import get_args
 
 import pytest
-from permission_table import DOCUMENTS, NOTHING, VIEW, WHAT, opened, requester
+from permission_table import DOCUMENTS, VIEW, WHAT, does, opened, requester
 
 from readers import default_reader, sees
-from rag_shared.policy.document_view import can_view, can_view_version, not_view_sql, view_sql
+from rag_shared.policy.document_view import EVERY_DEPT, Group, Viewer, can_view, can_view_version, not_view_sql, restored_view, stored_view, view_sql
 from rag_shared.policy.permission import Action, Decision, decide, granted
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, ManageAction
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
@@ -18,21 +19,21 @@ def a_doc(level: str, depts: list[str], doc_type: str | None = "official_policy"
 
 @pytest.mark.parametrize("who", VIEW)
 def test_who_views_which_document(who):
-    v = default_reader(requester(who)).view
+    v = default_reader(requester(who)).reads
     assert {cell for cell, (_, depts, level) in DOCUMENTS.items() if can_view(v, a_doc(level, depts))} == opened(VIEW[who])
 
 
 @pytest.mark.parametrize("who", VIEW)
 def test_an_older_version_is_judged_by_its_own_header(who):
     """문서가 지금 C급이어도 A급이던 판은 A급으로 봄."""
-    v = default_reader(requester(who)).view
+    v = default_reader(requester(who)).reads
     assert {cell for cell, (_, depts, level) in DOCUMENTS.items()
             if can_view_version(v, {"security_level": level, "allowed_depts": depts}, "C")} == opened(VIEW[who])
 
 
 @pytest.mark.parametrize("meta", [{}, {"security_level": "C"}, {"security_level": "C", "allowed_depts": "ALL_EMP"}, {"allowed_depts": ["ALL_EMP", 3]}])
 def test_an_unreadable_header_is_closed_but_to_whoever_sees_every_document(meta):
-    assert [who for who in VIEW if can_view_version(default_reader(requester(who)).view, meta, "C")] == ["전사 관리자"]
+    assert [who for who in VIEW if can_view_version(default_reader(requester(who)).reads, meta, "C")] == ["전사 관리자"]
 
 
 def test_a_header_without_a_grade_takes_the_documents_grade():
@@ -92,7 +93,7 @@ def test_what_each_role_does_by_default(who, actions, rows):
     g = granted(default_reader(requester(who)), policy.rules)
     for action in map(Action, actions):
         docs = {cell: {"dept_owner": owner, "allowed_depts": depts, "security_level": level, "doc_type": "ojt_guide"} for cell, (owner, depts, level) in DOCUMENTS.items()}
-        assert {cell for cell, doc in docs.items() if decide(g, action, doc, doc).allowed} == opened(rows.get(who, NOTHING)), action
+        assert {cell for cell, doc in docs.items() if decide(g, action, doc, doc).allowed} == opened(does(rows, who)), action
 
 
 @pytest.mark.parametrize("level, reason", [("A", "grade_a_denied"), ("B", "dept_forbidden")])
@@ -100,3 +101,8 @@ def test_an_unseen_document_is_hidden_with_the_reason_of_its_grade(level, reason
     doc = {"dept_owner": "HR", "allowed_depts": ["LGL"], "security_level": level, "doc_type": "official_policy"}
     g = granted(default_reader(requester("부서 관리자")), DEFAULT_DOCUMENT_PERMISSIONS.rules)
     assert decide(g, Action.UNPUBLISH, doc) == Decision(False, reason, hidden=True)
+
+
+def test_a_view_written_on_a_job_comes_back_the_same():
+    for v in (Viewer((EVERY_DEPT,), None), Viewer((Group(("FIN", "PUBLIC"), None), Group(None, ("ojt_guide",))), ("FIN",), ("SLS",)), Viewer((Group(("PUBLIC",), None),), ())):
+        assert restored_view(json.loads(json.dumps(stored_view(v)))) == v

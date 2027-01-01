@@ -20,6 +20,7 @@ from test_api_documents_admin import (
     _seed_users,
 )
 from test_api_rate_limits import FIN, http, isolated_db, role_pool
+from test_document_workflow_e2e import _md
 from test_ingest_reservation_recovery import rustfs
 from test_pipeline_management import DOC, PURGE, archived_fixture, buckets, current_chunks, history_chunks, one, shift_to_middle
 from storage_fakes import MemoryOriginalStore
@@ -737,7 +738,6 @@ def test_abandoned_document_pending_reupload_clears_abandoned_and_returns_to_dra
                 owner, doc_id, "버려진 초안 문서", dept="FIN", level="C", allowed=["ALL_EMP"],
                 abandoned=True,
             )
-            await owner.execute("UPDATE document SET classification_method = 'auto_dict_rule' WHERE doc_id = $1", doc_id)
             await _insert_ver(
                 owner, doc_id, "v1.0", "rejected",
                 head=_full_header(doc_id, title="버려진 초안 문서", start=today.isoformat()),
@@ -746,39 +746,23 @@ def test_abandoned_document_pending_reupload_clears_abandoned_and_returns_to_dra
             )
 
             store = MemoryOriginalStore()
-
-            async def classify(job, source):
-                assert job.lineage == doc_id and not source.has_header
-                return {
-                    "doc_id": doc_id,
-                    "title": "다시 올린 검수 대기 문서",
-                    "doc_type": "official_policy",
-                    "knowledge_pack": "it_service",
-                    "source_tier": 1,
-                    "dept_owner": "FIN",
-                    "allowed_depts": ["ALL_EMP"],
-                    "security_level": "C",
-                    "review_reason": "low_confidence",
-                    "confidence_score": 0.45,
-                    "effective_from": today.isoformat(),
-                }
-
-            worker = Worker(pipe_pool, store, CountingEmbedder(), tokenizer, hooks={"classify": classify})
+            worker = Worker(pipe_pool, store, CountingEmbedder(), tokenizer)
             app = _make_app(app_pool)
             async with http(app) as client:
                 before = (await client.get(f"{DOCS}/{doc_id}", headers=_as("fin"))).json()
                 assert before["state"] == "abandoned" and before["abandoned_at"] is not None
 
-                data = "## 제1조\n버린 문서에 다시 올린 검수 대기 본문입니다.\n".encode()
+                text = _md(doc_id, title="다시 올린 검수 대기 문서", doc_type="official_policy", body="## 제1조\n버린 문서에 다시 올린 검수 대기 본문입니다.\n")
+                data = text.encode()
                 job = Job(
                     str(uuid.uuid4()), str(FIN), doc_id, f"s3://raw/{doc_id}.md", None,
-                    hashlib.sha256(data).hexdigest(), str(uuid.uuid4()), trace_id="adm-abn",
+                    hashlib.sha256(data).hexdigest(), str(uuid.uuid4()), trace_id="adm-abn", requires_review=True,
                 )
                 intake = PgIntake(pipe_pool)
                 async with intake.upload_session(job.job_id) as session:
                     await session.reserve(
                         job.job_id, doc_id, uploader=str(FIN), new_doc=False, trace_id="adm-abn",
-                        reservation=Reservation(job.intake_id, "official_policy", job.warnings),
+                        reservation=Reservation(job.intake_id, "official_policy", job.warnings, requires_review=True),
                     )
                     await session.prepare_put(job.job_id, job.sha256, len(data))
                     ref = store.put(doc_id, data, intake_id=job.intake_id, uploaded_by=str(FIN))

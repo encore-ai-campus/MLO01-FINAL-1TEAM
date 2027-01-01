@@ -13,11 +13,11 @@ from rag_api.knowledge_engine.ranking import number, numbers
 from rag_api.knowledge_engine.types import RetrievalResult, RetrievedChunk
 from rag_api.qa.evidence import Judged, Piece
 from rag_shared.current_version import KST
+from rag_shared.version_name import NAME_MAX
 
 RESULTS = {"answered": "answered", "insufficient_evidence": "insufficient", "fallback_excerpts": "fallback"}
 FAILED = "failed"  # 근거가 LLM 으로 나간 뒤 예외로 끝나 응답이 없음
 SHOWN_IN = {"answered": "evidence", "fallback_excerpts": "excerpts"}  # 문서의 글이 실리는 응답 칸. 근거 부족에는 없음
-NAME_MAX = 200  # 판 이름의 길이 상한. DB CHECK 와 같음
 
 
 def name(value: str | None) -> str | None:
@@ -108,13 +108,15 @@ class AnswerTrail:
         return {name: version for name, version in found.items() if version is not None}
 
     def run(self, versions: dict) -> dict:
-        """`versions` 는 앱이 아는 판(코드 · 지시문 · 임베딩 · 자료 · 정책). 사전 판은 찾을 때 쓴 것."""
+        """`versions` 는 앱이 아는 판(코드 · 지시문 · 임베딩 · LLM · 자료 · 정책). 사전 판은 찾을 때 쓴 것이고, LLM 은 답변에 부르려 했거나(막혀서
+        못 불렀으면 `llm_error` 에 까닭) 질문을 다시 쓴 때만."""
         dictionary = self.attempts[-1].found.trace.dict_version if self.attempts else None
+        used = self.llm != "none" or self.rewrite == "llm"
         return {
             "attempts": [attempt.row(i, self.shown if attempt is self.attempts[-1] else ()) for i, attempt in enumerate(self.attempts)],
             "evidence": [chunk.chunk_id for chunk in self.evidence],
             "rewrite": self.rewrite, "sentences": self.sentences, "llm_error": self.llm_error, "ms": self.ms,
-            "versions": {"dictionary": name(dictionary), **versions},
+            "versions": {"dictionary": name(dictionary), **versions, "llm": versions["llm"] if used else None},
         }
 
 

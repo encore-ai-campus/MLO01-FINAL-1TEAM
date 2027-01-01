@@ -114,7 +114,7 @@ def test_authenticated_cookie_passes_through_auth_resolver_and_fails_closed(app,
 def test_an_expired_person_can_still_log_out(app, monkeypatch):
     request(app, "POST", "/api/v1/auth/login", json=PAYLOAD, headers={"Origin": ORIGIN})
     headers = {"Cookie": f"{COOKIE}={TOKEN}", "Origin": ORIGIN}
-    monkeypatch.setattr(account_state, "read_account", AsyncMock(return_value={"approved": True, "expired": True, "access_end_date": date(2027, 1, 1)}))
+    monkeypatch.setattr(account_state, "read_account", AsyncMock(return_value={"approved": True, "expired": True, "access_end_date": date(2027, 1, 1), "granted_depts": []}))
     stopped = request(app, "GET", "/api/v1/ui/context", headers=headers)
     assert (stopped.status_code, stopped.json()["error"]["code"]) == (403, "ACCOUNT_EXPIRED")
     assert request(app, "POST", "/api/v1/auth/logout", headers=headers).status_code == 204

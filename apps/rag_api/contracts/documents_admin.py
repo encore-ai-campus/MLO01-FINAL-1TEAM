@@ -7,6 +7,8 @@ from uuid import UUID
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool
 
 from rag_api.contracts.common import DocTypeOut, PgText
+from rag_api.contracts.conflict_candidates import CONFLICTS_NOTE, ConflictCandidateDetail
+from rag_api.contracts.documents import DiffHunk
 from rag_api.shared.reasons import normalize_reason
 from rag_shared.errors import ErrorDetail
 from rag_shared.policy_settings.document_permissions import ManageAction
@@ -128,7 +130,8 @@ class PendingVersionSummary(BaseModel):
     can_approve: bool = True
     can_reject: bool = True
     source_format: FormatName = Field(MARKDOWN, description="올린 파일의 형식. `md` 가 아니면 서버가 글로 바꾼 판")
-    warnings: list[str] = Field([], description="글로 바꾸며 달라지거나 빠진 것. `WARN:CONVERT_{이름}:{개수}`, 쪽을 알면 뒤에 `:p3,p5-7`")
+    warnings: list[str] = Field([], description="글로 바꾸며 달라지거나 빠진 것. `WARN:CONVERT_{이름}:{개수}`, 쪽을 알면 뒤에 `:p3,p5-7`. "
+                                             "`WARN:SALARY_HIDDEN:{개수}` 는 특정 사람의 급여로 보고 가린 자리의 수, `WARN:SALARY_LEFT:{개수}` 는 가린 뒤에도 급여로 보이는 금액이 남은 절의 수(특정 사람의 급여인지 확인). 이관한 문서의 새 판이면 `WARN:DEPT_OWNER_DIFF`(다시 분류한 부서가 문서의 부서와 다름)와 `WARN:CHANGED_SINCE_IMPORT`(이관한 뒤 사람이 부서 · 등급을 바꿨거나 판을 되돌림)")
 
 
 class DocumentFlags(BaseModel):
@@ -208,6 +211,7 @@ class RestoreJobSummary(BaseModel):
 class AdminDocumentDetailResponse(AdminDocument):
     versions: list[AdminVersionItem]
     restore_job: RestoreJobSummary | None
+    replaced_by_doc_id: str | None = Field(description="이 표준 양식을 대신한 자사 사규. 게시돼 있고 볼 수 있을 때만, 아니면 null")
     trace_id: str
 
 
@@ -224,17 +228,15 @@ class DiffFrontmatter(BaseModel):
     review_reason: str | None
 
 
-class DiffHunk(BaseModel):
-    op: Literal["equal", "delete", "insert"]
-    text: str
-
-
 class VersionDiffResponse(BaseModel):
     doc_id: str
     base: DiffVersionRef | None
     target: DiffVersionRef
     frontmatter: DiffFrontmatter
     hunks: list[DiffHunk]
+    is_coarse: bool  # 줄이 되풀이되는 긴 글이라 줄 단위로 견주지 못하고, 바뀐 자리 전체를 지움 · 더함 한 덩어리로 냄
+    conflicts: list[ConflictCandidateDetail]  # 숫자가 다른 조항. 상대 문서를 볼 수 있는 것만
+    conflicts_note: str = CONFLICTS_NOTE
     trace_id: str
 
 

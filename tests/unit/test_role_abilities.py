@@ -21,7 +21,8 @@ from rag_shared.policy_settings.roles import DEFAULT_ROLES, RolesPolicy
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 from rag_shared.workflow_policy import PendingVersion, evaluate_review, review_decision
 
-EVERY = ("change_a_access", "review_a", "edit_permissions")
+BY_DEFAULT = ("change_a_access", "review_a", "edit_permissions")  # 시스템 관리자
+EVERY = (*BY_DEFAULT, "open_extra_a")
 SEALED = Decision(False, "grade_a_denied")
 HEAD = {"name": "본부장", "grade_a": ["HR", "FIN"], "can": ["change_a_access"]}
 ACCESS = tuple({"security_level": level, "allowed_depts": list(depts)} for level, depts in
@@ -33,7 +34,7 @@ def policy(**changes) -> RolesPolicy:
 
 
 def without(ability: str) -> RolesPolicy:
-    return policy(ADMIN={"name": "시스템 관리자", "grade_a": ["own_dept"], "can": [name for name in EVERY if name != ability]})
+    return policy(ADMIN={"name": "시스템 관리자", "grade_a": ["own_dept"], "can": [name for name in BY_DEFAULT if name != ability]})
 
 
 def who(ctx, roles=DEFAULT_ROLES, views=DEFAULT_DOCUMENT_VIEW_PERMISSIONS):

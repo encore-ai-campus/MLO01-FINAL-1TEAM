@@ -28,7 +28,11 @@ UPLOADER_SQL = f"SELECT role, dept_code, extra_depts FROM user_account u WHERE u
 async def review_is_on(conn, job, new: Mapping[str, Any], now: Mapping[str, Any] | None) -> bool:
     """`new` 는 올린 판의 머리말, `now` 는 새 판이면 지금 문서의 소관 · 종류 · 등급 · 허용 부서."""
     account = await conn.fetchrow(UPLOADER_SQL, job.uploaded_by)
-    if account is None or _changed_since_intake(job, account["role"], now):
+    if account is None:
+        return True
+    if getattr(job, "from_batch", False):
+        return await _batch_review_is_on(conn, job, new, now)
+    if _changed_since_intake(job, account["role"], now):
         return True
     policy, view, roles = [await _setting(conn, key, job.trace_id) for key in ("upload_review_permissions", "document_view_permissions", "roles")]
     if None in (policy, view, roles):
@@ -37,6 +41,18 @@ async def review_is_on(conn, job, new: Mapping[str, Any], now: Mapping[str, Any]
                       extra_depts=account["extra_depts"], active_pack="", snapshot_at=datetime.now(KST))  # 팩은 이 판정에 쓰이지 않음
     level = security_level(new, now and now["security_level"])
     return evaluate_upload(policy, granted(reader(ctx, view, roles), policy.rules), {**new, "security_level": level}, now) != PUBLISHED_AT_ONCE
+
+
+async def _batch_review_is_on(conn, job, new: Mapping[str, Any], now: Mapping[str, Any] | None) -> bool:
+    """일괄 이관 작업은 사람 업로드 권한이 아니라 `auto_classify` 정책과 접수 시점 문서 종류 · 등급만 다시 본다."""
+    auto_classify = await _setting(conn, "auto_classify", job.trace_id)
+    if auto_classify is None or not auto_classify.publish_clear:
+        return True
+    if new["dept_owner"] in auto_classify.sensitive_depts:
+        return True
+    if job.accepted_doc_type != (now and now["doc_type"]):
+        return True
+    return now is not None and (job.accepted_scope or {}).get("security_level") != now["security_level"]
 
 
 def _changed_since_intake(job, role: str, now: Mapping[str, Any] | None) -> bool:

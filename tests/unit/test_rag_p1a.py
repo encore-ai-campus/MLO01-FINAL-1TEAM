@@ -213,13 +213,13 @@ def test_hierarchical_expansion_separates_lanes_avoids_double_counting_and_prese
     assert res.chunks.index(by_id["ORIG-1"]) < res.chunks.index(by_id["EXP-1"]) < res.chunks.index(by_id["REL-1"])
 
 
-@pytest.mark.parametrize("fail, kept, fallback", [
-    ({"지결 기한"}, {"VEC-1"}, True),  # 원본 실패 → 키워드 채널 실패, 평면 모드처럼 벡터만(503 아님)
-    ({"rep"}, {"ORIG-1", "EXP-1", "VEC-1"}, False),  # 대표 사규만 실패 → 그 목록만 비움
-    ({"지출결의서 비용정산"}, {"ORIG-1", "REL-1", "VEC-1"}, False),  # 확장 질의만 실패 → 그 목록만 비움
+@pytest.mark.parametrize("fail, kept", [
+    ({"지결 기한"}, {"VEC-1"}),  # 원본 실패 → 키워드 채널 실패, 평면 모드처럼 벡터만(503 아님)
+    ({"rep"}, {"ORIG-1", "EXP-1", "VEC-1"}),  # 대표 사규만 실패 → 그 목록만 비움
+    ({"지출결의서 비용정산"}, {"ORIG-1", "REL-1", "VEC-1"}),  # 확장 질의만 실패 → 그 목록만 비움
 ])
-def test_hierarchical_keyword_lane_failure_follows_flat_rules(caplog, fail, kept, fallback):
-    """계층 확장의 키워드 세 갈래도 평면 `_keyword` 와 같은 규칙: 장애는 search.keyword_fallback 로그 한 번."""
+def test_hierarchical_keyword_lane_failure_follows_flat_rules(caplog, fail, kept):
+    """계층 확장의 키워드 세 갈래도 평면 `_keyword` 와 같은 규칙: 장애는 search.keyword_fallback 로그 한 번, 하나만 못 읽어도 폴백으로 표시."""
     ports = _MultiLanePorts(
         {"지결 기한": [row("ORIG-1", doc_id="D-ORIG", bm25=3.0)],
          "지출결의서 비용정산": [row("EXP-1", doc_id="D-EXP", bm25=2.0)]},
@@ -231,8 +231,17 @@ def test_hierarchical_keyword_lane_failure_follows_flat_rules(caplog, fail, kept
     with caplog.at_level("WARNING", logger="rag_api.knowledge_engine.engine"):
         res = asyncio.run(ports.engine().retrieve(RetrievalQuery("지결 기한", gate=Gate.READ, tuning=tuning), default_reader(HR), today=D1))
     assert {c.chunk_id for c in res.chunks} == kept
-    assert res.status.is_fallback is fallback and res.status.reason_codes == ()
+    assert res.status.is_fallback and res.status.reason_codes == ()
     assert [getattr(r, "event", None) for r in caplog.records] == ["search.keyword_fallback"]
+
+
+@pytest.mark.parametrize("fail, kept", [(set(), {"ORIG-1", "REL-1", "VEC-1"}), ({"rep"}, {"ORIG-1", "VEC-1"})])
+def test_flat_search_without_the_related_documents_is_marked(fail, kept):
+    ports = _MultiLanePorts({"지결 기한 지출결의서 비용정산": [row("ORIG-1", doc_id="D-ORIG", bm25=3.0)]}, [row("VEC-1", doc_id="D-VEC", distance=0.2)],
+                            [row("REL-1", doc_id="XX-FIN-902", bm25=None)], fail=fail)
+    query = RetrievalQuery("지결 기한", gate=Gate.READ, tuning=tuned(expansion__mode="flat"))
+    res = asyncio.run(ports.engine().retrieve(query, default_reader(HR), today=D1))
+    assert {c.chunk_id for c in res.chunks} == kept and res.status == engine.Status(bool(fail), ())
 
 
 def test_hierarchical_disabled_expansion_or_zero_related_weight_skips_extra_lanes():

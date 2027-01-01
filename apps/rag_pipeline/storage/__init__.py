@@ -26,6 +26,7 @@ from rag_pipeline.storage.model_swap import SwapBackup
 from rag_pipeline.storage.original import OriginalStore
 from rag_pipeline.storage.ports import (
     STORE_ERROR_CODES,
+    Removal,
     Storage,
     StorageAccessError,
     StorageAddressError,
@@ -55,6 +56,7 @@ __all__ = [
     "LawRawStore",
     "LineageLake",
     "OriginalStore",
+    "Removal",
     "S3Storage",
     "STORE_ERROR_CODES",
     "Storage",

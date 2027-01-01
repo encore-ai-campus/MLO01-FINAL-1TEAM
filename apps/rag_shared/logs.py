@@ -24,6 +24,15 @@ FIELDS = ("event", "trace_id", "raw_id", "duration_ms", "code", "api_path", "sub
 
 # 지금 처리하는 요청이나 작업의 번호. asyncio 작업과 `to_thread` 는 만들 때의 값을 가져가므로 응답 뒤에 도는 일도 그 요청의 번호
 current_trace: ContextVar[str | None] = ContextVar("current_trace", default=None)
+# 웹 서버의 접근 로그와 잇는 번호(로그 설계 v0.4 151줄). 우리 번호(`trace_id`)를 대신하지 않음: 바깥이 준 값은 감사 · 답변 기록의 열쇠가 되지 못함
+_proxy_request: ContextVar[str | None] = ContextVar("proxy_request", default=None)
+_PROXY_ID = re.compile(rb"(web-)?[0-9a-f]{32}")  # nginx 의 `$request_id`, 웹 앱이 붙이는 번호
+
+
+def _proxy_id(scope: Scope) -> str | None:
+    """`X-Request-Id`. 정한 꼴과 꼭 맞는 것 하나일 때만: 로그에 남의 글을 심지 못하게."""
+    sent = [value for name, value in scope["headers"] if name == b"x-request-id"]
+    return sent[0].decode() if len(sent) == 1 and _PROXY_ID.fullmatch(sent[0]) else None
 
 
 class TraceLogs:
@@ -35,11 +44,12 @@ class TraceLogs:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
-        token = current_trace.set(self.trace_id(Request(scope)))
+        trace, proxy = current_trace.set(self.trace_id(Request(scope))), _proxy_request.set(_proxy_id(scope))
         try:
             await self.app(scope, receive, send)
         finally:
-            current_trace.reset(token)
+            current_trace.reset(trace)
+            _proxy_request.reset(proxy)
 
 
 # 바로 뒤에 사용자 번호가 오는 주소. 접근 로그에서 그 번호를 가림(14차 44줄). 문서 · 신고 · 작업의 번호는 사람이 아니라 그대로 둠.
@@ -60,6 +70,8 @@ class JsonFormatter(logging.Formatter):
         out |= {k: getattr(record, k) for k in FIELDS if hasattr(record, k)}
         if out.get("trace_id") is None and (trace := current_trace.get()) is not None:
             out["trace_id"] = trace
+        if (proxy := _proxy_request.get()) is not None:
+            out["proxy_request_id"] = proxy
         if record.exc_info and record.exc_info[1] is not None:
             # 예외 종류와 위치만. 예외 글에는 값(DB 행 · 본문 조각)이 들 수 있어 넣지 않음(pipeline.md §4.9)
             exc = record.exc_info[1]

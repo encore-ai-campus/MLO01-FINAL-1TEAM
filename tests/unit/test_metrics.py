@@ -29,9 +29,9 @@ WORKER = AUDIT | {
     "rag_ingest_queue_oldest_pending_seconds": set(), "rag_ingest_processing_stuck_items": set(),
     "rag_pipeline_checkpoint_age_seconds": {"pipeline"}, "rag_documents_pending_review_items": set(),
     "rag_documents_unverified_items": set(), "rag_documents_consistency_errors": set(), "rag_review_tasks_pending_items": {"type"},
-    "rag_ingest_masked_items_total": {"kind"}, "rag_embedding_swap_stopped_seconds": set()}
+    "rag_ingest_masked_items_total": {"kind"}, "rag_embedding_swap_stopped_seconds": set(), "rag_conflict_check_unfinished_total": set(), "rag_reconcile_held_items": set(), "rag_reconcile_unregistered_items": set()}
 COUNTS = {"queue": {"pending": 2}, "oldest_pending_s": 3.5, "stuck": 0, "checkpoint_age_s": {"retag": 60.0},
-          "pending_review": 1, "review_tasks": {"doc_classify": 1}, "inconsistent": 0, "swap_s": 60.0}
+          "pending_review": 1, "review_tasks": {"doc_classify": 1}, "inconsistent": 0, "originals_held": 0, "originals_unknown": 0, "swap_s": 60.0}
 
 
 def samples(text: str) -> list:

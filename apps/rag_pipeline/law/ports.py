@@ -33,6 +33,7 @@ class Entry:
     serial: int
     state: str = "past"
     repeals: bool = False
+    alias: str | None = None  # 공식 약칭(`청탁금지법`). 행정규칙에는 없음
 
     @property
     def key(self) -> tuple[date, int]:

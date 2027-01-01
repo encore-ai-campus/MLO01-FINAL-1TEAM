@@ -540,7 +540,7 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
                     rj = r_rej.json()
                     assert rj["state"] == "draft" and rj["review_reason"] is None and rj["warnings"] == ["WARN:PII_IN_REASON"]
                     task_row = await owner.fetchrow("SELECT status, decided_by, decision_note FROM review_task WHERE target_id = $1", str(v_new))
-                    assert task_row["status"] == "rejected" and task_row["decided_by"] == FIN and "[연락처]" in task_row["decision_note"]
+                    assert task_row["status"] == "rejected" and task_row["decided_by"] == FIN and task_row["decision_note"] is None  # 사유는 아래 감사에만
                     rej_audit = json.loads(await owner.fetchval(
                         "SELECT detail_json::text FROM auth_audit_log WHERE action = 'doc_reject' AND detail_json->>'doc_id' = 'ACT-NEW-001'"
                     ))

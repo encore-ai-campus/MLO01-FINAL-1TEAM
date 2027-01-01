@@ -5,11 +5,9 @@ READS_DOCS 대상 SQL 은 모두 `{scope}`(회사 규칙으로 보이는 문서,
 """
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime
-from difflib import SequenceMatcher
 from typing import Any
 
 from rag_api.contracts.common import ApiError
-from rag_api.contracts.documents_admin import DiffHunk
 from rag_api.documents.admin.access import VIA_REVIEW, Access, manageable_docs, via_of
 from rag_api.documents.service import HEAD_CHARS
 from rag_shared.current_version import KST
@@ -35,6 +33,7 @@ ORDER BY d.doc_id ASC
 _VERSION_ROW = """
 SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
        v.effective_to, v.source_intake_id, v.created_at, v.pii_purged_at, v.uploaded_by, v.source_format, v.convert_warnings,
+       (SELECT i.via FROM document_intake i WHERE i.intake_id = v.source_intake_id) AS via,
        left(v.raw_markdown, {head}) AS head"""  # 판 하나를 문서 모양으로 만들 때 읽는 칸(`build_document`)
 
 VERSIONS_FOR_DOCS_SQL = _VERSION_ROW + """
@@ -48,7 +47,7 @@ ORDER BY public.fn_parse_doc_version_key(v.doc_version) DESC, v.created_at DESC
 GET_DOC_SQL = """
 SELECT (to_jsonb(d) ->> 'last_published_version_id')::uuid AS last_published_version_id, d.doc_id, d.title, d.doc_type, d.dept_owner, d.security_level, d.allowed_depts,
        d.is_discoverable, d.review_reason, d.is_admin_review_needed, d.last_verified_at,
-       d.current_version_id, d.is_abandoned, d.abandoned_at, d.updated_at
+       d.current_version_id, d.is_abandoned, d.abandoned_at, d.updated_at, d.replaced_by_doc_id
 FROM document d
 WHERE {scope} AND d.doc_id = {doc_id}
 """
@@ -73,9 +72,34 @@ WHERE {scope} AND d.doc_id = {doc_id}
 ORDER BY public.fn_parse_doc_version_key(v.doc_version) DESC, v.created_at DESC
 """
 
+# 검수를 기다리는 판: 검수 목록과 같이 판의 상태로 고름(할 일 줄이 없는 옛 대기 판도 나오고, 끝난 판에 남은 할 일은 안 나옴)
+WAITING_VERSIONS_SQL = """
+SELECT coalesce(t.task_id, v.version_id) AS task_id, coalesce(t.created_at, v.created_at) AS created_at,
+       coalesce(t.reason, d.review_reason) AS reason, d.doc_id, d.title, d.doc_type, d.dept_owner, d.security_level, d.allowed_depts,
+       v.version_id, v.uploaded_by, left(v.raw_markdown, {head}) AS head, i.via
+FROM document_version v
+JOIN document d ON d.doc_id = v.doc_id
+LEFT JOIN document_intake i ON i.intake_id = v.source_intake_id
+LEFT JOIN LATERAL (
+    SELECT task_id, created_at, reason FROM review_task
+    WHERE status = 'pending' AND task_type = 'doc_classify'
+      AND ((target_type = 'document_version' AND target_id = v.version_id::text) OR (target_type = 'document' AND target_id = d.doc_id))
+    ORDER BY created_at LIMIT 1) t ON TRUE
+WHERE {scope} AND v.version_status = 'pending_review'
+"""
+
+OVERDUE_DOCS_SQL = """
+SELECT t.task_id, t.created_at, t.reason, d.doc_id, d.title, d.doc_type, d.dept_owner, d.security_level, d.allowed_depts,
+       d.current_version_id AS version_id
+FROM review_task t
+JOIN document d ON t.target_type = 'document' AND t.target_id = d.doc_id
+WHERE {scope} AND t.status = 'pending' AND t.task_type = 'quarterly_overdue'
+"""
+
 DIFF_VERSION_SQL = """
 SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
-       v.effective_to, v.created_at, v.uploaded_by, v.content_hash, v.source_format, v.pii_purged_at, v.raw_markdown, left(v.raw_markdown, {head}) AS head
+       v.effective_to, v.created_at, v.uploaded_by, v.content_hash, v.source_format, v.pii_purged_at, v.raw_markdown, left(v.raw_markdown, {head}) AS head,
+       (SELECT i.via FROM document_intake i WHERE i.intake_id = v.source_intake_id) AS via
 FROM document_version v
 JOIN document d ON d.doc_id = v.doc_id
 WHERE {scope} AND d.doc_id = {doc_id} AND v.version_id = {version_id}
@@ -176,26 +200,6 @@ def _classify_reason(meta: Mapping[str, Any], fallback_reason: str | None) -> st
     if reason in _CLASSIFY_REASONS:
         return reason
     return fallback_reason if fallback_reason in _CLASSIFY_REASONS else None
-
-
-def diff_markdown(base_body: str | None, target_body: str) -> list[DiffHunk]:
-    """줄 단위 변경점 계산(3.3). 현행이 없으면 새 문서이므로 insert 한 덩어리."""
-    if base_body is None:
-        return [DiffHunk(op="insert", text=target_body)]
-    a = base_body.splitlines(keepends=True)
-    b = target_body.splitlines(keepends=True)
-    hunks: list[DiffHunk] = []
-    for tag, i1, i2, j1, j2 in SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes():
-        if tag == "equal":
-            hunks.append(DiffHunk(op="equal", text="".join(a[i1:i2])))
-        elif tag == "delete":
-            hunks.append(DiffHunk(op="delete", text="".join(a[i1:i2])))
-        elif tag == "insert":
-            hunks.append(DiffHunk(op="insert", text="".join(b[j1:j2])))
-        elif tag == "replace":
-            hunks.append(DiffHunk(op="delete", text="".join(a[i1:i2])))
-            hunks.append(DiffHunk(op="insert", text="".join(b[j1:j2])))
-    return hunks
 
 
 def _conflict(reason: str, message: str, **detail: Any) -> ApiError:

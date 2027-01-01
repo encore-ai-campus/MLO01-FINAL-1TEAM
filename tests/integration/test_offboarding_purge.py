@@ -1,6 +1,7 @@
 """퇴사자 폐기 `purge_offboarded` 를 실제 `rag_pipeline` 계정과 실제 저장소로: 지우면 안 되는 것이 그대로이고, 지워야 하는 것이 세 곳에서 모두 사라지며, 어디서 끊겨도 이어짐."""
 import asyncio
 import json
+from datetime import timedelta
 from uuid import UUID
 
 import asyncpg
@@ -11,11 +12,15 @@ from formats_common import site
 from job_logs import job_logs
 from jobs_common import caller
 from offboarding_common import EMAIL, LEAVER, NUMBER, WORDS, Scene, connect
+from test_api_documents_admin import ADMIN_UID
 from test_ingest_reservation_recovery import rustfs
 
+from rag_pipeline import batch_import
 from rag_pipeline.offboarding.values import MARK
 from rag_pipeline.storage import S3Storage, StorageAccessError, StorageTransientError
+from rag_shared.current_version import today_kst
 from rag_shared.embed_tokens import load_tokenizer
+from rag_shared.policy_settings import DEFAULTS
 
 __all__ = ["job_logs"]
 CLEAN = "## 제1조 (정산)\n출장비는 영수증을 붙여 정산한다. 문의: akim@example.com\n"
@@ -275,6 +280,35 @@ def test_a_person_who_comes_back_during_the_run_stops_it(scene, monkeypatch):
     scene(go)
 
 
+@pytest.mark.parametrize("by_hand", [False, True], ids=["밤에 고름", "사람이 짚음"])
+@pytest.mark.parametrize(("was", "to", "told"), [("resigned", "on_leave", None), ("access_end_date_expired", "resigned", 31)])
+def test_a_cause_corrected_during_the_run_stops_it(scene, monkeypatch, was, to, told, by_hand):
+    """화면이 "지우지 않음" · "31일 뒤"라고 답한 뒤에는 한 건도 더 지우지 않고, 다음 밤도 그 말대로."""
+    async def go(k: Scene):
+        for n in (1, 2, 3):
+            await k.publish(f"IT-FIN-70{n}", f"## 제1조 (문의)\n{EMAIL}\n")
+        await k.person()
+        await k.account_event(40, reason=was)
+        await k.setting(reasons=[was, "resigned"] if was != "resigned" else [was])
+        await k.enabled()
+        from rag_pipeline.offboarding import walk
+        loop, real, answers = asyncio.get_running_loop(), walk.Run._one, []
+
+        async def corrected(self, item):
+            await real(self, item)
+            if not answers:
+                r = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(
+                    k.s.admin.post(f"/admin/v1/accounts/{LEAVER}/deactivate", json={"cause": to}, headers={"x-actor": "company_admin"}), loop))
+                answers.append((r.status_code, r.json().get("personal_data_removal_on")))
+        with monkeypatch.context() as patched:
+            patched.setattr(walk.Run, "_one", corrected)
+            assert (await (k.pick(LEAVER) if by_hand else k.purge()))[1] == 1
+        assert answers == [(200, told and (today_kst() + timedelta(days=told)).isoformat())]
+        assert [bool((await k.current(f"IT-FIN-70{n}"))["pii_purged_at"]) for n in (1, 2, 3)] == [True, False, False]
+        assert await k.purge() == (0, 0, 0) and [bool((await k.current(f"IT-FIN-70{n}"))["pii_purged_at"]) for n in (2, 3)] == [False, False]
+    scene(go)
+
+
 def test_an_original_still_being_processed_waits(scene):
     async def go(k: Scene):
         got = await k.publish("IT-FIN-701", f"## 제1조 (문의)\n{EMAIL}\n", run=False)
@@ -492,6 +526,25 @@ def test_only_the_pipeline_account_sees_the_record_and_the_password_stays_unread
                     await conn.fetch(refused)
         await k.owner.execute("REVOKE SELECT (email) ON user_account FROM rag_pipeline")
         assert (await k.purge())[0] == 2
+    scene(go)
+
+
+def test_an_imported_document_is_purged_like_any_other(scene, tmp_path, monkeypatch):
+    """이관한 문서의 접수도 문서 번호로 찾으므로 원본까지 지워짐."""
+    async def go(k):
+        (tmp_path / "문의.md").write_text(f"# 배포 안내\n\n## 제1조 (문의)\n{EMAIL}으로 보낸다.\n", encoding="utf-8")
+        await k.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('auto_classify', $1::jsonb)", DEFAULTS["auto_classify"].model_dump_json())
+        monkeypatch.setenv("DATABASE_URL", k.s.pipe_pool._connect_args[0])
+        monkeypatch.setenv("S3_ENDPOINT_URL", k.s.s3.meta.endpoint_url)
+        assert await batch_import.main([str(tmp_path), "--share", "자료실", "--by", str(ADMIN_UID), "--apply"]) == 0
+        await k.s.run()
+        [intake] = await k.owner.fetch("SELECT * FROM document_intake")
+        doc_id, version = intake["doc_lineage_key"], intake["object_version_id"]
+        assert intake["via"] == "batch_import" and EMAIL.encode() in k.original(doc_id, version)
+        await k.leaves()
+        await k.setting()
+        assert await k.purge() == (0, 1, 0)
+        assert k.original(doc_id, version) is None and (await k.intakes(doc_id))[0]["original_gone_at"] is not None
     scene(go)
 
 
@@ -805,4 +858,165 @@ def test_managed_accounts_unlock_is_blocked_during_manual_purge_and_works_normal
         assert await k.owner.fetchval("SELECT status FROM user_account WHERE user_id = $1", LEAVER) == "active"
         assert not await k.owner.fetchval("SELECT EXISTS (SELECT FROM upmutok_accounts.account_lock WHERE user_id = $1)", LEAVER)
         assert await k.owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE target_user_id = $1 AND action = 'reactivate' AND detail_json->>'event' = 'unlock'", LEAVER) == 1
+    scene(go)
+
+
+def test_cause_correction_during_external_delete_is_blocked_and_same_cause_stays_idempotent(scene, monkeypatch):
+    """보관본 · 원본 삭제 중 비활성 계정의 까닭 변경은 409 PURGE_IN_PROGRESS 로 막히고 감사가 남지 않으며, 같은 까닭 재요청은 200 멱등을 유지함."""
+    async def go(k: Scene):
+        await k.publish("IT-FIN-701", f"## 제1조 (문의)\n{EMAIL} {NUMBER}\n")
+        old = await k.current("IT-FIN-701")
+        await k.publish("IT-FIN-701", "## 제1조 (문의)\n개정 안내\n", mode="new_version")
+        await k.keep_archive(old["version_id"])
+        await k.person()
+        await k.account_event(40, reason="resigned")
+        await k.enabled()
+        before_audits = await k.owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE target_user_id = $1 AND action = 'deactivate'", LEAVER)
+
+        from rag_pipeline.storage import ArchiveStore, OriginalStore
+        loop = asyncio.get_running_loop()
+        real_archive_remove, real_original_remove = ArchiveStore.remove, OriginalStore.remove
+        archive_change, archive_same, original_change, original_same = [], [], [], []
+
+        async def post_cause(cause: str, note: str):
+            res = await k.s.admin.post(f"/admin/v1/accounts/{LEAVER}/deactivate", json={"cause": cause, "reason": note}, headers={"x-actor": "company_admin"})
+            return res.status_code, res.json().get("error", {}).get("detail", {}).get("reason")
+
+        def hooked_archive(self, version_id):
+            archive_change.append(asyncio.run_coroutine_threadsafe(post_cause("on_leave", "휴직 정정"), loop).result(timeout=10))
+            archive_same.append(asyncio.run_coroutine_threadsafe(post_cause("resigned", "재확인"), loop).result(timeout=10))
+            return real_archive_remove(self, version_id)
+
+        def hooked_original(self, lineage, version_id, remover):
+            original_change.append(asyncio.run_coroutine_threadsafe(post_cause("on_leave", "휴직 정정"), loop).result(timeout=10))
+            original_same.append(asyncio.run_coroutine_threadsafe(post_cause("resigned", "재확인"), loop).result(timeout=10))
+            return real_original_remove(self, lineage, version_id, remover)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(ArchiveStore, "remove", hooked_archive)
+            patched.setattr(OriginalStore, "remove", hooked_original)
+            assert await k.purge() == (0, 1, 0)
+
+        assert archive_change == [(409, "PURGE_IN_PROGRESS")]
+        assert original_change == [(409, "PURGE_IN_PROGRESS")]
+        assert archive_same == [(200, None)]
+        assert original_same == [(200, None)]
+        assert await k.owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE target_user_id = $1 AND action = 'deactivate'", LEAVER) == before_audits
+        assert await k.owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE target_user_id = $1 AND action = 'deactivate' AND detail_json->>'reason' = 'on_leave'", LEAVER) == 0
+    scene(go)
+
+
+def test_cause_correction_before_external_delete_keeps_archive_and_original(scene, monkeypatch):
+    """DB 가리기 뒤 보관본 · 원본 삭제 직전에 퇴사 까닭을 휴직으로 고치면 외부 저장소를 지우지 않고 중단함."""
+    async def go(k: Scene):
+        await k.publish("IT-FIN-701", f"## 제1조 (문의)\n{EMAIL} {NUMBER}\n")
+        old = await k.current("IT-FIN-701")
+        await k.publish("IT-FIN-701", "## 제1조 (문의)\n개정 안내\n", mode="new_version")
+        await k.keep_archive(old["version_id"])
+        await k.person()
+        await k.account_event(40, reason="resigned")
+        await k.enabled()
+
+        from rag_pipeline.offboarding import places
+        from rag_pipeline.storage import ArchiveStore, OriginalStore
+        loop, real_redact, fired = asyncio.get_running_loop(), places.redact_in_database, []
+        real_archive_remove, real_original_remove = ArchiveStore.remove, OriginalStore.remove
+        archive_calls, original_calls = 0, 0
+
+        async def redact_then_correct(conn, item, how):
+            await real_redact(conn, item, how)
+            if not fired:
+                fired.append(1)
+
+                async def correct():
+                    res = await k.s.admin.post(f"/admin/v1/accounts/{LEAVER}/deactivate", json={"cause": "on_leave", "reason": "휴직 정정"}, headers={"x-actor": "company_admin"})
+                    assert res.status_code == 200, res.text
+
+                await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(correct(), loop))
+
+        def count_archive(self, version_id):
+            nonlocal archive_calls
+            archive_calls += 1
+            return real_archive_remove(self, version_id)
+
+        def count_original(self, lineage, version_id, remover):
+            nonlocal original_calls
+            original_calls += 1
+            return real_original_remove(self, lineage, version_id, remover)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(places, "redact_in_database", redact_then_correct)
+            patched.setattr(ArchiveStore, "remove", count_archive)
+            patched.setattr(OriginalStore, "remove", count_original)
+            assert await k.purge() == (1, 0, 1)
+
+        assert fired == [1]
+        assert archive_calls == 0 and original_calls == 0
+        assert len(list(k.archives.versions(f"content/{old['version_id']}.json"))) == 1
+        intakes = await k.intakes("IT-FIN-701")
+        assert k.original("IT-FIN-701", intakes[0]["object_version_id"]) is not None
+        assert intakes[0]["original_gone_at"] is None
+        assert (await k.record(LEAVER))["removed_originals"] == []
+    scene(go)
+
+
+def test_cause_correction_after_failed_original_delete_reconciles_solo_and_preserves_shared_mark(scene, monkeypatch):
+    """원본 삭제 직전 실패 뒤 비활성 계정을 휴직으로 정정하면 재시작 · 반복 실행에서 단독 원본 표시는 복구하고 공유 원본의 다른 대상 표시는 유지함."""
+    async def go(k: Scene):
+        await k.publish("IT-FIN-701", f"## 제1조 (문의)\n{EMAIL} {NUMBER}\n")
+        await k.publish("IT-FIN-704", f"## 제1조 (문의)\n{EMAIL} other@example.com\n")
+        await k.person()
+        await k.account_event(40, reason="resigned")
+        await k.person(OTHER, email="other@example.com", number="E09999", login="leaver02")
+        await k.account_event(40, user=OTHER, reason="resigned")
+        await k.enabled()
+
+        from rag_pipeline.storage import OriginalStore
+
+        def abort_original_remove(self, lineage, version_id, remover):
+            raise StorageTransientError("simulated stop before original delete")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(OriginalStore, "remove", abort_original_remove)
+            assert await k.purge() == (1, 0, 2)
+
+        solo = (await k.intakes("IT-FIN-701"))[0]
+        shared = (await k.intakes("IT-FIN-704"))[0]
+        assert k.original("IT-FIN-701", solo["object_version_id"]) is not None and solo["original_gone_at"] is not None
+        assert k.original("IT-FIN-704", shared["object_version_id"]) is not None and shared["original_gone_at"] is not None
+        assert set((await k.record(LEAVER))["removed_originals"]) == {solo["intake_id"], shared["intake_id"]}
+        assert (await k.record(OTHER))["removed_originals"] == [shared["intake_id"]]
+
+        # LEAVER 만 휴직으로 정정(계정은 여전히 inactive)하고, OTHER 는 대기 기간 안으로 두어 공유 원본을 바로 지우지 않게 함
+        res = await k.s.admin.post(f"/admin/v1/accounts/{LEAVER}/deactivate", json={"cause": "on_leave", "reason": "휴직 정정"}, headers={"x-actor": "company_admin"})
+        assert res.status_code == 200, res.text
+        assert await k.owner.fetchval("SELECT status FROM user_account WHERE user_id = $1", LEAVER) == "inactive"
+        await k.account_event(5, user=OTHER, reason="resigned")
+
+        delete_calls = 0
+        real_original_remove = OriginalStore.remove
+
+        def count_original_remove(self, lineage, version_id, remover):
+            nonlocal delete_calls
+            delete_calls += 1
+            return real_original_remove(self, lineage, version_id, remover)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(OriginalStore, "remove", count_original_remove)
+            assert await k.purge() == (0, 0, 0)
+            solo_after = (await k.intakes("IT-FIN-701"))[0]
+            shared_after = (await k.intakes("IT-FIN-704"))[0]
+            assert k.original("IT-FIN-701", solo_after["object_version_id"]) is not None and solo_after["original_gone_at"] is None
+            assert (await k.record(LEAVER))["removed_originals"] == []
+            assert (await k.record(LEAVER))["state"] == "reactivated"
+            assert k.original("IT-FIN-704", shared_after["object_version_id"]) is not None and shared_after["original_gone_at"] is not None
+            assert (await k.record(OTHER))["removed_originals"] == [shared["intake_id"]]
+
+            # 반복 실행에서도 재삭제 없이 동일 상태를 유지함
+            assert await k.purge() == (0, 0, 0)
+            assert delete_calls == 0
+            assert k.original("IT-FIN-701", solo_after["object_version_id"]) is not None
+            assert (await k.intakes("IT-FIN-701"))[0]["original_gone_at"] is None
+            assert (await k.intakes("IT-FIN-704"))[0]["original_gone_at"] is not None
+            assert (await k.record(OTHER))["removed_originals"] == [shared["intake_id"]]
     scene(go)

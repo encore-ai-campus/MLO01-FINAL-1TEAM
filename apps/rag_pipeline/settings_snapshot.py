@@ -12,6 +12,7 @@ from fastapi import Request
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.packs import parse_active_packs_setting
 from rag_shared.policy_settings import DEFAULTS, PIPE_KEYS, read_policies, reject_unknown_permissions, stored_keys, used_versions
+from rag_shared.policy_settings.builder_limits import BuilderLimits
 from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
 from rag_shared.policy_settings.feature_permissions import FeaturePermissions
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
@@ -58,6 +59,7 @@ class PipeSettingsSnapshot:
     upload_formats: UploadFormatsPolicy = DEFAULTS["upload_formats"]
     document_view_permissions: DocumentViewPermissions = DEFAULTS["document_view_permissions"]
     roles: RolesPolicy = DEFAULTS["roles"]
+    builder_limits: BuilderLimits = DEFAULTS["builder_limits"]
     feature_permissions: FeaturePermissions = DEFAULTS["feature_permissions"]
 
 

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from rag_shared.source_check import COMMON_DEPT
 from rag_shared.tokenize import ConceptTerm, load_dictionary
+from rag_shared.version_name import with_fingerprint
 
 # 지문(계약 2.6): 서버가 읽는 열 전체의 md5. 행 수·판만 보면 열람 값(`allowed_depts`)이나 동의어만 고친 수정을 놓침.
 # 계약 SQL 과 다른 점: 서버가 읽는 나머지 열(dict_version·related_doc_ids·description·knowledge_pack·dept_owner)도 넣음,
@@ -17,7 +18,7 @@ SELECT md5(string_agg(jsonb_build_array(c.concept_id, c.dict_version, c.canonica
                       ';' ORDER BY c.concept_id))
 FROM ontology_concept c LEFT JOIN document s ON s.doc_id = c.source_doc_id
 """
-DICT_VERSION_SQL = "SELECT string_agg(DISTINCT dict_version, ',') FROM ontology_concept WHERE status = 'approved' AND is_active"  # 토큰화가 기록하는 사전 판
+DICT_VERSION_SQL = "SELECT string_agg(DISTINCT dict_version, ',') FROM ontology_concept WHERE status = 'approved' AND is_active"  # 사전 판의 이름
 # 승인되고 켜진 개념만(v2.1 `status`·`is_active`: 후보·회수한 개념은 사전·형태소에 넣지 않음)
 CONCEPTS_SQL = """
 SELECT c.concept_id, c.canonical_term, c.synonyms, c.related_doc_ids, c.description, c.knowledge_pack, c.dept_owner, c.allowed_depts,
@@ -77,7 +78,9 @@ async def reload_if_changed(conn) -> bool:
         for r in rows
     )
     # ponytail: 용어(대표어·동의어)가 바뀐 교체는 워커마다 이벤트 루프가 약 1.2초 멈춤(kiwipiepy 가 Kiwi 생성 중 GIL 을 잡음).
-    # 열람 값·설명·팩만 바뀐 수정은 `load_dictionary` 가 건너뜀. 용어 교체가 잦아지면 토큰화를 별도 프로세스로.
-    load_dictionary([ConceptTerm(c.canonical_term, c.synonyms) for c in concepts], dict_version)
+    # 열람 값·설명·팩만 바뀐 수정은 `load_dictionary` 가 판만 바꿈. 용어 교체가 잦아지면 토큰화를 별도 프로세스로.
+    # 화면에서 고쳐도 행의 `dict_version` 은 그대로라 지문을 붙임. 워커가 문서 이력에 적는 지문(색인에 쓰는 열만)과는 다른 값이라 서로 견주지 않음.
+    version = with_fingerprint(dict_version, fingerprint) if fingerprint else dict_version
+    load_dictionary([ConceptTerm(c.canonical_term, c.synonyms) for c in concepts], version)
     _current = OntologyDictionary(fingerprint, concepts)
     return True

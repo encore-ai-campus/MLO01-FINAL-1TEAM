@@ -9,12 +9,13 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Any
 
-from rag_pipeline.convert.errors import Converted, ConvertError, Limits, Notices
-from rag_pipeline.convert.pii_left import kinds_left, note_pii_left
+from rag_pipeline.convert.errors import Converted, ConvertError, Limits
+from rag_pipeline.convert.pii_left import kinds_left, left_codes
 from rag_pipeline.convert.process import convert
 from rag_pipeline.job_setting import JobError, job_policy
 from rag_pipeline.original import Original
 from rag_pipeline.reservation_locks import connection_lost, try_advisory_lock, unlock_advisory
+from rag_shared.salary import salary_notices, tells_of_pay
 from rag_shared.upload_formats import MARKDOWN
 
 log = logging.getLogger(__name__)
@@ -64,16 +65,17 @@ async def _converted(original: Original, limits: Limits, trace_id: str | None) -
         raise JobError("TEMP:CONVERT_START") from None
 
 
-def with_pii_left(converted: tuple[str, ...], title: str, masked: str) -> tuple[str, ...]:
-    """판에 남길 경고: 변환 경고와, 제목과 가린 본문에 남은 번호의 경고. 바꾼 글을 받아 Markdown 으로 다시 올릴 수 있으므로 형식을 가리지 않음."""
-    left = Notices()
-    for text in (title, masked):
-        note_pii_left(text, left)
-    return tuple(sorted((*converted, *left.codes())))
+def version_warnings(converted: tuple[str, ...], title: str, masked: str, salaries: int) -> tuple[str, ...]:
+    """판에 남길 경고: 변환 경고, 제목과 가린 본문에 남은 번호, 급여로 보고 가렸거나 급여로 보이는데 남은 것.
+    바꾼 글을 받아 Markdown 으로 다시 올릴 수 있으므로 형식을 가리지 않음."""
+    return (*sorted((*converted, *left_codes(title, masked))), *salary_notices(title, masked, salaries))
 
 
 async def must_be_read(worker, conn, job) -> bool:
-    """올린 사람이 누구든 사람이 본 뒤에 게시할 판인지: 가린 뒤에도 막는 종류(설정 `input_pii_policy.block_types`)의 번호가 남음."""
+    """올린 사람이 누구든 사람이 본 뒤에 게시할 판인지: 급여로 보이는 것이 있거나(설정이 아님), 가린 뒤에도 막는 종류(설정 `input_pii_policy.block_types`)의
+    번호가 남음."""
+    if tells_of_pay(job.convert_warnings):
+        return True
     left = kinds_left(job.convert_warnings)
     if not left:
         return False

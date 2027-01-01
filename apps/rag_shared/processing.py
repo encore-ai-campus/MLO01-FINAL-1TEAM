@@ -16,14 +16,13 @@ from rag_shared.cleanse import DEFAULT_PII_TYPES, cleanse, mask_pii
 from rag_shared.source_check import validate_source
 from rag_shared.version_header import content_hash, parse_source, version_id
 
-BranchKind = Literal["skip", "retire", "new_doc", "version_up", "classify", "stage_pending", "failed"]
+BranchKind = Literal["skip", "new_doc", "version_up", "stage_pending", "failed"]
 _VERSION = re.compile(r"v(\d+)\.(\d+)")
 
 
 @dataclass(frozen=True)
 class Branch:
-    """문서 유입 분기. skip 건너뜀 · retire 보관 · new_doc 새 문서 · version_up 버전 올림 · classify 자동 분류가 필요함
-    (머리말 없음, 분류 결과로 검수 대기 또는 게시) · failed 데이터 오류(`errors`)."""
+    """문서 유입 분기. skip 건너뜀 · new_doc 새 문서 · version_up 버전 올림 · stage_pending 검수 대기(워커가 정함) · failed 데이터 오류(`errors`)."""
     kind: BranchKind
     errors: tuple[str, ...] = ()
 
@@ -40,10 +39,11 @@ class Source:
 class Previous:
     """그 문서 ID 의 직전 상태(PostgreSQL). 처음 보는 문서면 `None` 을 넘깁니다."""
     latest_content_hash: str  # 가장 최근 버전(상태와 관계없음: 반려·급히 내린 내용이 그대로 다시 와도 건너뜀)
-    classification_method: str  # manual_frontmatter | auto_dict_rule
     used_versions: tuple[str, ...]  # 그 문서가 쓴 문서 버전 값 전부(반려 포함, 4.5)
-    other_live_paths: int = 0  # 이 원본 경로 말고 같은 문서 ID 를 가진 살아 있는 원본 경로 수
     embeddings: Mapping[str, Sequence[float]] = field(default_factory=dict)  # 직전 버전 청크의 임베딩 입력 글 → 벡터
+    current_body: str | None = None  # 현행 버전의 저장된 본문(정제 · 가림을 마친 글). 가리는 규칙이 늘었는지 봄. 되돌렸거나 반려했으면 가장 최근 버전이 아님
+    is_relinked: bool = False  # 이번 원본이 머리말에 없는 연결(대신할 양식)을 새로 정함
+    allowed_depts: tuple[str, ...] = ()  # 문서의 지금 열람 부서: 그 가운데 꺼진 부서는 새로 더하는 것이 아님
 
 
 @dataclass(frozen=True)
@@ -72,39 +72,39 @@ def read_source(text: str) -> Source:
     return Source(meta, body, True)
 
 
-def _is_doc_id_changed(doc_id, path_doc_id_before: str | None) -> bool:
-    return bool(path_doc_id_before) and doc_id != path_doc_id_before
-
-
-def _has_manual_classification(prev: Previous | None) -> bool:
-    return prev is not None and prev.classification_method != "auto_dict_rule"
-
-
 def _is_same_content(prev: Previous, digest: str | None) -> bool:
     return digest is not None and digest == prev.latest_content_hash
 
 
-def decide_branch(source: Source, prev: Previous | None, *, errors: Sequence[str] = (), is_deleted: bool = False,
-                  path_doc_id_before: str | None = None, digest: str | None = None) -> Branch:
-    """W1-R4-03A 4.5 의 표를 위에서부터. `errors` 는 입력 검사 결과, `path_doc_id_before` 는 같은 원본 경로에서 직전에
-    들어온 문서 ID, `digest` 는 내용 해시. 머리말 없는 원본의 `prev` 는 그 경로의 직전 문서 ID 로 읽은 것."""
-    if is_deleted:  # 1
-        return Branch("retire") if prev is not None and prev.other_live_paths == 0 else Branch("skip")
-    doc_id = source.meta.get("doc_id")
-    errs = [source.parse_error] if source.parse_error else list(errors)  # 2: 검사 + 이전 상태가 있어야 아는 검사
-    if source.has_header and _is_doc_id_changed(doc_id, path_doc_id_before):
-        errs.append("DATA:DOC_ID_CHANGED")
-    if prev is not None and prev.other_live_paths > 0:
-        errs.append("DATA:DUPLICATE_DOC_ID")
-    if not source.has_header and _has_manual_classification(prev):
-        errs.append("DATA:FRONTMATTER_REMOVED")  # 자동 분류로 열람 대상이 몰래 바뀌는 것을 막음
+def _hides_more(prev: Previous, body: str, pii_types: Iterable[str]) -> bool:
+    """내용은 같은데 가리는 규칙이 늘어, 지금 가리면 현행 글보다 더 가려지는지. 다시 올리면 새 판이 되어야 남은 값이 현행에서 사라짐.
+    정제나 다른 까닭으로 달라진 글은 아님: 저장된 글을 한 번 더 가린 것과 같을 때만."""
+    if prev.current_body is None:
+        return False
+    now = mask_pii(cleanse(body), pii_types)[0]
+    return now != prev.current_body and now == mask_pii(prev.current_body, pii_types)[0]
+
+
+def _is_worth_a_version(prev: Previous, body: str, pii_types: Iterable[str]) -> bool:
+    """내용이 같아도 새 판으로 받을지."""
+    return prev.is_relinked or _hides_more(prev, body, pii_types)
+
+
+def decide_branch(source: Source, prev: Previous | None, *, errors: Sequence[str] = (),
+                  digest: str | None = None, pii_types: Iterable[str] = ()) -> Branch:
+    """W1-R4-03A 4.5 의 표를 위에서부터. 원본이 지워진 것(1)은 `worker_remove` 가 함.
+    `errors` 는 입력 검사 결과, `digest` 는 내용 해시, `pii_types` 는 가릴 개인정보 종류."""
+    errs = [source.parse_error] if source.parse_error else list(errors)  # 2
+    if not source.has_header and not errs:  # 머리말은 접수가 씀: 없는 원본은 접수를 지나지 않은 것
+        errs.append("DATA:FRONTMATTER_REMOVED" if prev is not None else "DATA:FRONTMATTER_PARSE")
     if errs:
         return Branch("failed", tuple(errs))
-    if prev is not None and _is_same_content(prev, digest):  # 3
+    is_same = prev is not None and _is_same_content(prev, digest)
+    if is_same and not _is_worth_a_version(prev, source.body, pii_types):  # 3
         return Branch("skip")
     if prev is None:  # 4·5
-        return Branch("new_doc" if source.has_header else "classify")
-    return Branch("version_up" if source.has_header else "classify")  # 6·7
+        return Branch("new_doc")
+    return Branch("version_up")  # 6
 
 
 def next_doc_version(used: Iterable[str]) -> str:
@@ -136,15 +136,15 @@ def plan_embeddings(chunks: Iterable[Chunk], prev: Mapping[str, Sequence[float]]
 
 
 def process_document(source: Source, prev: Previous | None, *, departments: Mapping[str, bool], tok: Tokenizer,
-                     mask: bool = True, pii_types: Iterable[str] = DEFAULT_PII_TYPES, is_deleted: bool = False,
-                     path_doc_id_before: str | None = None, max_tokens: int = EMBED_MAX_TOKENS) -> Processed:
+                     mask: bool = True, pii_types: Iterable[str] = DEFAULT_PII_TYPES,
+                     max_tokens: int = EMBED_MAX_TOKENS) -> Processed:
     """B.1~B.5 를 잇습니다. 새 문서·버전 올림이면 청크와 임베딩 계획까지, 그 밖의 분기는 분기만 돌려줍니다.
+    같은 내용이라도 가리는 규칙이 늘었거나 연결이 달라졌으면 새 판입니다.
     `mask` 는 사내 문서·사규 빌더 경로에서만 참(데이터 팩·법령은 마스킹하지 않음, 경계 계약 5.5)."""
     meta = dict(source.meta)
-    errors, warnings = ([], []) if is_deleted or not source.has_header else validate_source(meta, departments=departments)
+    errors, warnings = validate_source(meta, departments=departments, had=prev.allowed_depts if prev else ()) if source.has_header else ([], [])
     digest = content_hash(meta, source.body) if source.has_header and not errors else None  # 정제·마스킹 전 본문(5.2)
-    branch = decide_branch(source, prev, errors=errors, is_deleted=is_deleted, path_doc_id_before=path_doc_id_before,
-                           digest=digest)
+    branch = decide_branch(source, prev, errors=errors, digest=digest, pii_types=pii_types if mask else ())
     if branch.kind not in ("new_doc", "version_up"):
         return Processed(branch, meta, digest, warnings=tuple(warnings))
 

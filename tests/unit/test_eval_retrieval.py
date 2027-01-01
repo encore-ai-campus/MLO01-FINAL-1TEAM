@@ -14,7 +14,9 @@ import yaml
 
 import eval_retrieval
 from rag_api.knowledge_engine import term_stats
-from rag_shared.tokenize import load_dictionary
+from rag_shared.embed_check import load_reference
+from rag_shared.policy_settings import DEFAULTS, parse_setting
+from test_ontology import serve_dictionary
 from test_qa import DEPTS, QA_DEPTS, FakeEngine, chunk, result
 
 
@@ -249,7 +251,7 @@ def test_result_says_which_code_data_and_dictionary_it_ran_on(tmp_path, monkeypa
     async def open_engine(cfg, **kwargs):
         return Pool(), FakeEngine(result([chunk("A")]))
 
-    load_dictionary([], "v1.0")
+    version = serve_dictionary(monkeypatch)
     monkeypatch.setattr(term_stats, "_current", term_stats.TermStats(100, {}))
     monkeypatch.setattr(eval_retrieval, "open_engine", open_engine)
 
@@ -263,12 +265,74 @@ def test_result_says_which_code_data_and_dictionary_it_ran_on(tmp_path, monkeypa
     asyncio.run(eval_retrieval.main(out, today=date(2026, 12, 26)))
     config = json.loads(out.read_text(encoding="utf-8"))["config"]
     assert all(config[k] for k in ("code_sha", "shared_code_sha", "rules_sha", "golden_sha", "data_sha", "started_at", "finished_at"))
-    assert (config["dict_version"], config["hnsw_max_scan_tuples"], config["include_benchmark"]) == ("v1.0", "20000", False)
+    assert (config["dict_version"], config["hnsw_max_scan_tuples"], config["include_benchmark"]) == (version, "20000", False)
     assert not any(word in out.read_text(encoding="utf-8") for word in ("db_user", "db-secret", "db.internal"))
     golden.write_text(golden.read_text() + "\n")
     asyncio.run(eval_retrieval.main(out, today=date(2026, 12, 26)))
     changed = json.loads(out.read_text(encoding="utf-8"))["config"]
     assert {k for k in config if changed[k] != config[k]} - {"started_at", "finished_at"} == {"golden_sha"}
+
+
+def test_a_leak_of_the_graph_way_is_counted(tmp_path, monkeypatch):
+    """절차 질문은 서버가 그래프로 찾음: 그 길에서만 새도 문항과 전체의 누수에 듦. 잰 자료의 등급마다 문서 수와 열람 규칙의 해시도 적음."""
+    test_result_says_which_code_data_and_dictionary_it_ran_on(tmp_path, monkeypatch)
+    docs = [{"doc_id": name, "version_status": "active", "version_tag": "v1.0", "allowed_depts": [dept], "knowledge_pack": "it_service", "security_level": level}
+            for name, dept, level in (("A", "ALL_EMP", "C"), ("OWN-A", "FIN", "A"))]
+    (tmp_path / "data" / "documents.yaml").write_text(json.dumps(docs))
+    opened, askers = eval_retrieval.open_engine, []
+
+    async def leaking(cfg, **kwargs):
+        pool, engine = await opened(cfg, **kwargs)
+
+        async def retrieve(q, who, *, today):
+            askers.append(who)
+            return result([chunk("A"), chunk("OWN-A")] if q.strategy == "graph_hybrid" else [chunk("A")])
+        engine.retrieve = retrieve
+        return pool, engine
+    monkeypatch.setattr(eval_retrieval, "open_engine", leaking)
+    asyncio.run(eval_retrieval.main(tmp_path / "leak.json", today=date(2026, 12, 26)))
+    found = json.loads((tmp_path / "leak.json").read_text(encoding="utf-8"))
+    assert [(row["chunks"], row["leaks"], row["graph_chunks"], row["graph_leaks"]) for row in found["questions"]] == [(1, 0, 2, 1)] * 2
+    assert found["summary"]["leaks"] == 2
+    assert {k: found["summary"]["acl_violation"][k] for k in ("leaked_chunks", "total_chunks", "leaked_queries")} == {"leaked_chunks": 2, "total_chunks": 6, "leaked_queries": 2}
+    assert found["summary"]["document_levels"] == {"it_service": {"A": 1, "B": 0, "C": 1, "D": 0}}
+    assert found["config"]["view_rules_sha"] == eval_retrieval.view_rules_sha(DEFAULTS["document_view_permissions"], DEFAULTS["roles"])
+    assert found["config"]["embed_reference_sha256"] == load_reference().digest and not any(who.view.grade_a for who in askers)
+
+    # 사원에게 자기 부서 A급을 연 회사: 그 규칙이 찾기에도 가고, 볼 수 있는 문서는 새지 않은 것
+    roles = DEFAULTS["roles"].model_dump(mode="json")["roles"] | {"EMPLOYEE": {"name": "사원", "grade_a": ["own_dept"]}}
+    company = tmp_path / "company.json"
+    company.write_text(json.dumps({"roles": {"roles": roles}}, ensure_ascii=False), encoding="utf-8")
+    askers.clear()
+    asyncio.run(eval_retrieval.main(tmp_path / "open.json", today=date(2026, 12, 26), settings=company))
+    mine = json.loads((tmp_path / "open.json").read_text(encoding="utf-8"))
+    assert mine["summary"]["leaks"] == 0 and {who.view.grade_a for who in askers} == {("FIN",)}
+    assert mine["config"]["view_rules_sha"] != found["config"]["view_rules_sha"]
+    with pytest.raises(SystemExit, match="--settings"):
+        eval_retrieval.recompute_file(tmp_path / "open.json", data_dir=tmp_path / "data")
+    again = eval_retrieval.recompute_file(tmp_path / "open.json", data_dir=tmp_path / "data", settings=company)
+    assert again["unreachable_metrics"] == mine["summary"]["unreachable_metrics"]
+
+
+def test_the_result_of_one_channel_says_so(tmp_path, monkeypatch):
+    test_result_says_which_code_data_and_dictionary_it_ran_on(tmp_path, monkeypatch)
+    out = tmp_path / "vector.json"
+    asyncio.run(eval_retrieval.main(out, today=date(2026, 12, 26), without_keyword=eval_retrieval.parse_args([str(out), "--without-keyword"]).without_keyword))
+    assert json.loads(out.read_text(encoding="utf-8"))["config"]["channel_mode"] == "vector"
+    assert json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))["config"]["channel_mode"] is None
+    monkeypatch.setenv("VECTOR_CHANNEL_ENABLED", "false")
+    with pytest.raises(SystemExit, match="채널이 없습니다"):
+        asyncio.run(eval_retrieval.main(out, without_keyword=True))
+
+
+def test_the_hash_of_the_view_rules_follows_only_what_opens_documents():
+    view, roles = (DEFAULTS[key].model_dump(mode="json") for key in ("document_view_permissions", "roles"))
+    sha = lambda view=view, roles=roles: eval_retrieval.view_rules_sha(parse_setting("document_view_permissions", view), parse_setting("roles", roles))
+    named = {"roles": roles["roles"] | {"EMPLOYEE": {"name": "직원"}}}
+    assert sha() == sha(view | {"hide_answers_citing_levels": ["B"]}) == sha(roles=named)
+    opened = {"roles": roles["roles"] | {"EMPLOYEE": {"name": "사원", "grade_a": ["own_dept"]}}}
+    narrowed = view | {"rules": [view["rules"][0] | {"allowed_depts": ["own_dept"]}]}
+    assert len({sha(), sha(narrowed), sha(roles=opened)}) == 3
 
 
 def test_the_score_of_a_question_comes_from_the_way_the_server_searches():

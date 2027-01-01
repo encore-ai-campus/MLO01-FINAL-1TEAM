@@ -185,3 +185,9 @@ def test_settings_are_required(monkeypatch, env, name):
         monkeypatch.setenv(key, value)
     with pytest.raises(ValueError, match=name):
         LawGoKrSource.from_env()
+
+
+def test_the_official_short_name_is_read():
+    rows = [_row("20260101", 1) | {"법령약칭명": " 청탁금지법 "}, _row("20270101", 2, "시행예정") | {"법령약칭명": ""}, _row("20280101", 3, "시행예정")]
+    entries, _ = _versions(lambda request: _list(rows), None)
+    assert [entry.alias for entry in entries] == ["청탁금지법", None, None]

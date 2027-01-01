@@ -13,20 +13,22 @@ from uuid import UUID, uuid4
 import asyncpg
 import pytest
 from integration_common import MIGRATIONS, intake_basis
+from job_logs import job_logs
 from storage_fakes import prepare_folder
 from test_api_rate_limits import FIN, HR, isolated_db, role_pool
 from test_ingest_reservation_recovery import rustfs
 from test_pipeline_management import DOC, PURGE, archived_fixture, current_chunks, enqueue, one, outcome, prepare, shift_to_middle, tokenizer, upload, versions
 from test_pipeline_worker import CountingEmbedder, doc
 
-from rag_pipeline import store_move, worker
+from rag_pipeline import batch_import, store_move, worker
 from rag_pipeline.config import Config
 from rag_pipeline.intake_store import Job, PgIntake, Reservation
 from rag_pipeline.storage import (StorageTransientError, StoredVersion, UploadReservation, archive_key, build_archive_store, build_law_raw_store,
                                   build_original_store)
 from rag_pipeline.store_move import CannotMark, Mark, MoveError, check_recent_archives, check_recent_originals, mark_gone, move, with_places
+from rag_shared.policy_settings import DEFAULTS
 
-__all__ = ["tokenizer"]
+__all__ = ["job_logs", "tokenizer"]
 BY = ["--by", str(FIN)]
 MARKS = "SELECT actor_user_id, target_user_id, detail_json::text AS detail FROM auth_audit_log WHERE action = 'original_mark' ORDER BY created_at, log_id"
 
@@ -580,3 +582,30 @@ def test_command_line(monkeypatch, capsys):
             asyncio.run(store_move.main(wrong))
     monkeypatch.delenv("RAW_BUCKET")
     assert asyncio.run(store_move.main(["--to", "original=s3://new"])) == 1 and "옮기지 못함" in capsys.readouterr().err
+
+
+def test_an_imported_document_moves_and_the_worker_starts_again(company, tmp_path, monkeypatch, job_logs):
+    async def check(c: Company):
+        folder = tmp_path / "예전 문서"
+        folder.mkdir()
+        await c.db.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('auto_classify', $1::jsonb)", DEFAULTS["auto_classify"].model_dump_json())
+        (folder / "안내.md").write_text("# 안내\n\n옮길 글이다.\n", encoding="utf-8")
+        for name, value in {"DATABASE_URL": c.db.dsn("rag_pipeline"), "RAW_BUCKET": c.raw, "S3_ENDPOINT_URL": c.cfg.s3_endpoint_url}.items():
+            monkeypatch.setenv(name, value)
+        assert await batch_import.main([str(folder), "--share", "자료실", "--by", str(FIN), "--apply"]) == 0
+        async with c.running(c.cfg) as (pool, task):
+            await one(task, pool)
+        await c.db.owner.execute("UPDATE document_version SET version_status = 'active' WHERE version_status = 'pending_review'")  # 시작 확인은 게시한 판을 봄
+        assert (await c.move(c.cfg, {"original": c.folders["original"]}))["original"] == 8
+        with pytest.raises(RuntimeError, match="store_move"):
+            async with c.running(with_places(c.cfg, {"original": f"s3://{c.raw}-second"})):
+                pass
+        moved = with_places(c.cfg, {"original": c.folders["original"]})
+        async with c.running(moved):
+            pass
+        monkeypatch.setenv("RAW_BUCKET", "")
+        monkeypatch.setenv("ORIGINAL_STORE", c.folders["original"])
+        before = await c.db.owner.fetchval("SELECT count(*) FROM document_intake")
+        assert await batch_import.main([str(folder), "--share", "자료실", "--by", str(FIN), "--apply"]) == 0  # 옮긴 자리에서도 같은 파일을 알아봄
+        assert await c.db.owner.fetchval("SELECT count(*) FROM document_intake") == before
+    company(check)

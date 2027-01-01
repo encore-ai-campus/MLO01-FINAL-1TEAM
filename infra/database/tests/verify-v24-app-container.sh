@@ -88,7 +88,7 @@ async def verify():
     try:
         snapshot = await load_app_snapshot(conn)
         assert snapshot.active_pack and snapshot.public_ojt_questions
-        assert snapshot.active_packs_version > 0 and snapshot.pack_gate_version > 0
+        assert snapshot.active_packs_version > 0 and snapshot.policy_versions["pack_gate_mode"] > 0
     finally:
         await conn.close()
 

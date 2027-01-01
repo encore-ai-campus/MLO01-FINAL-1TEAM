@@ -41,7 +41,7 @@ def _break_folder(storage: FolderStorage, kind: str) -> None:
 def place(request, tmp_path):
     if request.param == "memory":
         storage = MemoryStorage()
-        yield Place(lambda: storage, processes=False, break_it=_break_memory)
+        yield Place(lambda: storage, processes=False, break_it=_break_memory, mark_deleted=MemoryStorage.mark_deleted if storage.supports("versions") else None)
         return
     root = prepare_folder(Path(os.environ.get("RAG_TEST_FOLDER", tmp_path)) / uuid4().hex, "test")
     open_folder(str(root), True).check()

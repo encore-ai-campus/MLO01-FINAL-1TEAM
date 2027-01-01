@@ -259,10 +259,8 @@ async def operate(c, ctl, actor, request, path):
         new = data["new_password"]
         require(type(ctl.minimum_length) is int and 1 <= ctl.minimum_length <= len(new) and new == data["confirmation"] and new != data["password"])
         hashed = await asyncio.to_thread(bcrypt.hashpw, new.encode(), bcrypt.gensalt(rounds=12, prefix=b"2a"))
-    is_transition = path.rsplit("/", 1)[-1] in ("lock", "unlock", "deactivate")
     async with c.transaction():
-        if is_transition:
-            await lock_accounts(c)
+        await lock_accounts(c)
         await pin(c, request, actor)
         require(await ctl.authorized(c) is True)
         if change:

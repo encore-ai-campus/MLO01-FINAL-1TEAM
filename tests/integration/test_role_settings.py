@@ -41,6 +41,36 @@ def test_only_the_company_administrator_saves_roles_and_the_names_go_to_the_tabl
     asyncio.run(run())
 
 
+def test_saving_roles_tells_how_many_people_get_grade_a_of_a_second_department(monkeypatch):
+    """겸직은 다른 관리자가 B급까지인 줄 알고 준 것: 저장은 되고 수를 알림. DB 를 직접 고쳐 틀린 옛 값도 고치는 저장을 막지 않음."""
+    async def run():
+        async with two_apps(monkeypatch) as (owner, client, _):
+            await owner.execute("UPDATE user_account SET extra_depts = '{}'")
+            await add(owner, "company_admin", "company_admin")
+            for name, extra, status in (("one", ("FIN",), "active"), ("two", ("FIN", "OPS"), "active"), ("bare", (), "active"), ("gone", ("FIN",), "inactive"), ("late", ("FIN",), "active")):
+                await add(owner, name, "employee", extra=extra, status=status)
+            await add(owner, "mgr", "dept_manager", extra=("FIN",))
+            await owner.execute("UPDATE user_account SET access_end_date = current_date - 2 WHERE name = 'role-late'")
+            opened = roles_with(EMPLOYEE={"name": "사원", "grade_a": ["extra_depts"]})
+            saved = [(await put(client, "company_admin", "roles", value, version))[1].get("warnings") for version, value in enumerate((roles_with(HEAD=HEAD), opened, opened, roles_with()))]
+            assert saved == [None, ["WARN:EXTRA_A_OPENED:2"], None, None]
+            await owner.execute("ALTER TABLE system_setting DISABLE TRIGGER ALL")
+            checks = await owner.fetch("SELECT conname FROM pg_constraint WHERE conrelid = 'system_setting'::regclass AND contype = 'c'")
+            for check in checks:
+                await owner.execute(f'ALTER TABLE system_setting DROP CONSTRAINT "{check["conname"]}"')
+            await owner.execute("""UPDATE system_setting SET setting_value = '{"roles": {}}' WHERE setting_key = 'roles'""")
+            version = await owner.fetchval("SELECT version FROM system_setting WHERE setting_key = 'roles'")
+            with monkeypatch.context() as patched:
+                patched.setattr(policies, "read_policy", _default_roles)
+                status, body = await put(client, "company_admin", "roles", roles_with(), version)
+            assert (status, body.get("warnings")) == (200, ["WARN:EXTRA_A_OPENED:1"]), body
+    asyncio.run(run())
+
+
+async def _default_roles(conn, key: str):
+    return DEFAULTS[key]
+
+
 class _Any:
     def __eq__(self, other):
         return isinstance(other, str)

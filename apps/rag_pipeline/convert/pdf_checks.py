@@ -38,7 +38,9 @@ def check_page(page: Page, notices: Notices) -> Look:
     notices.add("UNREAD_PAGE", unread, number)
     notices.add("OCR_LAYER", not unread and biggest >= FULL_IMAGE, number)
     notices.add("IMAGE", 0 if unread else sum(BIG_IMAGE <= share < FULL_IMAGE for share in shares), number)
-    notices.add("ROTATED", sum(not char["upright"] for char in chars), number)
+    turned = [char["text"] for char in chars if not char["upright"]]
+    notices.add("ROTATED", len(turned), number)
+    notices.left_out.append("".join(turned))
     notices.add("FILLED_FIELD", sum(_written(page)), number)
     return Look(unread, biggest >= BIG_IMAGE)
 

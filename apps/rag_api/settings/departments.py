@@ -38,6 +38,12 @@ def _parse_labels(raw: object) -> dict[str, object]:
     return raw if isinstance(raw, dict) else {}
 
 
+def pack_label(raw_labels: object, pack: str) -> str | None:
+    """활성 팩에서 보이는 이름표(`pack_labels_json[pack]`). 없거나 빈 글이면 None 이고 `default_name` 이 보임."""
+    label = _parse_labels(raw_labels).get(pack)
+    return label if isinstance(label, str) and label.strip() else None
+
+
 async def load(conn, pack: str) -> tuple[dict[str, str], QADepartments]:
     """한 쿼리로 (부서 코드 → 표시 이름, qa 부서 정보). 표시 이름은 활성 팩 라벨(pack_labels_json[pack]), 없으면
     default_name(폐지 부서도 넣음). 이름 조각은 활성 팩 라벨과 default_name 을 `·` 로 나눈 것."""
@@ -46,8 +52,7 @@ async def load(conn, pack: str) -> tuple[dict[str, str], QADepartments]:
     names, parts, ojt = {}, {}, {}
     for r in rows:
         code = r["dept_code"]
-        raw_label = _parse_labels(r["labels"]).get(pack)
-        label = raw_label if isinstance(raw_label, str) and raw_label.strip() else None
+        label = pack_label(r["labels"], pack)
         names[code] = label or r["default_name"]
         parts[code] = tuple(dict.fromkeys(p.strip() for name in (label, r["default_name"]) if name
                                           for p in name.split("·") if p.strip()))

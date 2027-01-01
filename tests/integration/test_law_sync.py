@@ -211,6 +211,16 @@ def test_only_the_changed_text_is_embedded_and_logged(run):
     run(check)
 
 
+def test_the_short_name_follows_the_list(run):
+    async def steps(bench):
+        world = World(LAW, [("2026-01-01", "2025-12-01", 10, "제정")], "2026-06-01")
+        for alias in ("시험약칭", None, "새 약칭"):
+            world.alias = alias
+            await bench.sync(world)
+            assert await bench.conn.fetchval("SELECT metadata_json ->> $1 FROM pipeline_checkpoint WHERE pipeline_name = 'law-names'", LAW) == alias
+    run(steps)
+
+
 def test_version_whose_chunks_were_removed_is_stored_again(run):
     async def check(bench):
         await bench.sync(world := World(LAW, BASE + [X], "2026-12-25"))

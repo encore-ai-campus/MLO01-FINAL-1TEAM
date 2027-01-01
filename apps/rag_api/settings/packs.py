@@ -6,8 +6,9 @@ from dataclasses import dataclass
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.packs import PackListResponse, PackSwitchRequest, PackSwitchResponse, SyncDetails
+from rag_api.documents.admin.common import _conflict
 from rag_api.settings.pipe_sync import sync_pipe
-from rag_api.settings.snapshot import parse_gate_enforce, reload_app_snapshot
+from rag_api.settings.snapshot import reload_app_snapshot
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.current_version import KST
@@ -30,24 +31,19 @@ WHERE setting_key = 'active_packs'
 FOR UPDATE
 """
 
-_GET_GATE_MODE_SQL = """
-SELECT setting_value::text AS val
-FROM system_setting
-WHERE setting_key = 'pack_gate_mode'
-"""
-
-# 평가 종류(retrieval · qa · full)마다 가장 새 것 하나씩, 새 것부터.
+# 평가 종류(retrieval · qa · full)마다 가장 새 것 하나씩, 새 것부터. 같은 검색 결과에 답변만 다시 잰 것은 때가 같아 답변이 끝난 때로 가름(넣는 명령이 늘 같은 꼴 · 같은 시간대로 적음).
 # 보안 위반은 품질 유효 기간(`evaluation_days`)과 분리해 평가 종류별 마지막 결과를 끝까지 유지(`is_recent` 로 품질 기간만 구분).
-_LATEST_EVALS_SQL = """
+LATEST_EVALS_SQL = """
 SELECT * FROM (
     SELECT DISTINCT ON (eval_scope) eval_id, eval_scope, recall_at_5, citation_precision,
            acl_leak_count, law_mix_count, passed, evaluated_at,
-           (evaluated_at >= NOW() - make_interval(days => $2)) AS is_recent
+           (evaluated_at >= NOW() - make_interval(days => $2)) AS is_recent,
+           detail_json ->> 'last_finished_at' AS last_finished_at
     FROM pack_eval_run
     WHERE knowledge_pack = $1
-    ORDER BY eval_scope, evaluated_at DESC, eval_id DESC
+    ORDER BY eval_scope, evaluated_at DESC, last_finished_at DESC NULLS LAST, eval_id DESC
 ) latest
-ORDER BY evaluated_at DESC, eval_id DESC
+ORDER BY evaluated_at DESC, last_finished_at DESC NULLS LAST, eval_id DESC
 """
 
 _UPDATE_ACTIVE_PACKS_SQL = """
@@ -187,33 +183,17 @@ async def switch_active_pack(
             if current_pack == target:
                 target_ver = current_ver
             else:
-                gate_mode_row = await conn.fetchrow(_GET_GATE_MODE_SQL)
-                enforce = parse_gate_enforce(gate_mode_row["val"]) if gate_mode_row is not None else False
+                enforce = (await read_policy(conn, "pack_gate_mode")).enforce
                 criteria = await read_policy(conn, "pack_gate")
-                evals = await conn.fetch(_LATEST_EVALS_SQL, target, criteria.evaluation_days)
+                evals = await conn.fetch(LATEST_EVALS_SQL, target, criteria.evaluation_days)
                 gate = evaluate_pack_gate(evals, enforce=enforce, criteria=criteria)
                 if not gate.security_ok:
-                    raise ApiError(
-                        409,
-                        "CONFLICT",
-                        "보안 검증(ACL 누수 또는 법령 혼입)에 위반된 팩으로는 전환할 수 없습니다.",
-                        {"reason": gate.failure_code},
-                    )
+                    raise _conflict(gate.failure_code, "보안 검증(ACL 누수 또는 법령 혼입)에 위반된 팩으로는 전환할 수 없습니다.")
                 if not gate.quality_ok:
                     if enforce:
-                        raise ApiError(
-                            409,
-                            "CONFLICT",
-                            "검증 게이트 강제 모드에서는 평가 기준을 충족하지 못한 팩으로 전환할 수 없습니다.",
-                            {"reason": gate.failure_code},
-                        )
+                        raise _conflict(gate.failure_code, "검증 게이트 강제 모드에서는 평가 기준을 충족하지 못한 팩으로 전환할 수 없습니다.")
                     if body.reason is None:
-                        raise ApiError(
-                            409,
-                            "CONFLICT",
-                            "최근 검증 기준을 충족한 평가 결과가 없어 강제 전환 사유가 필요합니다.",
-                            {"reason": gate.failure_code},
-                        )
+                        raise _conflict(gate.failure_code, "최근 검증 기준을 충족한 평가 결과가 없어 강제 전환 사유가 필요합니다.")
                 forced = not gate.quality_ok
                 masked_reason, warnings = check_reason(body.reason, pii_block)
 

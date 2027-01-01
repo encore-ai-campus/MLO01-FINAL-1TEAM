@@ -1,7 +1,7 @@
 """볼 수 있나의 SQL 이 실제 DB 에서 고르는 문서가 기획 원문의 표(`permission_table`)와 같은지."""
 import asyncio
 
-from permission_table import DOCUMENTS, NOTHING, VIEW, WHAT, opened, requester
+from permission_table import DOCUMENTS, VIEW, WHAT, does, opened, requester
 from test_api_documents_admin import _insert_doc, _insert_ver
 from test_api_rate_limits import isolated_db
 
@@ -33,7 +33,7 @@ def test_who_views_which_document():
         async with isolated_db() as db:
             await seed(db.owner)
             for who, row in VIEW.items():
-                v = default_reader(requester(who)).view
+                v = default_reader(requester(who)).reads
                 py_opened = {cell for cell, (_, depts, level) in DOCUMENTS.items()
                              if can_view(v, {"security_level": level, "allowed_depts": depts, "doc_type": "official_policy"})}
                 assert await picked(db.owner, view_sql(v)) == py_opened == opened(row), who
@@ -51,7 +51,7 @@ def test_the_management_and_review_lists():
             for who in (who for who in VIEW if not who.startswith("겸직")):
                 for rules, rows, gate in ((DEFAULT_DOCUMENT_PERMISSIONS.rules, manage, Gate.RECORD), (DEFAULT_UPLOAD_REVIEW_PERMISSIONS.review_rules, review, Gate.REVIEW)):
                     found = any_of(visible_clauses(granted(default_reader(requester(who)), rules), gate=gate))
-                    assert await picked(db.owner, found) == opened(rows.get(who, NOTHING)), who
+                    assert await picked(db.owner, found) == opened(does(rows, who)), who
     asyncio.run(run())
 
 

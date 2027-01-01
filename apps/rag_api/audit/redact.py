@@ -18,7 +18,9 @@ CONCEPT_TEXT_KEYS = frozenset({"canonical_term", "synonyms", "description", "rel
 DOC_REASON_ACTIONS = frozenset({
     "doc_reject", "doc_approve", "doc_abandon", "doc_unpublish", "doc_extend", "doc_expire",
     "doc_rollback", "doc_reactivate", "doc_acl_update", "doc_acl_rollback",
+    "builder_publish",
 })
+RELATION_ACTIONS = frozenset({"relation_update", "review_revoke"})
 _CONCEPT_SQL = """
 SELECT c.security_level, c.allowed_depts, s.doc_type AS source_doc_type
 FROM ontology_concept c
@@ -73,6 +75,16 @@ def _mask_dict_update(detail: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _mask_relation(detail: dict[str, Any]) -> dict[str, Any]:
+    out = dict(detail)
+    for side in ("before", "after"):
+        if isinstance(out.get(side), Mapping) and "clauses" in out[side]:
+            out[side] = {**out[side], "clauses": None}
+    if "reason" in out:
+        out["reason"] = None
+    return out
+
+
 class AuditRedactor:
     """한 트랜잭션 안에서 주인(개념 · 문서 · 판) 조회를 캐시해 목록 · CSV 가 같은 규칙으로 상세를 가림."""
 
@@ -88,6 +100,10 @@ class AuditRedactor:
             return detail
         if action == "dict_update":
             return detail if await self._can_see_concept(detail) else _mask_dict_update(detail)
+        if action == "dept_update":
+            return await self._redact_dept_update(detail)
+        if action in RELATION_ACTIONS:
+            return detail if await self._can_see_relation(detail) else _mask_relation(detail)
         if action in DOC_REASON_ACTIONS and detail.get("reason") is not None:
             return detail if await self._can_see_doc(detail) else {**detail, "reason": None}
         return detail
@@ -125,6 +141,41 @@ class AuditRedactor:
             return False
         return all(_concept_snap_visible(self._who, detail.get(side), row["source_doc_type"]) for side in ("before", "after"))
 
+    async def _visible_concepts(self, cids: list[Any]) -> list[str]:
+        kept: list[str] = []
+        for cid in cids:
+            if isinstance(cid, str) and await self._concept(cid) is not None:
+                kept.append(cid)
+        return kept
+
+    async def _redact_dept_update(self, detail: dict[str, Any]) -> dict[str, Any]:
+        out = dict(detail)
+        for side in ("before", "after"):
+            snap = out.get(side)
+            if isinstance(snap, Mapping) and isinstance(snap.get("focus_concept_ids"), list):
+                out[side] = {**snap, "focus_concept_ids": await self._visible_concepts(snap["focus_concept_ids"])}
+        return out
+
+    async def _can_see_sources(self, detail: Mapping[str, Any]) -> bool:
+        sources = detail.get("source_doc_ids")
+        if sources is None:
+            return True
+        if not isinstance(sources, list):
+            return False
+        for sid in sources:
+            if not isinstance(sid, str) or await self._doc(sid) is None:
+                return False
+        return True
+
+    async def _can_see_relation(self, detail: Mapping[str, Any]) -> bool:
+        doc_id = detail.get("doc_id")
+        if not isinstance(doc_id, str) or await self._doc(doc_id) is None:
+            return False
+        other = detail.get("other_doc_id")
+        if other is None:
+            return True
+        return isinstance(other, str) and await self._doc(other) is not None
+
     async def _can_see_doc(self, detail: Mapping[str, Any]) -> bool:
         doc_id = detail.get("doc_id")
         if not isinstance(doc_id, str):
@@ -133,6 +184,8 @@ class AuditRedactor:
         if doc is None:
             return False
         if not all(_doc_snap_visible(self._who, doc, detail.get(side)) for side in ("before", "after")):
+            return False
+        if not await self._can_see_sources(detail):
             return False
         if "version_id" in detail and detail["version_id"] is not None:
             vid = _parse_uuid(detail["version_id"])

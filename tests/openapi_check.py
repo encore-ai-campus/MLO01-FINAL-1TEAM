@@ -42,6 +42,7 @@ SPEC = {  # docs/api.md 1절 "목록"의 메서드 · 경로. docs/ 는 git 에 
         ("PATCH", "/admin/v1/ontology/concepts/{concept_id}"),
         ("POST", "/admin/v1/ontology/concepts/{concept_id}/revoke"),
         ("GET", "/api/v1/documents/{doc_id}"),
+        ("GET", "/api/v1/documents/{doc_id}/compare"),  # 1.0 밖(지난 판 비교표)
         ("GET", "/admin/v1/audit-logs"),
         ("GET", "/admin/v1/audit-logs/export"),
         ("GET", "/admin/v1/settings/policies"),  # 1.0 밖(정책 설정화 계획 0.3)
@@ -50,13 +51,39 @@ SPEC = {  # docs/api.md 1절 "목록"의 메서드 · 경로. docs/ 는 git 에 
         ("GET", "/admin/v1/ontology/candidates/{task_id}"),
         ("POST", "/admin/v1/ontology/candidates/{task_id}/approve"),
         ("POST", "/admin/v1/ontology/candidates/{task_id}/reject"),
+        ("GET", "/admin/v1/ontology/relations"),  # 1.0 밖(관계 거두기와 충돌 쌍)
+        ("POST", "/admin/v1/ontology/relations/{assertion_id}/revoke"),
+        ("POST", "/admin/v1/ontology/relations/{assertion_id}/restore"),
+        ("GET", "/admin/v1/departments"),
+        ("POST", "/admin/v1/departments"),
+        ("PATCH", "/admin/v1/departments/{dept_code}"),
+        ("GET", "/admin/v1/review-tasks/{task_id}"),
+        ("POST", "/admin/v1/review-tasks/{task_id}/decision"),
+        ("GET", "/admin/v1/ontology/unregistered-terms"),
+        ("GET", "/admin/v1/ontology/relation-types"),
+        ("POST", "/admin/v1/ontology/relation-types"),
+        ("PATCH", "/admin/v1/ontology/relation-types/{relation_type}"),
+        ("GET", "/admin/v1/conflicts"),
+        ("POST", "/admin/v1/conflicts"),
+        ("GET", "/admin/v1/conflicts/candidates"),
+        ("GET", "/admin/v1/conflicts/candidates/{task_id}"),
+        ("POST", "/admin/v1/conflicts/candidates/{task_id}/approve"),
+        ("POST", "/admin/v1/conflicts/candidates/{task_id}/reject"),
+        ("PATCH", "/admin/v1/conflicts/{conflict_id}"),
+        ("POST", "/admin/v1/conflicts/{conflict_id}/confirm"),
+        ("POST", "/admin/v1/conflicts/{conflict_id}/revoke"),
         ("POST", "/admin/v1/ontology/requests"),  # 1.0 밖(계획 2.2, 빼면 이 세 줄도)
         ("GET", "/admin/v1/ontology/requests/mine"),
         ("GET", "/admin/v1/ontology/requests/concepts"),
-        ("GET", "/admin/v1/accounts"),  # 1.0 밖(계정 찾기와 바꾸기, 빼면 이 네 줄도)
+        ("GET", "/admin/v1/accounts"),  # 1.0 밖(계정 찾기와 바꾸기, 빼면 이 여덟 줄도)
         ("PUT", "/admin/v1/accounts/{user_id}/role"),
         ("PUT", "/admin/v1/accounts/{user_id}/access-end-date"),
+        ("POST", "/admin/v1/accounts/{user_id}/deactivate"),
         ("POST", "/admin/v1/accounts/{user_id}/reactivate"),
+        ("PATCH", "/admin/v1/accounts/{user_id}/extra-depts"),
+        ("POST", "/admin/v1/accounts/{user_id}/dept-grants"),
+        ("POST", "/admin/v1/accounts/{user_id}/dept-grants/{grant_id}/revoke"),
+        ("GET", "/admin/v1/review-tasks"),  # 1.0 밖(할 일 목록)
         ("GET", "/api/v1/laws"),  # 1.0 밖(법령 조회)
         ("GET", "/api/v1/laws/{law_id}"),
     },

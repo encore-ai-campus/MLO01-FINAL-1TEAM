@@ -1,4 +1,5 @@
 """문서 관리 조회 3종(목록 · 상세 · 변경점, documents_admin.md §3)."""
+import asyncio
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime
@@ -45,11 +46,13 @@ from rag_api.documents.admin.common import (
     _meta_date,
     _review_version_changed,
     _to_kst,
-    diff_markdown,
     unseen_reason,
 )
 from rag_api.documents.admin.view import build_document
-from rag_api.documents.service import HEAD_CHARS, Opened, audit_later, not_found
+from rag_api.documents.compare import diff_markdown
+from rag_api.documents.service import HEAD_CHARS, Opened, not_found
+from rag_api.knowledge.candidate_lines import for_review
+from rag_api.shared.access_audit import audit_later
 from rag_shared import audit
 from rag_shared.current_version import today_kst
 from rag_shared.policy.document_view import view_sql
@@ -67,7 +70,7 @@ def _pending_meta(versions: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
     return split_header(pending["head"])[0] if pending is not None else {}
 
 
-def _reviewable(who: Access, doc: Mapping[str, Any], pending: Mapping[str, Any], meta: Mapping[str, Any]) -> bool:
+def reviewable(who: Access, doc: Mapping[str, Any], pending: Mapping[str, Any], meta: Mapping[str, Any]) -> bool:
     """변경점을 열 수 있는 대기 판만 검수 목록에 둠: 검수 화면 권한(`_review_access`)과, 문서와 대기 판의 종류 · 등급을 둘 다 보는 검수 규칙."""
     if _review_access(who.reader, doc, pending, meta).blocked:
         return False
@@ -138,7 +141,7 @@ async def list_documents(
 
     docs = [d for _, d in built]
     if query.view == "review":
-        docs = [d for r, d in built if d.pending is not None and _reviewable(who, r, _find_pending(by_doc[r["doc_id"]]), metas[r["doc_id"]])]
+        docs = [d for r, d in built if d.pending is not None and reviewable(who, r, _find_pending(by_doc[r["doc_id"]]), metas[r["doc_id"]])]
         docs.sort(key=lambda d: (d.pending.uploaded_at, d.doc_id))
     elif query.view == "expiring":
         docs = [d for d in docs if d.flags.expiring and d.current is not None and d.current.effective_to is not None]
@@ -156,6 +159,14 @@ def _rejection(version, info: dict | None, kept: list[tuple[datetime, datetime]]
     if info is not None:
         return VersionRejection(reason=info["reason"], rejected_by=info["rejected_by"], rejected_at=_to_kst(info["rejected_at"]))
     return ArchivedRejection() if kept and version["created_at"] < kept[0][0] else SupersededRejection()
+
+
+async def _replaced_by(conn, doc_id: str | None, who: Access) -> str | None:
+    """대신한 사규의 번호. 게시돼 있고 이 사람이 볼 수 있을 때만: 업로드의 `409`(대신할 양식이 이미 있음)와 같은 조건."""
+    if doc_id is None:
+        return None
+    sql, args = render("SELECT d.doc_id FROM document d WHERE d.doc_id = {doc_id} AND d.current_version_id IS NOT NULL AND {where}", doc_id=doc_id, where=view_sql(who.reader.view))
+    return await conn.fetchval(sql, *args)
 
 
 async def get_document(
@@ -192,6 +203,7 @@ async def get_document(
             else None
         )
 
+        replaced_by = await _replaced_by(conn, doc["replaced_by_doc_id"], who)
         # 반려 감사를 읽은 뒤에 읽음: 그 사이 분기가 떼어져도 옮겨진 것을 밀려난 것으로 보지 않음
         kept = await audit.partition_ranges(conn, "auth_audit_log")
 
@@ -226,7 +238,7 @@ async def get_document(
         if job_row is not None
         else None
     )
-    return AdminDocumentDetailResponse(**summary.model_dump(), versions=versions, restore_job=restore_job, trace_id=trace_id)
+    return AdminDocumentDetailResponse(**summary.model_dump(), versions=versions, restore_job=restore_job, replaced_by_doc_id=replaced_by, trace_id=trace_id)
 
 
 async def get_version_diff(
@@ -269,8 +281,10 @@ async def get_version_diff(
             if cand is not None and _is_current_version(doc, cand, day):
                 base = cand
 
+        conflicts, read = await for_review(conn, who.reader.view, version_id, who.conflict_policy.departments)
+
     base_body = body_of(base["raw_markdown"]) if base is not None else None
-    hunks = diff_markdown(base_body, target_body)
+    diff = await asyncio.to_thread(diff_markdown, base_body, target_body)
 
     fm_owner = target_meta.get("dept_owner")
     fm_allowed = target_meta.get("allowed_depts")
@@ -289,13 +303,16 @@ async def get_version_diff(
 
     # 연 사람이 누구든 대기 판의 본문을 읽은 것이라 늘 한 줄(22차 1-1: 응답 밖에서 쓰고, 못 써도 200)
     opened = Opened(doc_id, doc["dept_owner"], target["version_id"], target["doc_version"], review_level(doc, target), "review_diff")
-    audit_later(pool, trace_id, who.ctx.user_id, opened.detail(who.ctx, trace_id), who.ip, action="doc_view")
+    for shown in (opened, *(other for other_id, other in read.items() if other_id != doc_id)):
+        audit_later(pool, trace_id, who.ctx.user_id, shown.detail(who.ctx, trace_id), who.ip, action="doc_view")
 
     return VersionDiffResponse(
         doc_id=doc_id,
         base=DiffVersionRef(version_id=base["version_id"], doc_version=base["doc_version"]) if base is not None else None,
         target=DiffVersionRef(version_id=target["version_id"], doc_version=target["doc_version"]),
         frontmatter=frontmatter,
-        hunks=hunks,
+        hunks=diff.hunks,
+        is_coarse=diff.is_coarse,
+        conflicts=conflicts,
         trace_id=trace_id,
     )

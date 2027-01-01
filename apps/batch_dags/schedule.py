@@ -20,7 +20,9 @@ JOBS = {
     "quarterly_overdue": ("00:30", PIPELINE),  # 종료 작업이 닫은 문서의 점검도 닫게 그 뒤에
     "purge_offboarded": ("01:00", PIPELINE),  # 1시간 50분까지. 묶음의 10분 앞에 멈추고 30분 뒤까지 시작하지 않으므로 그때로 옮기지 않음
     "law_sync": ("02:00", PIPELINE),
+    "knowledge_upkeep": ("02:30", PIPELINE),  # 법령을 받은 뒤
     "deactivate_expired": (NIGHTLY, BATCH),
+    "purge_login_records": (NIGHTLY, BATCH),
     "retag": (NIGHTLY, PIPELINE),
     "llm_candidates": (NIGHTLY, PIPELINE),
     "purge_chunks": (NIGHTLY, BATCH),
@@ -30,6 +32,7 @@ JOBS = {
     "purge_answer_pending": (NIGHTLY, BATCH),
     "purge_lineage_lake": (NIGHTLY, BATCH),
     "compact_lineage_lake": (NIGHTLY, BATCH),
+    "detach_lineage_quarters": (NIGHTLY, BATCH),
     "purge_ops_incidents": (NIGHTLY, BATCH),
     "purge_rate_counters": (NIGHTLY, BATCH),
     "ensure_partitions": (NIGHTLY, BATCH),

@@ -31,13 +31,18 @@ def _break(storage: S3Storage, kind: str) -> None:
         storage.client.get_object = storage.client.head_object = refuse
 
 
+def _mark_deleted(storage: S3Storage, key: str) -> str:
+    return storage.client.delete_object(Bucket=storage.bucket, Key=key)["VersionId"]
+
+
 @pytest.fixture(params=["versioned", "plain", "locked"])
 def place(request):
     with rustfs() as (s3, bucket):
         if request.param != "versioned":
             bucket = f"{request.param}-{uuid4().hex}"
             s3.create_bucket(Bucket=bucket, ObjectLockEnabledForBucket=request.param == "locked")
-        yield Place(open_rustfs, (s3.meta.endpoint_url, bucket), break_it=_break)
+        yield Place(open_rustfs, (s3.meta.endpoint_url, bucket), break_it=_break,
+                    mark_deleted=None if request.param == "plain" else _mark_deleted)
 
 
 def test_missing_stays_missing_when_the_key_may_not_list(monkeypatch):

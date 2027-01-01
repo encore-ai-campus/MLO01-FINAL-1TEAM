@@ -15,6 +15,7 @@ from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_
 
 REVIEWS = (Action.APPROVE, Action.REJECT)
 _UPLOAD_ACTIONS = (*UPLOADS.values(), Action.CHANGE_DOC_TYPE, *PUBLISHES.values())
+BATCH = "batch_import"  # 이관 명령이 접수한 길(`document_intake.via`)
 REVIEW_REASONS = ("low_confidence", "sensitive_dept", "manual_review")
 _OWN_UPLOAD = {Action.APPROVE: "본인이 올린 문서는 직접 승인할 수 없습니다.", Action.REJECT: "본인이 올린 문서는 직접 반려할 수 없습니다."}
 

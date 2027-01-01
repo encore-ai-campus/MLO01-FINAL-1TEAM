@@ -15,12 +15,11 @@ from datetime import date, datetime, timezone
 from typing import Protocol
 from uuid import UUID
 
+from rag_shared.account_state import lock_accounts
 from rag_shared.audit import record
-
 from .account_policy import ACCOUNT_POLICY
 from .first_admin_gate import Binding, EnrollmentBlocked, Evidence, check_locked
 from .login import digest
-
 
 def require(condition):
     if not condition:
@@ -242,6 +241,7 @@ async def issue(conn, controls: Controls, approval: UUID, *, authorize=None, boo
     require(not conn.is_in_transaction() and controls is not None)
     secret = secrets.token_urlsafe(32)
     async with conn.transaction():
+        await lock_accounts(conn)
         await conn.execute("LOCK TABLE public.user_account IN SHARE ROW EXCLUSIVE MODE")
         p, review, row = await _read(conn, approval, controls, "issue")
         if not row["predecessor"]:

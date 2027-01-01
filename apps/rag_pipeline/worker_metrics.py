@@ -26,7 +26,7 @@ TASK_TYPES = ("doc_classify", "quarterly_overdue", "knowledge_candidate", "dict_
 TASKS_SQL = "SELECT task_type, count(*) FROM review_task WHERE status = 'pending' GROUP BY task_type"
 # 팩 설치의 기록은 이름에 팩의 해시가 들어가 `other` 로 모음(가장 최근 것)
 CHECKPOINTS_SQL = """
-SELECT CASE WHEN pipeline_name IN ('retag', 'dictionary-applied', 'llm_candidates', 'embedding-swap') THEN pipeline_name
+SELECT CASE WHEN pipeline_name IN ('retag', 'dictionary-applied', 'llm_candidates', 'embedding-swap', 'original-reconcile') THEN pipeline_name
             WHEN starts_with(pipeline_name, 'parquet_archive_') THEN 'archive_quarters' ELSE 'other' END,
        extract(epoch FROM now() - max(last_processed_at))::float8
 FROM pipeline_checkpoint GROUP BY 1
@@ -37,6 +37,8 @@ SELECT (SELECT coalesce(extract(epoch FROM now() - min(created_at)), 0)::float8 
        (SELECT count(*) FROM pipeline_job
         WHERE job_status = 'processing' AND locked_at < now() - make_interval(mins => $1)) AS stuck,
        (SELECT count(*) FROM document WHERE is_admin_review_needed) AS pending_review,
+       (SELECT (metadata_json->>'held')::int FROM pipeline_checkpoint WHERE pipeline_name = 'original-reconcile') AS originals_held,
+       (SELECT (metadata_json->>'unregistered')::int FROM pipeline_checkpoint WHERE pipeline_name = 'original-reconcile') AS originals_unknown,
        (SELECT extract(epoch FROM now() - (metadata_json->>'stopped_at')::timestamptz)::float8 FROM pipeline_checkpoint
         WHERE pipeline_name = 'embedding-swap' AND metadata_json->>'status' = ANY($2)) AS swap_s
 """

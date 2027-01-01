@@ -199,13 +199,13 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
             assert (r.status_code, r.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
     listed = (await client.get(POLICIES_URL, headers=chief)).json()["items"]
     assert [i["key"] for i in listed] == list(KEYS)
-    assert all(i["version"] == 0 and i["is_default"] for i in listed)
+    assert {i["key"]: i["value"] for i in listed if i["version"] or not i["is_default"]} == {"pack_gate_mode": {"enforce": False}}  # 증분이 심은 줄(판 1). 나머지는 판 0 · 기본값
     assert listed[0]["value"] == DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json")
     admin_keys = [i["key"] for i in (await client.get(POLICIES_URL, headers=admin)).json()["items"]]
     assert admin_keys == [k for k in KEYS if k != "roles" and not k.endswith("_permissions")]
 
     # 받지 않는 키 404, 넣을 수 없는 값 422(틀린 자리), 판이 다르면 409
-    for key in ("active_packs", "pack_gate_mode", "public_ojt_questions", "nope"):
+    for key in ("active_packs", "public_ojt_questions", "nope"):
         r = await client.put(f"{POLICIES_URL}/{key}", headers=admin, json={"version": 0, "value": {}, "reason": "변경"})
         assert (r.status_code, r.json()["error"]["code"]) == (404, "NOT_FOUND")
     for key, value in (*(("feature_permissions", {"rules": [{"who": {"roles": [role]}, "scope": scope, "actions": ["view_audit"]}]})
@@ -268,7 +268,7 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
     assert (listed["ontology_policy"]["version"], listed["ontology_policy"]["is_default"]) == (2, False)
     assert listed["feature_permissions"]["is_default"] is True
     assert dict(pipe.state.settings_snapshot.policy_versions) == {
-        "upload_review_permissions": 1, "input_pii_policy": 0, "request_limits": 0, "upload_formats": 0, "document_view_permissions": 0, "roles": 0, "feature_permissions": 0}
+        "upload_review_permissions": 1, "input_pii_policy": 0, "request_limits": 0, "upload_formats": 0, "builder_limits": 0, "document_view_permissions": 0, "roles": 0, "feature_permissions": 0}
 
     # PIPE 가 새 값을 검증에서 거르고 이전 값을 쓰면(롤링 중 모델이 다른 PIPE 흉내) 거짓 synced 없이 stale
     real_read = pipe_snapshot.read_policies

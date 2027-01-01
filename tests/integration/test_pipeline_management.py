@@ -4,7 +4,7 @@ import base64
 import hashlib
 import json
 from datetime import date
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import asyncpg
 import httpx
@@ -14,7 +14,7 @@ from integration_common import apply_increment, intake_basis
 from openapi_check import check
 from test_api_rate_limits import FIN, HR, isolated_db, role_pool, user
 from test_ingest_reservation_recovery import rustfs
-from test_pipeline_worker import CountingEmbedder, doc
+from test_pipeline_worker import REPLACES_WAITING, CountingEmbedder, doc, imported
 from fakes import real_tokenizer_path
 
 from rag_api.feedback import detail
@@ -79,15 +79,17 @@ async def one(worker_instance, pool):
         assert await worker_instance.run_once(conn)
 
 
-async def upload(pool, s3, raw, text, doc_id=DOC, uploader=FIN):
+async def upload(pool, s3, raw, text, doc_id=DOC, uploader=FIN, *, is_batch=False):
     intake = PgIntake(pool)
     data = text.encode()
     j = Job(str(uuid4()), str(uploader), doc_id, f"s3://{raw}/{doc_id}.md", None,
-            hashlib.sha256(data).hexdigest(), str(uuid4()), trace_id="adm-fixture")
+            hashlib.sha256(data).hexdigest(), str(uuid4()), trace_id="adm-fixture", requires_review=is_batch)
+    if is_batch:
+        j.intake_id = str(uuid5(NAMESPACE_URL, j.job_id))
     basis = await intake_basis(pool, uploader, doc_id)
     async with intake.upload_session(j.job_id) as session:
         await session.reserve(j.job_id, doc_id, uploader=j.uploader, new_doc=False, trace_id=j.trace_id,
-                              reservation=Reservation(j.intake_id, "official_policy", [], **basis))
+                              reservation=Reservation(j.intake_id, "official_policy", [], requires_review=is_batch, **basis))
         await session.prepare_put(j.job_id, j.sha256, len(data))
         result = await asyncio.to_thread(s3.put_object, Bucket=raw, Key=f"{doc_id}.md", Body=data)
         j.object_version = result["VersionId"]
@@ -435,10 +437,11 @@ def test_conditional_archive_and_late_put_after_offboarding(tokenizer, caplog, m
             assert (r8["outcome"], r8["result_code"]) == ("done", None)
             await owner.execute("UPDATE document_version SET created_at = NOW() - INTERVAL '4 years' WHERE version_id = $1", second)
 
-            release, wrote = Event(), Event()
+            started, release, wrote = Event(), Event(), Event()
             original_put = s3.put_object
 
             def late_put(**kwargs):
+                started.set()
                 assert release.wait(5)
                 try:
                     return original_put(**kwargs)
@@ -448,13 +451,22 @@ def test_conditional_archive_and_late_put_after_offboarding(tokenizer, caplog, m
             monkeypatch.setattr(s3, "put_object", late_put)
             monkeypatch.setattr(archives, "ARCHIVE_IO_TIMEOUT_S", 0.15)
             archive_store = ArchiveStore(S3Storage(s3, bucket))
-            async with pool.acquire() as conn:
-                with pytest.raises(TimeoutError):
-                    await archives.archive_version(conn, archive_store, DOC, second)
+            async with pool.acquire() as conn, pool.acquire() as probe:
                 with caplog.at_level("WARNING"):
-                    assert await conn.fetchval("SELECT fn_redact_offboarded_version($1,$2,$3)", second, "[fixture redacted]", "0"*64)
-                release.set()
+                    archiving = asyncio.create_task(archives.archive_version(conn, archive_store, DOC, second))
+                    assert await asyncio.to_thread(started.wait, 3)
+                    await asyncio.sleep(0.35)
+                    assert not archiving.done()
+                    with pytest.raises(asyncpg.LockNotAvailableError):
+                        await probe.fetchval(
+                            "SELECT 1 FROM document_version WHERE doc_id=$1 AND version_id=$2 FOR UPDATE NOWAIT",
+                            DOC, second,
+                        )
+                    release.set()
+                    with pytest.raises(TimeoutError):
+                        await archiving
                 assert await asyncio.to_thread(wrote.wait, 3)
+                assert await conn.fetchval("SELECT fn_redact_offboarded_version($1,$2,$3)", second, "[fixture redacted]", "0"*64)
                 obj = await asyncio.to_thread(s3.head_object, Bucket=bucket, Key=archive_key(second))
                 assert obj["ContentLength"] > 0
                 await archives.archive_document(conn, archive_store, DOC)
@@ -468,32 +480,25 @@ def test_conditional_archive_and_late_put_after_offboarding(tokenizer, caplog, m
 
 
 @pytest.mark.parametrize("existing", [False, True])
-def test_internal_pending_stage_keeps_proposal_and_excludes_edges(tokenizer, existing):
+def test_an_imported_version_waits_with_its_proposal_and_without_edges(tokenizer, existing):
     async def go(s3, raw):
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool:
             owner = db.owner
             await prepare(owner)
-            task = worker.Worker(pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer)
+            task = worker.Worker(pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer, upload_review_policy=REPLACES_WAITING)
             if existing:
                 j = await upload(pool, s3, raw, doc(DOC, start="2020-01-01"))
                 await one(task, pool)
                 init = await outcome(owner, UUID(j.job_id))
                 assert (init["outcome"], init["result_code"]) == ("done", None)
-                await owner.execute("UPDATE document SET classification_method='auto_dict_rule' WHERE doc_id=$1", DOC)
             before = await owner.fetchrow("SELECT * FROM document WHERE doc_id=$1", DOC)
             visible_chunks = await current_chunks(owner, before["current_version_id"]) if before else []
 
-            async def candidate(job, source):
-                assert job.lineage == DOC and not source.has_header
-                return {"doc_id": DOC, "title": "검수 대기 합성 제안", "doc_type": "official_policy",
-                        "knowledge_pack": "it_service", "source_tier": 1, "dept_owner": "HR",
-                        "allowed_depts": ["HR"], "security_level": "A", "review_reason": "sensitive_dept",
-                        "confidence_score": 0.4, "effective_from": "2020-01-01", "step_next": ["IT-FIN-976"]}
-
-            task.hooks["classify"] = candidate
+            dept, level = ("FIN", "B") if existing else ("HR", "A")  # 있는 문서의 새 판은 문서의 값을 따름
             pending = []
             for sequence in (1, 2):
-                j = await upload(pool, s3, raw, f"## 제1조\n검수 중인 합성 지침 {sequence}. 연락처 010-0123-4567.\n")
+                j = await upload(pool, s3, raw, imported(DOC, f"## 제1조\n검수 중인 합성 지침 {sequence}. 연락처 010-0123-4567.\n", reason="sensitive_dept",
+                                                         dept=dept, start="2020-01-01", extra=f"security_level: {level}\nstep_next: [IT-FIN-976]\n"), is_batch=True)
                 await one(task, pool)
                 r = await outcome(owner, UUID(j.job_id))
                 assert (r["outcome"], r["result_code"]) == ("done", None) and (await PgIntake(pool).get(j.job_id)).status == "pending_review"
@@ -511,7 +516,7 @@ def test_internal_pending_stage_keeps_proposal_and_excludes_edges(tokenizer, exi
             assert {r["version_id"]:r["version_status"] for r in rows} == dict(zip(pending, ("rejected","pending_review")))
             head, body = split_header(next(row for row in rows if row["version_status"] == "pending_review")["raw_markdown"])
             assert (head["dept_owner"], head["security_level"], head["allowed_depts"], head["confidence_score"], head["review_reason"]) == (
-                "HR", "A", ["HR"], 0.4, "sensitive_dept")
+                dept, level, [dept], 0.4, "sensitive_dept")
             assert "[연락처]" in body and "010-0123-4567" not in body
             assert not await owner.fetchval("SELECT EXISTS(SELECT 1 FROM knowledge_assertion WHERE evidence_version_id=ANY($1))", pending)
             assert await current_chunks(owner, current["current_version_id"]) == visible_chunks
@@ -727,14 +732,14 @@ def test_review_flags_follow_pending_and_publication_transactions(tokenizer, qua
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool:
             owner = db.owner
             await prepare(owner)
-            task = worker.Worker(pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer)
+            task = worker.Worker(pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer, upload_review_policy=REPLACES_WAITING)
             first_job = await upload(pool, s3, raw, doc(DOC, start="2020-01-01"))
             await one(task, pool)
             first_row = await outcome(owner, UUID(first_job.job_id))
             assert (first_row["outcome"], first_row["result_code"]) == ("done", None)
             flagged = quarterly != "none"
             await owner.execute("""
-                UPDATE document SET classification_method='auto_dict_rule', is_admin_review_needed=$2,
+                UPDATE document SET is_admin_review_needed=$2,
                     review_reason=$3 WHERE doc_id=$1
             """, DOC, flagged, "quarterly_overdue" if flagged else None)
             existing_task = None
@@ -748,17 +753,9 @@ def test_review_flags_follow_pending_and_publication_transactions(tokenizer, qua
             doc_query = "SELECT current_version_id, dept_owner, security_level, allowed_depts FROM document WHERE doc_id=$1"
             before = await owner.fetchrow(doc_query, DOC)
             current = before["current_version_id"]
-            next_reason = "sensitive_dept"
-
-            async def proposal(job, source):
-                return {"doc_id":DOC, "title":"검수 제안", "doc_type":"official_policy", "source_tier":1,
-                        "knowledge_pack":"it_service", "dept_owner":"HR", "allowed_depts":["HR"], "security_level":"A",
-                        "review_reason":next_reason, "confidence_score":0.2, "effective_from":"2020-01-01"}
-
             seen = []
-            task.hooks["classify"] = proposal
             for next_reason in ("sensitive_dept", "low_confidence"):
-                j = await upload(pool, s3, raw, "## 제1조\n검수 대기 " + next_reason)
+                j = await upload(pool, s3, raw, imported(DOC, "## 제1조\n검수 대기 " + next_reason, reason=next_reason, start="2020-01-01"), is_batch=True)
                 await one(task, pool)
                 row = await outcome(owner, UUID(j.job_id))
                 assert (row["outcome"], row["result_code"]) == ("done", None)

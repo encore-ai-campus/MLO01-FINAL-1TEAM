@@ -1,20 +1,25 @@
 """v2.3 ingest reservation and receipt store shared by the HTTP app and worker."""
 import asyncio
 import contextlib
+import json
 import uuid
 from datetime import datetime
 from typing import Any
 
 import asyncpg
 
+from rag_pipeline.builder_upload import BUILDER
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S
-from rag_pipeline.intake_models import HEADER_TEXT_KEYS, Job, Reservation, normalize_warning_codes
+from rag_pipeline.intake_models import Job, Reservation
 from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, connection_lost
+from rag_pipeline.warning_codes import normalize_warning_codes  # noqa: F401
 from rag_shared import audit
 from rag_shared.current_version import KST, quarter
 from rag_shared.errors import ApiError
+from rag_shared.policy.document_view import stored_view
 from rag_shared.upload_formats import MARKDOWN
-from rag_shared.version_header import HEAD_CHARS
+from rag_shared.version_header import HEAD_CHARS, REPLACES_KEY, own_header
+from rag_shared.workflow_policy import BATCH
 
 # 접수 기록의 일시 오류: 같은 요청 안에서 다시 씀(pipeline.md §3.2). 그 밖의 오류는 바로 올림
 TRANSIENT = (asyncpg.PostgresConnectionError, asyncpg.InterfaceError, asyncpg.SerializationError,
@@ -32,6 +37,11 @@ class ReservationChanged(RuntimeError):
     pass
 
 
+def is_batch(intake_id: uuid.UUID) -> bool:
+    """이관 명령의 접수인지. 그 접수 번호만 경로에서 나온 uuid5 라, 끊긴 접수를 대조가 확정할 때도 앎."""
+    return intake_id.version == 5
+
+
 # 자동 채번: 같은 접두사의 가장 큰 순번 + 1. 아직 게시 전(작업 · 접수 기록 · 작업 결과에만 있는 ID)도 셈 — 처리 중인 새 문서와 번호가 겹치지 않게
 NEXT_NUMBER_SQL = """
 SELECT coalesce(max(substr(k, length($1) + 1)::numeric), 0) + 1 FROM (
@@ -45,7 +55,8 @@ SELECT j.job_id, j.job_status, j.doc_lineage_key, j.trace_id, j.created_at, i.up
        i.file_hash, i.intake_id, i.source_format, {warnings} AS warnings,
        CASE WHEN j.job_status = 'pending' THEN
            (SELECT count(*) FROM pipeline_job p LEFT JOIN document_intake pi ON pi.intake_id = p.intake_id
-            WHERE p.job_status = 'pending' AND p.created_at < j.created_at
+            WHERE p.job_status = 'pending'
+              AND (coalesce(pi.via = 'batch_import', FALSE), p.created_at) < (coalesce(i.via = 'batch_import', FALSE), j.created_at)
               AND (i.source_format <> $2 OR coalesce(pi.source_format, $2) = $2 OR p.doc_lineage_key = j.doc_lineage_key))
        END AS ahead
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id
@@ -54,7 +65,9 @@ WHERE j.job_id = $1 AND j.job_type = 'ingest'"""
 RESULT_SQL = """
 SELECT r.job_id, r.outcome, r.result_code, r.error_message, r.doc_lineage_key, r.trace_id, r.finished_at, r.version_id,
        i.uploaded_by, i.object_uri, i.object_version_id, i.file_hash, i.intake_id, i.source_format, i.created_at,
-       v.doc_version, v.version_status, {warnings} AS warnings, v.convert_warnings, left(v.raw_markdown, {head}) AS version_head
+       v.doc_version, v.version_status, {warnings} AS warnings, v.convert_warnings,
+       CASE WHEN v.source_origin = 'builder' THEN v.raw_markdown END AS published_rule,
+       left(v.raw_markdown, {head}) AS version_head
 FROM pipeline_job_result r LEFT JOIN document_intake i ON i.intake_id = r.intake_id
 LEFT JOIN document_version v ON v.version_id = r.version_id WHERE r.job_id = $1 AND r.job_type = 'ingest'"""
 
@@ -70,7 +83,7 @@ RESERVED_SQL = f"""
 SELECT job_id, doc_lineage_key, trace_id, reservation_intake_id, reservation_uploaded_by,
        reservation_source_type, reservation_warnings, reservation_requires_review,
        coalesce(reservation_source_format, '{MARKDOWN}') AS reservation_source_format,
-       reservation_sha256, reservation_bytes, reservation_put_started_at
+       reservation_sha256, reservation_bytes, reservation_put_started_at, restore_payload -> 'stated' AS stated
 FROM pipeline_job WHERE job_id = $1 AND job_type = 'ingest' AND job_status = 'reserved'
 """
 CONFIRMED_SQL = """
@@ -127,14 +140,17 @@ class PgIntake:
                    reservation.warnings, bool(reservation.requires_review), reservation.source_format) if reservation else (None,) * 6
             scope = reservation.accepted_scope if reservation else None
             accepted = (scope["security_level"], list(scope["allowed_depts"])) if scope else (None, None)
+            kept = {"stated": dict(reservation.stated)} if reservation and reservation.stated else {}
+            if reservation and reservation.uploader_view:
+                kept["uploader_view"] = stored_view(reservation.uploader_view)
             basis = (reservation.accepted_role, reservation.accepted_doc_type) if reservation else (None, None)
             await conn.execute("""
                 INSERT INTO pipeline_job (job_id, job_type, job_status, doc_lineage_key, trace_id,
                     reservation_intake_id, reservation_uploaded_by, reservation_source_type, reservation_warnings,
                     reservation_requires_review, reservation_source_format, accepted_security_level, accepted_allowed_depts,
-                    accepted_role, accepted_doc_type)
-                VALUES ($1, 'ingest', 'reserved', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-            """, uuid.UUID(job_id), doc_id, trace_id, *ids, *accepted, *basis)
+                    restore_payload, accepted_role, accepted_doc_type)
+                VALUES ($1, 'ingest', 'reserved', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14)
+            """, uuid.UUID(job_id), doc_id, trace_id, *ids, *accepted, json.dumps(kept), *basis)
         return doc_id
 
     async def prepare_put(self, job_id: str, sha256: str, size: int) -> None:
@@ -204,7 +220,10 @@ class PgIntake:
         raise ApiError(503, "SERVICE_UNAVAILABLE", "접수를 기록하지 못했습니다. 잠시 뒤 다시 올려 주세요.")
 
     async def finalize_intake(self, job: Job, source_type: str, detail: dict[str, Any], ip: str | None,
-                              *, via: str = "upload", expected=None) -> None:
+                              *, via: str | None = None, expected=None) -> None:
+        """감사는 사람이 한 일 그대로: 빌더의 발행은 `doc_upload` 대신 `builder_publish` 한 줄(16차 104 · 106줄), 끊긴 접수를 대조가 확정할 때도."""
+        is_builder = source_type == BUILDER
+        via = via or (BUILDER if is_builder else BATCH if is_batch(uuid.UUID(job.intake_id)) else "upload")
         async with self._connection() as conn, conn.transaction():
             jid, iid, actor = uuid.UUID(job.job_id), uuid.UUID(job.intake_id), uuid.UUID(job.uploader)
             row = await conn.fetchrow(RESERVED_SQL + " FOR UPDATE", jid)
@@ -236,7 +255,7 @@ class PgIntake:
                     reservation_sha256 = NULL, reservation_bytes = NULL, reservation_put_started_at = NULL
                 WHERE job_id = $1
             """, jid, iid)
-            await audit.record(conn, "doc_upload", actor, None, detail, ip)
+            await audit.record(conn, "builder_publish" if is_builder else "doc_upload", actor, None, detail, ip)
 
     async def acl_denied(self, actor, detail: dict[str, Any], ip: str | None, trace_id: str) -> None:
         """올리기 권한 거부 감사(상태를 바꾸지 않는 기록이라 쓰지 못해도 진행, audit.try_record)."""
@@ -270,8 +289,10 @@ class PgIntake:
         return Job(job_id, _str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"], row["object_version_id"],
                    row["file_hash"], _str(row["intake_id"]), status=status, doc_version=row["doc_version"],
                    version_id=_str(row["version_id"]), errors=errors, accepted_at=_kst(row["created_at"] or row["finished_at"]),
-                   finished_at=_kst(row["finished_at"]), warnings=[*(row["warnings"] or []), *(row["convert_warnings"] or [])], trace_id=row["trace_id"],
-                   source_format=row["source_format"], version_head=row.get("version_head"))
+                   finished_at=_kst(row["finished_at"]), warnings=[*dict.fromkeys([*(row["warnings"] or []), *(row["convert_warnings"] or [])])], trace_id=row["trace_id"],
+                   source_format=row["source_format"],
+                   replaces_doc_id=own_header(row["published_rule"], row["doc_lineage_key"]).get(REPLACES_KEY),
+                   version_head=row.get("version_head"))
 
     async def reject_reason(self, job: Job) -> str | None:
         """반려 사유는 올린 본인이 그 문서와 반려 판 머리말을 지금 볼 수 있을 때만 읽음(업로드 명세 4.1)."""

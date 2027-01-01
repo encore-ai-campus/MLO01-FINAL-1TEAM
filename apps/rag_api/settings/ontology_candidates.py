@@ -2,8 +2,8 @@
 
 - 숨김: 출처(LLM 후보의 출처 문서, 있는 개념 후보면 그 개념의 출처 문서)가 요청자가 못 보는 문서면 없는 후보처럼(목록에 없음, 404).
   판정은 용어 사전과 같은 `document_view.view_sql(who.view, "d")`. 관리 목록을 지나가는 사람이 아니면 요청 때 범위가 불분명한 후보도 닫히고,
-  LLM 후보는 뽑은 때의 값까지 볼 수 있어야 보임(`_drawn_seen_sql`). 내용은 정해진 항목 · 꼴만 내고(`_shown`), 관련 문서 ID 도 같은 판정으로 빼고 보여 줌.
-  변경 요청의 응답(제출 · 내 요청)은 `own_candidates` 와 `_shown` 을 지남.
+  내용은 정해진 항목 · 꼴만 내고(`shown_candidate`), 관련 문서 ID 도 같은 판정으로 빼고 보여 줌.
+  변경 요청의 응답(제출 · 내 요청)은 `own_candidates` 와 `shown_candidate` 를 지남.
 - 수정 후보는 표기 · 동의어 · 설명만(`CandidateUpdate`, 경계 계약 `dict_candidate`) — 관련 문서 · 열람 값을 바꾸지 않음.
 - 승인: 작업 행 `FOR UPDATE` → `pending` 아니면 409 → `op` 별로 용어 사전 서비스(`ontology_admin`)의 추가 · 수정 · 회수를
   같은 트랜잭션에서 부름(검사 · 사전 잠금 · `dict_update` 감사는 그쪽, 감사에 task_id · origin 을 더함) → 결정 열.
@@ -22,30 +22,14 @@ from pydantic import BaseModel, ValidationError
 
 from rag_api.contracts.common import page_cursor, page_key
 from rag_api.contracts.ontology import Concept
-from rag_api.contracts.ontology_candidates import (
-    Candidate,
-    CandidateApproveRequest,
-    CandidateApproveResponse,
-    CandidateListQuery,
-    CandidateListResponse,
-    CandidateRejectRequest,
-    CandidateResponse,
-)
+from rag_api.contracts.ontology_candidates import (Candidate, CandidateApproveRequest, CandidateApproveResponse, CandidateListQuery,
+                                                   CandidateListResponse, CandidateRejectRequest, CandidateResponse)
 from rag_api.documents.admin.common import _conflict, _to_kst
 from rag_api.settings import ontology_admin
 from rag_api.settings.ontology_admin import ACL_FIELDS, WHOLE_DEPTS, Edit, _pii
 from rag_shared.concept_access import concept_view_sql
-from rag_shared.concept_candidates import (
-    CONCEPT_TASK,
-    SOURCE_TYPES,
-    TASK_TYPES,
-    CandidatePayload,
-    CandidateScope,
-    CandidateUpdate,
-    may_add_words,
-    request_scope,
-    still_for_the_same_people,
-)
+from rag_shared.concept_candidates import (CONCEPT_TASK, SOURCE_TYPES, TASK_TYPES, CandidatePayload, CandidateScope, CandidateUpdate,
+                                           may_add_words, request_scope, still_for_the_same_people)
 from rag_shared.concept_input import ConceptCreateRequest, cleaned
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
@@ -55,7 +39,7 @@ from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.sql import Sql, render
 
 # 있는 개념 후보(작업 종류나 op 어느 한쪽이라도)와 승인되어 개념이 된 새 용어는 개념 출처도 숨김에 걸림. hidden_doc_ids = 내용(values · before)의 관련 문서
-# ID 중 보는 사람이 볼 수 없는 것(_shown 이 뺌, 용어 사전의 관련 문서 숨김과 같은 규칙). concept_* 와 source_doc_type 은 그 개념의 지금 값(내 요청이 옛 값을 낼지 정함, 응답에 없음)
+# ID 중 보는 사람이 볼 수 없는 것(shown_candidate 이 뺌, 용어 사전의 관련 문서 숨김과 같은 규칙). concept_* 와 source_doc_type 은 그 개념의 지금 값(내 요청이 옛 값을 낼지 정함, 응답에 없음)
 CANDIDATES_SQL = """
 SELECT t.task_id, t.task_type, t.target_type, t.target_id, t.target_dept_owner, t.reason, t.payload_json::text AS payload,
        t.status, t.decided_by, t.decision_note, t.decided_at, t.created_at,
@@ -117,7 +101,7 @@ def _shape(annotation, name: str) -> str:
 
 
 def _fields(model: type[BaseModel], *, objects: bool = True) -> dict:
-    """응답에 낼 필드 → 꼴 검사. `Field(exclude=True)` 필드(요청 때 열람 범위 `scope`)는 표에 없어 `_shown` 이 뺌."""
+    """응답에 낼 필드 → 꼴 검사. `Field(exclude=True)` 필드(요청 때 열람 범위 `scope`)는 표에 없어 `shown_candidate` 이 뺌."""
     shapes = {name: _shape(f.annotation, name) for name, f in model.model_fields.items() if not f.exclude}
     if not objects and (inner := [name for name, shape in shapes.items() if shape == "object"]):
         raise TypeError(f"개념 필드에 객체 꼴(숨길 문서 ID 찾기 SQL 은 한 단계 깊이만): {inner}")
@@ -150,7 +134,7 @@ def _hides_unknown(who: Reader | None, payload) -> bool:
     return not isinstance(scope.get("source_doc_type"), str)
 
 
-def _shown(task: dict, who: Reader | None = None) -> dict:
+def shown_candidate(task: dict, who: Reader | None = None) -> dict:
     """응답에 낼 후보: 정해진 항목만, 숨길 관련 문서 ID 제외. 종류 미상 옛 후보의 `before` · 자유 입력 칸은 종류 제한자에게 가림."""
     hidden = set(task.pop("hidden_doc_ids", ()))
     raw = task["payload"]
@@ -160,6 +144,9 @@ def _shown(task: dict, who: Reader | None = None) -> dict:
         picked.pop("before", None)
         out["reason"], out["decision_note"] = None, None
     return out
+
+
+_shown = shown_candidate
 
 
 def _opt_acl(box: str, level_key: str, depts_key: str, vis: Sql) -> Sql:
@@ -212,7 +199,7 @@ def _seen_sql(who: Reader) -> Sql:
             + concept_view_sql(who.view, level, depts, Sql("t.payload_json->'scope'->>'source_doc_type'")) + Sql(", FALSE) "))
 
 
-async def _candidates(conn, who: Reader, filters: Sql, tail: Sql) -> list[dict]:
+async def find_candidates(conn, who: Reader, filters: Sql, tail: Sql) -> list[dict]:
     """사전 편집 · 후보 검수 조회: 출처 문서 + 개념 · 후보 자체 ACL 이 `LIMIT` 앞에서 걸림."""
     extra = _admin_acl_sql(who)
     if not passes_unseen(Gate.RECORD, who):
@@ -230,7 +217,7 @@ async def own_candidates(conn, who: Reader, filters: Sql, tail: Sql) -> list[dic
 
 
 async def _task(conn, who, task_id: UUID, *, lock: bool = False) -> dict:
-    rows = await _candidates(conn, who, Sql("AND t.task_id = $?", (task_id,)), Sql(" FOR UPDATE OF t" if lock else ""))
+    rows = await find_candidates(conn, who, Sql("AND t.task_id = $?", (task_id,)), Sql(" FOR UPDATE OF t" if lock else ""))
     return found_task(rows)
 
 
@@ -253,15 +240,15 @@ async def list_candidates(pool, query: CandidateListQuery, who: Reader, trace_id
     if key := page_key(query.cursor, query.page()):  # 순서(created_at, task_id) 열쇠라 넘기는 사이 결정해도 건너뛰지 않음
         filters += Sql(" AND (t.created_at, t.task_id) > ($?, $?)", key)
     async with pool.acquire() as conn:
-        rows = await _candidates(conn, who, filters, Sql("ORDER BY t.created_at, t.task_id LIMIT $?", (query.limit + 1,)))
+        rows = await find_candidates(conn, who, filters, Sql("ORDER BY t.created_at, t.task_id LIMIT $?", (query.limit + 1,)))
     page, cursor = next_page(query, rows)
-    return CandidateListResponse(candidates=[Candidate(**_shown(r, who)) for r in page], next_cursor=cursor, trace_id=trace_id)
+    return CandidateListResponse(candidates=[Candidate(**shown_candidate(r, who)) for r in page], next_cursor=cursor, trace_id=trace_id)
 
 
 async def get_candidate(pool, task_id: UUID, who: Reader, trace_id: str) -> CandidateResponse:
     async with pool.acquire() as conn:
         row = await _task(conn, who, task_id)
-    return CandidateResponse(**_shown(row, who), trace_id=trace_id)
+    return CandidateResponse(**shown_candidate(row, who), trace_id=trace_id)
 
 
 def _parsed(model: type[BaseModel], data, **context):
@@ -326,9 +313,12 @@ def _source_values(source: dict, payload: CandidatePayload) -> dict:
 async def _create(conn, edit: Edit, task: dict, payload: CandidatePayload) -> tuple[dict, list[str]]:
     sent = ontology_admin.create_fields(edit, _parsed(ConceptCreateRequest, payload.values))
     sent["description"], warnings = _pii("description", sent["description"], edit.pii_block)
+    had = None
     if payload.source_doc_id is not None:
-        sent |= _source_values(await _source(conn, payload.source_doc_id), payload)
-    concept = await ontology_admin.insert_concept(conn, edit, sent | {"source_type": SOURCE_TYPES[payload.origin]})
+        source = await _source(conn, payload.source_doc_id)
+        sent |= _source_values(source, payload)
+        had = source["allowed_depts"]  # 이미 그 부서에 열린 문서의 용어라, 그사이 끈 부서여도 새로 여는 것이 아님
+    concept = await ontology_admin.insert_concept(conn, edit, sent | {"source_type": SOURCE_TYPES[payload.origin]}, had)
     return concept, warnings
 
 
@@ -358,7 +348,7 @@ async def approve_candidate(edit: Edit, task_id: UUID, body: CandidateApproveReq
         tagged = replace(edit, audit={"task_id": str(task_id), "origin": payload.origin})
         concept, more = await APPLY[payload.op](conn, tagged, task, payload)
         await conn.execute(DECIDE_SQL, task_id, "approved", edit.ctx.user_id, note)
-        decided = _shown(await _task(conn, edit.who, task_id), edit.who)
+        decided = shown_candidate(await _task(conn, edit.who, task_id), edit.who)
     return CandidateApproveResponse(**decided, concept=Concept(**concept), warnings=[*dict.fromkeys(warnings + more)],
                                     trace_id=edit.trace_id)
 
@@ -368,5 +358,5 @@ async def reject_candidate(edit: Edit, task_id: UUID, body: CandidateRejectReque
     async with edit.pool.acquire() as conn, conn.transaction():
         await _locked_pending(conn, edit, task_id)
         await conn.execute(DECIDE_SQL, task_id, "rejected", edit.ctx.user_id, reason)
-        decided = _shown(await _task(conn, edit.who, task_id), edit.who)
+        decided = shown_candidate(await _task(conn, edit.who, task_id), edit.who)
     return CandidateResponse(**decided, warnings=warnings, trace_id=edit.trace_id)

@@ -6,7 +6,7 @@ from argparse import ArgumentParser
 
 import asyncpg
 
-from rag_pipeline.age_maintenance import prune_age_graph
+from rag_pipeline.age_maintenance import rebuild_age_graph
 from rag_pipeline.jobs import JobConfigError, for_each, job_lock, job_setting, skip_failed
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock
 from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, validate_age_graph_name, validate_graph_backend, verify_age_ready
@@ -113,7 +113,7 @@ async def prune_graph(conn, tally) -> None:
         raise JobConfigError(str(e)) from None
     if backend == "age":
         await verify_age_ready(conn, graph)
-        tally.done = (await prune_age_graph(conn, graph))["pruned"]
+        tally.done = (await rebuild_age_graph(conn, graph))["pruned"]  # 지우면서, 화면에서 되살려 PG 에만 켜진 관계를 그래프에 다시 넣음
 
 
 async def _maintain_one(conn, tally, statement: str, limit_s: int) -> bool:

@@ -33,6 +33,8 @@ def test_every_format_comes_back_the_same_way():
     for data, kind in ((GOOD, "docx"), (hwpx("제1조(목적) 이 규정은"), "hwpx"), (pdf(lines("제1조(목적) 이 규정은")), "pdf")):
         assert convert(data, kind).markdown == "### 제1조(목적)\n\n이 규정은\n"
     assert convert(docx("가", header1="<w:p><w:r><w:t>머리</w:t></w:r></w:p>"), "docx").warnings == ("WARN:CONVERT_HEADER_FOOTER:1",)
+    done = convert(docx("가", header1="<w:p><w:r><w:t>머리</w:t></w:r><w:r><w:drawing><pic:pic/></w:drawing></w:r></w:p>"), "docx")
+    assert (done.left_out, done.is_unread) == ("머리", True)
 
 
 @pytest.mark.parametrize("data, kind, code", [

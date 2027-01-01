@@ -43,9 +43,22 @@ def check(**changes):
     return validate_source(meta, departments=DEPTS)
 
 
+def test_a_closed_department_is_refused_only_when_it_is_added():
+    """끄면 새 배정만 막음(서비스 기획서 v2.0 136줄)."""
+    meta = parse_source(SRC)[0] | {"dept_owner": "FIN", "allowed_depts": ["FIN", "OLD"]}
+    assert validate_source(meta, departments=DEPTS)[0] == validate_source(meta, departments=DEPTS, had=["FIN"])[0] == ["DATA:UNKNOWN_DEPT"]
+    assert validate_source(meta, departments=DEPTS, had=["HR", "OLD"])[0] == []
+    assert validate_source(meta | {"dept_owner": "OLD"}, departments=DEPTS, had=["OLD"])[0] == ["DATA:UNKNOWN_DEPT"]
+    assert validate_source(meta | {"allowed_depts": ["GONE"]}, departments=DEPTS, had=["GONE"])[0] == ["DATA:UNKNOWN_DEPT"]
+
+
 
 def test_valid_source_has_no_errors_or_warnings():
     assert check() == ([], [])
+
+
+def test_a_department_code_with_an_underscore_fits_every_document_number():
+    assert check(doc_id="IT-CS_OPS-001", step_prev=["IT-CS_OPS-002"], step_next=["BM-CS_OPS-0003"], required_form_id="STD-CS_OPS-001") == ([], [])
 
 
 @pytest.mark.parametrize("key", ["doc_id", "title", "doc_type", "knowledge_pack", "dept_owner", "allowed_depts", "source_tier"])
@@ -57,6 +70,9 @@ def test_each_required_key_missing_or_blank(key):
 @pytest.mark.parametrize("changes, code", [
     ({"doc_id": "t-fin-001"}, "DATA:INVALID_VALUE:doc_id"),           # 소문자
     ({"doc_id": "T--FIN"}, "DATA:INVALID_VALUE:doc_id"),
+    ({"doc_id": "IT-CS OPS-001"}, "DATA:INVALID_VALUE:doc_id"),
+    ({"doc_id": "IT-CS_OPS-001\n"}, "DATA:INVALID_VALUE:doc_id"),
+    ({"doc_id": "IT-CS_OPS/../X"}, "DATA:INVALID_VALUE:doc_id"),
     ({"doc_id": "A" * 65}, "DATA:INVALID_VALUE:doc_id"),
     ({"title": "가" * 256}, "DATA:INVALID_VALUE:title"),
     ({"doc_type": "policy"}, "DATA:INVALID_VALUE:doc_type"),
@@ -92,7 +108,6 @@ def test_invalid_values(changes, code):
 
 @pytest.mark.parametrize("changes", [
     {"allowed_depts": ["FIN", "HR"]},
-    {"allowed_depts": ["OLD"]},                                         # 허용 부서는 폐지 코드도 부서 코드
     {"allowed_depts": ["PUBLIC"], "security_level": "D"},
     {"allowed_depts": ["FIN"], "security_level": "A"},
     {"allowed_depts": ["FIN"], "security_level": "B"},

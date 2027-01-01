@@ -3,6 +3,8 @@ import hashlib
 import json
 from contextlib import asynccontextmanager
 
+import pytest
+
 from rag_api.settings import ontology
 from rag_shared import tokenize
 from rag_shared.tokenize import current_dict_version, tokenize_ko
@@ -45,6 +47,14 @@ class FakeConn:
         self.in_tx = False
 
 
+def serve_dictionary(monkeypatch, *rows) -> str:
+    """서버의 길(`reload_if_changed`)로 사전을 올리고 그 판을 돌려줌. 판을 받는 쪽의 시험은 손으로 적은 이름 대신 이것을 씀. 시험 뒤 되돌아감."""
+    monkeypatch.setattr(tokenize, "_state", tokenize._state)
+    monkeypatch.setattr(ontology, "_current", None)
+    asyncio.run(ontology.reload_if_changed(FakeConn(list(rows or [row("CON-XX-930", "판잇기용어", [])]))))
+    return current_dict_version()
+
+
 def test_load_compare_swap():
     ontology._current = None
     conn = FakeConn([row("CON-XX-901", "지출결의서", ["지결", "비용정산"]),
@@ -56,7 +66,7 @@ def test_load_compare_swap():
     assert d.fingerprint == conn.fingerprint()
     assert [c.concept_id for c in d.concepts] == ["CON-XX-901", "CON-XX-903", "CON-XX-902"]
     assert d.concepts[0].synonyms == ("지결", "비용정산") and d.concepts[2].knowledge_pack == "it_service"
-    assert current_dict_version() == "v1.0"
+    assert current_dict_version() == f"v1.0@{d.fingerprint}"
     # 팩과 관계없이 모든 개념이 Kiwi 사전에 들어감
     assert tokenize_ko("계약서 사전검토와 운영 배포 승인") == ["계약서사전검토", "운영배포승인"]
 
@@ -69,15 +79,21 @@ def test_load_compare_swap():
     assert tokenize_ko("근태·휴가 근태휴가") == ["근태휴가", "근태휴가"]
 
 
-def test_a_reload_that_changes_only_the_access_scope_does_not_rebuild_kiwi(monkeypatch):
-    """문서 열람 값이 바뀌면 개념의 allowed_depts 만 바뀜: 새 값은 올리되 이벤트 루프를 1초 넘게 막는 Kiwi 재생성은 하지 않음."""
-    built = []
+@pytest.fixture
+def built(monkeypatch):
+    """Kiwi 를 새로 만들 때마다 하나씩 늘어남."""
+    made = []
 
     class CountingKiwi(tokenize.Kiwi):
         def __init__(self, *a, **k):
-            built.append(1)
+            made.append(1)
             super().__init__(*a, **k)
     monkeypatch.setattr(tokenize, "Kiwi", CountingKiwi)
+    return made
+
+
+def test_a_reload_that_changes_only_the_access_scope_does_not_rebuild_kiwi(built):
+    """문서 열람 값이 바뀌면 개념의 allowed_depts 만 바뀜: 새 값은 올리되 이벤트 루프를 1초 넘게 막는 Kiwi 재생성은 하지 않음."""
     ontology._current = None
     conn = FakeConn([{**row("CON-XX-910", "열람시험개념", ["열람동의어"]), "allowed_depts": ["HR"], "security_level": "B"}])
     assert asyncio.run(ontology.reload_if_changed(conn)) is True
@@ -90,3 +106,28 @@ def test_a_reload_that_changes_only_the_access_scope_does_not_rebuild_kiwi(monke
     conn.rows = [{**conn.rows[0], "synonyms": ["열람동의어", "새동의어"]}]
     assert asyncio.run(ontology.reload_if_changed(conn)) is True
     assert len(built) == before + 1  # 동의어가 바뀌면 다시 만듦
+
+
+@pytest.mark.parametrize("change, rebuilds", [({"synonyms": ["판동의어", "새동의어"]}, 1), ({"allowed_depts": ["FIN"]}, 0), ({"related_doc_ids": ["XX-FIN-902"]}, 0)])
+def test_every_change_that_moves_an_answer_gives_another_version_and_only_terms_rebuild_kiwi(built, change, rebuilds):
+    """관리 화면의 수정은 행의 `dict_version` 을 그대로 두므로 이름만 적으면 기록에 드러나지 않음."""
+    def version_of(rows):
+        conn.rows = rows
+        asyncio.run(ontology.reload_if_changed(conn))
+        return current_dict_version()
+    ontology._current = None
+    conn = FakeConn([])
+    before = [row("CON-XX-920", "판시험개념", ["판동의어"])]
+    first, count = version_of(before), len(built)
+    assert version_of([{**before[0], **change}]) != first and len(built) == count + rebuilds
+    assert version_of(before) == first  # 같은 내용이면 같은 값
+
+
+def test_a_long_list_of_names_is_cut_and_the_fingerprint_stays():
+    ontology._current = None
+    conn = FakeConn([row(f"CON-XX-{n}", f"긴이름개념{n}", []) | {"dict_version": f"{n:032}"} for n in range(10)])
+    asyncio.run(ontology.reload_if_changed(conn))
+    assert len(current_dict_version()) == 200 and current_dict_version().endswith(f"@{conn.fingerprint()}")
+    conn.rows = []
+    asyncio.run(ontology.reload_if_changed(conn))
+    assert current_dict_version() == ""  # 빈 사전에는 지문이 없음

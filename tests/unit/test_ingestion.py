@@ -10,6 +10,7 @@ import asyncpg
 import pytest
 from asgi_client import request
 from intake_fakes import MemoryIntake
+from readers import default_reader
 from storage_fakes import MemoryOriginalStore
 
 from rag_pipeline import ingestion, intake_store
@@ -231,7 +232,7 @@ def test_unknown_header_key_is_a_warning(app):
 
 
 def test_normalized_warning_codes_exclude_uploaded_key_text():
-    from rag_pipeline.ingestion import normalize_warning_codes
+    from rag_pipeline.warning_codes import normalize_warning_codes
 
     assert normalize_warning_codes([
         "WARN:UNKNOWN_KEY:person@example.test",
@@ -275,7 +276,7 @@ def test_pg_status_reloads_the_versioned_warning_array(completed, has_warnings):
                object_uri=None, object_version_id=None, file_hash=None, intake_id=None,
                ahead=0, created_at=now, trace_id=None, outcome="done", version_status="published",
                result_code=None, error_message=None, doc_version="v1", version_id=None, finished_at=now,
-               warnings=["WARN:UNKNOWN_KEY:unrecognized"] if has_warnings else None, convert_warnings=["WARN:CONVERT_IMAGE:2:p3-4", "문서의 글", "WARN:CONVERT_IMAGE:2 문서의 글"],
+               warnings=["WARN:UNKNOWN_KEY:unrecognized"] if has_warnings else None, convert_warnings=["WARN:CONVERT_IMAGE:2:p3-4", "문서의 글", "WARN:CONVERT_IMAGE:2 문서의 글"], published_rule=None,
                source_format="pdf")
     pool = MagicMock()
     pool.fetchval = AsyncMock(return_value=has_warnings)
@@ -457,6 +458,19 @@ def test_new_version_with_the_same_access_values_or_no_level_is_accepted(app):
                   doc_id="IT-FIN-008", stored=[]).status_code == 202
 
 
+def test_a_closed_department_is_refused_only_where_it_is_added(app):
+    """끈 부서: 새 문서의 열람 부서로는 못 적고, 이미 든 문서의 새 판은 받음(서비스 기획서 v2.0 136줄)."""
+    text = DOC.replace("allowed_depts: [FIN]", "allowed_depts: [FIN, OLD]")
+    res = upload(app, text.replace("IT-FIN-008", "IT-FIN-010"))
+    assert res.status_code == 422 and issues(res) == ["DATA:UNKNOWN_DEPT"], res.text
+    assert upload(app, text, mode="new_version", doc_id="IT-FIN-008").status_code == 422
+
+    async def lookup(doc_id):
+        return DocInfo("FIN", ("FIN", "OLD"), "B")
+    app.state.lookup_doc = lookup
+    assert upload(app, text, mode="new_version", doc_id="IT-FIN-008", stored=[]).status_code == 202
+
+
 def test_dept_manager_uploads_own_department(app):
     act_as(app, who("DEPT_MANAGER", "FIN"))
     assert upload(app, mode="new_version", doc_id="IT-FIN-008", stored=[]).status_code == 202
@@ -561,7 +575,19 @@ def test_header_pii_blocks_upload(app, line, code):
     assert code in issues(res) and app.state.intake.jobs == {}
 
 
-def test_header_phone_and_salary_only_warn(app):
+@pytest.mark.parametrize("line", ['title: "홍길동 과장 연봉 5,200만 원 조정 통보"', 'title: "홍길동 연봉 52,000,000원"', 'chapter_name: "성명: 홍길동 연봉: 52,000,000원"', 'glossary_terms: [지출결의, 홍길동 과장 급여 350만원]'])
+def test_a_persons_pay_in_the_header_is_refused_whatever_the_setting_says(app, line):
+    """머리말은 가릴 수 없고 특정 사람의 급여는 어느 문서에도 남으면 안 됨(2026-12-27 사용자). 기준의 금액은 받음."""
+    key = line.partition(":")[0]
+    header = "".join(row + "\n" for row in DOC.replace("IT-FIN-008", "IT-FIN-010").split("---\n")[1].splitlines() if not row.startswith(key + ":"))
+    text = f"---\n{header}{{}}\n---\n# 지출\n본문.\n"
+    res = upload(app, text.format(line))
+    assert (res.status_code, issues(res), app.state.intake.jobs) == (400, [f"DATA:PII_IN_HEADER:{key}:salary"], {}), res.text
+    assert res.json()["error"]["message"] == "머리말 글 값에 주민·외국인등록·여권·운전면허·카드·계좌번호·급여가 있습니다." and "길동" not in res.text
+    assert upload(app, text.format('title: "과장급 연봉 5,200만 원 기준표"'), stored=[]).status_code == 202
+
+
+def test_header_phone_only_warns(app):
     text = DOC.replace("IT-FIN-008", "IT-FIN-010").replace('title: "지출결의서 작성 매뉴얼"', 'title: "재무팀 02-1234-5678 안내"')
     res = upload(app, text, stored=[])
     assert res.status_code == 202, res.text
@@ -1025,8 +1051,17 @@ def test_reservation_carries_the_scope_fixed_at_intake(app, actor, text, mode, d
     act_as(app, who(*actor))
     res = upload(app, text, mode=mode, stored=[], **({"doc_id": doc_id} if doc_id else {}))
     assert res.status_code == 202, res.text
-    accepted = app.state.intake.reservations[res.json()["job_id"]].accepted_scope
+    kept = app.state.intake.reservations[res.json()["job_id"]]
+    accepted = kept.accepted_scope
+    assert kept.uploader_view == default_reader(who(*actor)).reads  # 워커가 다시 묻지 않게, 올린 사람이 볼 수 있던 범위도
     assert accepted == scope and type(accepted["allowed_depts"]) is list  # 튜플이면 승인 판정이 늘 거짓
+
+
+def test_a_department_opened_for_a_while_is_in_the_view_kept_for_the_worker(app):
+    act_as(app, who("ADMIN", "FIN").model_copy(update={"granted_depts": ["SLS"]}))
+    res = upload(app, DOC, mode="new_version", doc_id="IT-FIN-008", stored=[])
+    assert res.status_code == 202, res.text
+    assert app.state.intake.reservations[res.json()["job_id"]].uploader_view.lent == ("SLS",)
 
 
 @pytest.mark.parametrize("doc, scope, widened", [

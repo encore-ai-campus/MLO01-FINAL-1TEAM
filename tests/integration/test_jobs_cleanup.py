@@ -191,6 +191,23 @@ def test_graph_job_does_nothing_without_age_and_rejects_a_wrong_backend(scenario
     scenario(go)
 
 
+def test_the_nightly_graph_job_also_puts_back_what_a_person_restored(scenario, monkeypatch):
+    """지우기만 하면 화면에서 되살린 관계가 AGE 의 흐름도에 돌아오지 않음."""
+    async def ready(conn, graph):
+        return None
+
+    async def rebuilt(conn, graph):
+        assert await conn.fetchval("SELECT session_user") == "rag_batch"
+        return {"pruned": 3, "graph": graph}
+
+    async def go(owner, call):
+        monkeypatch.setenv("GRAPH_BACKEND", "age")
+        monkeypatch.setattr(cleanup, "verify_age_ready", ready)
+        monkeypatch.setattr(cleanup, "rebuild_age_graph", rebuilt)
+        assert await call("prune_graph") == (jobs.OK, 3, 0)
+    scenario(go)
+
+
 def test_maintain_reindexes_only_on_sunday_and_reports_a_skipped_table(scenario, monkeypatch):
     nodes = "SELECT array_agg(relfilenode ORDER BY relname) FROM pg_class WHERE oid IN (SELECT indexrelid FROM pg_index WHERE indrelid = ANY($1::text[]::regclass[]))"
     tables = list(cleanup.REINDEX_TABLES)

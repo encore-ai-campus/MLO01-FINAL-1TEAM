@@ -2,6 +2,7 @@
 import asyncio
 import dataclasses
 import json
+import re
 import shutil
 import uuid
 
@@ -26,7 +27,7 @@ from rag_shared.policy_settings import DEFAULTS, parse_setting
 QUESTION = "출장비 정산"
 RULE = DEFAULTS["answer_evidence"].model_dump(mode="json")
 SECRET_ANSWER = "비밀스러운 답변 문장"
-VERSIONS = {"code": "c0de", "prompt": "abc", "embedding": "m", "data": None, "policy": {"qa_history": 2}}
+VERSIONS = {"code": "c0de", "prompt": "abc", "embedding": "m", "llm": "compatible/m@0123456789abcdef", "data": None, "policy": {"qa_history": 2}}
 
 
 def graded(doc, n, level, lexemes=("출장비", "출장", "정산")):
@@ -218,12 +219,57 @@ def test_failures_before_sending_are_not():
     assert failure(busy).sent is False
 
 
+class Late(FakeLLM):
+    async def parse(self, *args, **kwargs):
+        raise LLMFailed("LLM_TIMEOUT", "x", sent=True)
+
+
 def test_a_failure_after_sending_reaches_the_record():
-    class Late(FakeLLM):
-        async def parse(self, *args, **kwargs):
-            raise LLMFailed("LLM_TIMEOUT", "x", sent=True)
     _, event, run = record(t.FakeEngine(t.result(FOUND)), lambda cfg: Late(cfg=cfg))
     assert {f[1:] for f in flags(event).values()} == {(True, True)} and run["llm_error"] == "LLM_TIMEOUT"
+
+
+# --- LLM 의 이름 ----------------------------------------------------------------------------------------------------
+
+FOLLOW_UP = {"question": "그럼 주차비는?", "history": [{"role": "user", "content": QUESTION}]}  # 다시 써도 근거가 부족해 답변 LLM 까지 가지 않음
+
+
+@pytest.mark.parametrize("found, llm, body, named", [
+    ({}, says(0), {}, True),
+    ({}, lambda cfg: Late(cfg=cfg), {}, True),  # 불렀으나 실패
+    ({}, None, {}, False),
+    ({"cosine": 0.1}, says(0), {}, False),  # 부르기 전에 근거 부족
+    ({}, lambda cfg: FakeLLM(rewrite_reply={"standalone_query": QUESTION, "is_followup": True}, cfg=cfg), FOLLOW_UP, True),  # 다시 쓰기만
+    ({}, lambda cfg: FakeLLM(rewrite_reply={"standalone_query": "", "is_followup": True}, cfg=cfg), FOLLOW_UP, False),  # 규칙이 대신 씀
+], ids=["answered", "failed", "no-llm", "too-little", "only-rewritten", "rewritten-by-rule"])
+def test_the_llm_is_named_when_it_answered_or_rewrote_the_question(found, llm, body, named):
+    _, event, run = record(t.FakeEngine(t.result(FOUND, **found)), llm, **body)
+    assert run["versions"]["llm"] == (VERSIONS["llm"] if named else None)
+    assert body == {} or event["llm"] == "none"
+
+
+KEY, HOST = "sk-made-up-key-0123456789", "llm.example.invalid"
+CLAUDE = {"llm_provider": "anthropic", "llm_base_url": "", "llm_model": "claude-made-up"}
+
+
+def llm_name(**changes) -> str | None:
+    return versions.app_versions(Config(**{"database_url": "x", "llm_base_url": f"https://{HOST}/v1", "llm_model": "org/model-7b", "llm_api_key": KEY} | changes))["llm"]
+
+
+def test_the_name_of_the_llm_shows_the_model_and_nothing_of_the_address_or_the_key():
+    assert re.fullmatch("compatible/org/model-7b@[0-9a-f]{16}", llm_name()) and llm_name() == llm_name()
+    assert not [w for w in (KEY, HOST, "https", "temperature") if w in llm_name()]
+    assert llm_name(**CLAUDE).startswith("anthropic/claude-made-up@") and llm_name(llm_base_url="") is None
+    long = llm_name(llm_model="m" * 500)
+    assert len(long) == 200 and long[-17:] == f"@{long[-16:]}" and long != llm_name(llm_model="m" * 500, llm_temperature=0.7)  # 이름이 잘려도 해시는 남음
+
+
+@pytest.mark.parametrize("base, change, other", [
+    ({}, {"llm_base_url": "https://other.example.invalid/v1"}, True), ({}, {"llm_base_url": f"https://{HOST}/v2"}, True), ({}, {"llm_temperature": 0.7}, True),
+    ({}, {"llm_max_tokens": 100}, True), ({}, {"llm_reasoning_effort": "low"}, True), (CLAUDE, {"llm_thinking": "adaptive"}, True),
+    ({}, {"llm_api_key": "sk-another-key"}, False), (CLAUDE, {"llm_api_key": "sk-another-key"}, False), ({}, {"llm_timeout_s": 60.0}, False)])
+def test_another_server_or_option_is_another_version_but_another_key_is_not(base, change, other):
+    assert (llm_name(**base | change) != llm_name(**base)) is other
 
 
 # --- 코드 판 --------------------------------------------------------------------------------------------------------

@@ -116,7 +116,8 @@ def shared_dsn():
                           "20261227_03_admin_without_extra_depts", "20261227_04_document_view_permissions", "20261227_05_account_roles",
                           "20261227_06_doc_align", "20261227_11_original_gone",
                           "20261228_03_model_artifact", "20261228_04_answer_label", "20261228_05_model_gate",
-                          "20261228_06_training_data", "20261229_01_offboarding_purge", "20261231_02_account_end_date"):
+                          "20261228_06_training_data", "20261229_01_offboarding_purge", "20261231_02_account_end_date",
+                          "20261231_04_account_access", "20261231_06_document_entry", "20261231_07_answer_llm_version"):
             await apply_increment(conn, increment)
         await conn.executemany(
             "INSERT INTO user_account (login_id, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"

@@ -361,10 +361,10 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                         for pipe, every in ((pipe_app, "60"), (pipe_poller_app, "0.1")):
                             monkeypatch.setenv("SETTINGS_REFRESH_S", every)
                             await running.enter_async_context(pipe.router.lifespan_context(pipe))
-                        # rag_pipeline 실제 권한 확인: default_name 조회는 거부(42501), 스냅샷은 정상 적재
+                        # rag_pipeline 실제 권한 확인: 부서 업무 소개 조회는 거부(42501), 스냅샷은 정상 적재
                         assert await pipe_app.state.pool.fetchval("SELECT current_user") == "rag_pipeline"
                         with pytest.raises(Exception):
-                            await pipe_app.state.pool.fetch("SELECT default_name FROM department")
+                            await pipe_app.state.pool.fetch("SELECT mission_profile FROM department")
                         assert pipe_app.state.settings_snapshot.active_pack == "it_service"
                         assert pipe_app.state.settings_snapshot.departments["FIN"] is True
 
@@ -397,7 +397,7 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
 
                             # 게이트 1: 평가 없음 → 사유 없으면 409
                             r_no_eval = await client.put(PACK_ACTIVE_URL, json={"active_pack": "ecommerce"})
-                            assert r_no_eval.status_code == 409 and r_no_eval.json()["error"]["reason"] == "NO_RECENT_EVAL"
+                            assert r_no_eval.status_code == 409 and r_no_eval.json()["error"]["detail"]["reason"] == "NO_RECENT_EVAL"
 
                             # 게이트 2: 강제 전환 사유에 치명 PII(주민번호) → 400 VALIDATION_FAILED, DB 미변경
                             r_pii_block = await client.put(
@@ -455,7 +455,7 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                                 VALUES ('it_service', 'qa', NULL, 0.98, 0, 0, true, NOW())
                             """)
                             r_qa = await client.put(PACK_ACTIVE_URL, json={"active_pack": "it_service"})
-                            assert r_qa.status_code == 409 and r_qa.json()["error"]["reason"] == "INCOMPLETE_METRICS"
+                            assert r_qa.status_code == 409 and r_qa.json()["error"]["detail"]["reason"] == "INCOMPLETE_METRICS"
 
                             # 게이트 6: 보안 위반(acl_leak_count=1 또는 law_mix_count=1) → 사유가 있어도 409 절대 차단!
                             await owner.execute("""
@@ -467,7 +467,7 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                                 PACK_ACTIVE_URL,
                                 json={"active_pack": "it_service", "reason": "긴급 강제 전환 사유"},
                             )
-                            assert r_sec.status_code == 409 and r_sec.json()["error"]["reason"] == "SECURITY_VIOLATION"
+                            assert r_sec.status_code == 409 and r_sec.json()["error"]["detail"]["reason"] == "SECURITY_VIOLATION"
 
                             # 게이트 7: 뒤에 온 검색 평가가 깨끗해도 full 평가의 보안 위반은 그대로 막고(26차 3-2),
                             # evaluation_days 를 줄여 기간 밖이 되더라도 acl_leak_count · law_mix_count 모두 차단하며
@@ -483,7 +483,7 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                             """
                             await owner.execute(add_eval, "retrieval", None, 2)
                             r_still = await client.put(PACK_ACTIVE_URL, json={"active_pack": "it_service", "reason": "긴급 강제 전환 사유"})
-                            assert r_still.status_code == 409 and r_still.json()["error"]["reason"] == "SECURITY_VIOLATION"
+                            assert r_still.status_code == 409 and r_still.json()["error"]["detail"]["reason"] == "SECURITY_VIOLATION"
 
                             await save_gate(0, {"recall_at_5": 0.85, "citation_precision": 0.9, "evaluation_days": 1})
                             with patch.object(pipe_sync, "sync", wraps=pipe_sync.sync) as sync_spy:
@@ -508,7 +508,7 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                                         PACK_ACTIVE_URL,
                                         json={"active_pack": "it_service", "reason": "기간 축소 뒤 강제 전환 시도"},
                                     )
-                                    assert r_win.status_code == 409 and r_win.json()["error"]["reason"] == "SECURITY_VIOLATION"
+                                    assert r_win.status_code == 409 and r_win.json()["error"]["detail"]["reason"] == "SECURITY_VIOLATION"
                                     assert json.loads(await owner.fetchval(
                                         "SELECT setting_value::text FROM system_setting WHERE setting_key = 'active_packs'"
                                     ))["active_pack"] == "ecommerce"
@@ -526,7 +526,6 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                                             json={"active_pack": "ecommerce", "reason": "법령 혼입 검증 전 복귀"},
                                         )
                                         assert r_back.status_code == 200 and r_back.json()["active_pack"] == "ecommerce"
-
                             latest_detail = json.loads(await owner.fetchval(
                                 "SELECT detail_json::text FROM auth_audit_log WHERE action = 'pack_switch' ORDER BY created_at DESC LIMIT 1"
                             ))
@@ -537,10 +536,13 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                             )
 
                             # 게이트 8: pack_gate_mode.enforce = true → 미달/없음 시 사유가 있어도 409 차단
-                            await owner.execute("""
-                                UPDATE system_setting SET setting_value = '{"enforce": true}'::jsonb
-                                WHERE setting_key = 'pack_gate_mode'
-                            """)
+                            async def save_mode(actor, version, enforce):
+                                return await client.put("/admin/v1/settings/policies/pack_gate_mode", headers={"x-actor": actor},
+                                                        json={"version": version, "value": {"enforce": enforce}, "reason": "자동 차단 승인"})
+                            assert (await save_mode("dept_manager_fin", 1, True)).status_code == 403
+                            assert (await save_mode("admin", 1, True)).json()["version"] == 2
+                            saved = json.loads(await owner.fetchval("SELECT detail_json FROM auth_audit_log WHERE action = 'policy_update' AND detail_json ->> 'key' = 'pack_gate_mode'"))
+                            assert (saved["before"], saved["after"], saved["reason"]) == ({"enforce": False}, {"enforce": True}, "자동 차단 승인")
                             r_enf = await client.put(
                                 PACK_ACTIVE_URL,
                                 json={"active_pack": "ecommerce", "reason": "사유 제출"},
@@ -557,7 +559,7 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                             # 회사가 기준을 바꾸면 다음 전환부터: 0.95 로 올리면 막히고 0.5 로 낮추면 지나감
                             await save_gate(1, {"recall_at_5": 0.95, "citation_precision": 0.9, "evaluation_days": 14})
                             r_strict = await client.put(PACK_ACTIVE_URL, json={"active_pack": "ecommerce"})
-                            assert r_strict.status_code == 409 and r_strict.json()["error"]["reason"] == "QUALITY_BELOW_THRESHOLD"
+                            assert r_strict.status_code == 409 and r_strict.json()["error"]["detail"]["reason"] == "QUALITY_BELOW_THRESHOLD"
                             loose = {"recall_at_5": 0.5, "citation_precision": 0.5, "evaluation_days": 30}
                             await save_gate(2, loose)
 
@@ -819,15 +821,22 @@ async def _install_local_auth(owner) -> None:
                 END IF;
             END $$;
         """)
-        await owner.execute((infra / "rehearsal/fixtures/prepare-local-auth.sql").read_text())
-        await owner.execute("""
-            GRANT USAGE ON SCHEMA upmutok_auth TO rag_auth,rag_batch;
-            GRANT SELECT (user_id,login_id,password_hash,status,auth_provider,name,dept_code,extra_depts,role)
-                ON public.user_account TO rag_auth;
-            SET LOCAL ROLE rag_db_migrator;
-            SET LOCAL search_path = pg_catalog, pg_temp;
-        """)
-        await owner.execute((infra / "database/proposals/local-auth/local-auth.sql").read_text())
+        if not await owner.fetchval("SELECT to_regclass('upmutok_auth.session') IS NOT NULL"):
+            await owner.execute((infra / "rehearsal/fixtures/prepare-local-auth.sql").read_text())
+            await owner.execute("""
+                GRANT USAGE ON SCHEMA upmutok_auth TO rag_auth,rag_batch;
+                GRANT SELECT (user_id,login_id,password_hash,status,auth_provider,name,dept_code,extra_depts,role,access_end_date)
+                    ON public.user_account TO rag_auth;
+                SET LOCAL ROLE rag_db_migrator;
+                SET LOCAL search_path = pg_catalog, pg_temp;
+            """)
+            await owner.execute((infra / "database/proposals/local-auth/local-auth.sql").read_text())
+        else:
+            await owner.execute("""
+                GRANT USAGE ON SCHEMA upmutok_auth TO rag_auth,rag_batch;
+                GRANT SELECT (user_id,login_id,password_hash,status,auth_provider,name,dept_code,extra_depts,role,access_end_date)
+                    ON public.user_account TO rag_auth;
+            """)
 
 
 def _local_auth_env(db) -> dict[str, str]:

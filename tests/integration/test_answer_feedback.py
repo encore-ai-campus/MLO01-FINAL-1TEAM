@@ -70,6 +70,19 @@ def test_feedback_is_linked_to_the_answer_of_the_same_person(app_account, caplog
     app_account(run)
 
 
+def test_a_waiting_answer_of_an_older_application_is_still_moved(app_account, caplog):
+    """`versions.llm` 이 없던 때의 줄(증분 20261231_07 전, 또는 증분과 앱 사이)도 피드백이 오면 기록과 감사가 남음."""
+    async def run(client, conn):
+        await set_mode(client, conn, "feedback_only")
+        trace_id = (await ask(client))["trace_id"]
+        assert await conn.fetchval("UPDATE answer_pending SET run = run #- '{versions,llm}' RETURNING run -> 'versions' ? 'llm'") is False
+        assert await linked(conn, await report(client, trace_id)) == trace_id
+        audit, run_row = await rows(conn, trace_id)
+        assert audit and set(json.loads(run_row["r"])["versions"]) == {"dictionary", "code", "prompt", "embedding", "data", "policy"}
+        assert await counts(conn) == {"audit": 1, "run": 1, "pending": 0} and failures(caplog) == []
+    app_account(run)
+
+
 def hold_the_save(monkeypatch) -> tuple[asyncio.Event, asyncio.Event]:
     """답변을 저장하기 바로 앞에서 멈춤. 돌려주는 것은 그 자리에 왔다는 것과 풀기."""
     at, go_on, save = asyncio.Event(), asyncio.Event(), trail_store._save
@@ -283,8 +296,8 @@ def test_a_report_that_was_rolled_back_puts_the_moved_row_back(app_account, capl
 
 def test_a_database_without_the_increment_takes_reports_only_while_recording_is_off(app_account, caplog):
     """8.1 을 계획의 순서로 넣을 때(APP 이 먼저, 설정 off)와 뺀 뒤: 신고 접수와 상세가 됨. 끄지 않으면 답변과 같이 503."""
-    rollback = (MIGRATIONS.parents[1] / "proposals/v2.4/answer-record.rollback.sql").read_text(encoding="utf-8")
-    forward = (MIGRATIONS / "20261226_04_answer_record.sql").read_text(encoding="utf-8")
+    rollback = "".join((MIGRATIONS.parents[1] / f"proposals/v2.4/{name}.rollback.sql").read_text(encoding="utf-8") for name in ("answer-llm-version", "answer-record"))
+    forward = "".join((MIGRATIONS / f"{name}.sql").read_text(encoding="utf-8") for name in ("20261226_04_answer_record", "20261231_07_answer_llm_version"))
 
     async def run(client, conn):
         await conn.execute(f"BEGIN; SET LOCAL ROLE rag_db_migrator; {rollback} ALTER TABLE public.answer_feedback DROP COLUMN trace_id; COMMIT")
@@ -299,6 +312,7 @@ def test_a_database_without_the_increment_takes_reports_only_while_recording_is_
             assert failures(caplog) == ["UndefinedFunctionError"]
         finally:
             await conn.execute(f"BEGIN; SET LOCAL ROLE rag_db_migrator; {forward} COMMIT")
+            await apply_increment(conn, "20261231_07_answer_llm_version")
     app_account(run)
 
 

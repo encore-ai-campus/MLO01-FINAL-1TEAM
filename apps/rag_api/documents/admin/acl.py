@@ -1,7 +1,7 @@
 """문서 관리 열람 값 · 소관 · 존재 공개 3종(documents_admin.md §7)."""
 from collections.abc import Collection, Mapping, Sequence
 from datetime import date
-from typing import Any
+from typing import Any, NamedTuple
 
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.documents_admin import (
@@ -16,12 +16,13 @@ from rag_api.documents.admin.common import _ACL_KEYS, _conflict, _fetch_managed,
 from rag_api.documents.admin.view import build_document
 from rag_api.settings import departments as dept_store
 from rag_api.shared.reasons import check_reason
+from rag_api.knowledge.rechecks import ask_again
 from rag_shared import audit
 from rag_shared.current_version import today_kst
 from rag_shared.policy.permission import JUDGED_AFTER, Action, Decision, Granted, decide
 from rag_shared.policy.protection import can_be_discoverable
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
-from rag_shared.source_check import DEPT_LEVELS
+from rag_shared.source_check import added_depts
 
 
 def acl_refusal(g: Granted, doc: Mapping[str, Any], after: Mapping[str, Any]) -> Decision | None:
@@ -33,6 +34,19 @@ def acl_refusal(g: Granted, doc: Mapping[str, Any], after: Mapping[str, Any]) ->
               (Action.SET_DISCOVERABLE, after.get("is_discoverable", False)))
     decisions = (decide(g, action, doc, then) for action, changes in needed if changes)
     return next((decision for decision in decisions if not decision.allowed), None)
+
+
+class InactiveDepts(NamedTuple):
+    owner: list[str]
+    depts: list[str]
+
+
+async def inactive_added(conn, doc: Mapping[str, Any], depts: Sequence[str], owner: str) -> InactiveDepts:
+    """새로 더하는 부서(`added_depts`) 가운데 없거나 꺼진 것. 소관도 바뀔 때만."""
+    owners = [owner] if owner != doc["dept_owner"] else []
+    added = added_depts(depts, doc["allowed_depts"])
+    active = await dept_store.active_codes(conn, [*owners, *added]) if owners or added else set()
+    return InactiveDepts([code for code in owners if code not in active], [code for code in added if code not in active])
 
 
 async def _commit_acl_change(
@@ -66,6 +80,8 @@ async def _commit_acl_change(
         " WHERE doc_id = $1",
         doc_id, new_level, new_depts, new_owner, new_disc,
     )
+    if after.keys() - {"is_discoverable"}:
+        await ask_again(conn, doc, after, who.conflict_policy.default)
     detail: dict[str, Any] = {"doc_id": doc_id, **(extra_detail or {}), "before": before, "after": after, "trace_id": who.trace_id}
     if masked_reason is not None:
         detail["reason"] = masked_reason
@@ -104,22 +120,15 @@ async def update_acl(
     async with pool.acquire() as conn, conn.transaction():
         doc, versions = await _fetch_managed(pool, conn, who, doc_id, Action.UPDATE_ACL, Action.CHANGE_OWNER)
 
-        codes_to_check: list[str] = []
-        if body.dept_owner is not None:
-            codes_to_check.append(body.dept_owner)
-        if deduped_allowed is not None and body.security_level in DEPT_LEVELS:
-            codes_to_check.extend(deduped_allowed)
-        if codes_to_check:
-            active = await dept_store.active_codes(conn, list(dict.fromkeys(codes_to_check)))
-            if body.dept_owner is not None and body.dept_owner not in active:
-                raise ApiError(422, "VALIDATION_FAILED", "dept_owner: 활성 부서 코드가 아닙니다.", {"field": "dept_owner"})
-            if deduped_allowed is not None and body.security_level in DEPT_LEVELS and any(d not in active for d in deduped_allowed):
-                raise ApiError(422, "VALIDATION_FAILED", "allowed_depts: 활성 부서 코드만 넣을 수 있습니다.", {"field": "allowed_depts"})
-
         new_level = body.security_level if body.security_level is not None else doc["security_level"]
         new_depts = deduped_allowed if deduped_allowed is not None else list(doc["allowed_depts"])
         new_owner = body.dept_owner if body.dept_owner is not None else doc["dept_owner"]
         new_disc = can_be_discoverable(new_level) and doc["is_discoverable"]
+        added = await inactive_added(conn, doc, new_depts, new_owner)
+        if added.owner:
+            raise ApiError(422, "VALIDATION_FAILED", "dept_owner: 활성 부서 코드가 아닙니다.", {"field": "dept_owner"})
+        if added.depts:
+            raise ApiError(422, "VALIDATION_FAILED", "allowed_depts: 활성 부서 코드만 넣을 수 있습니다.", {"field": "allowed_depts"})
 
         return await _commit_acl_change(
             pool, conn, doc, versions, new_level, new_depts, new_owner, new_disc,
@@ -180,9 +189,7 @@ async def rollback_acl(
         ):
             raise _conflict("ROLLBACK_INVALID", "되돌릴 열람 값이 현재 문서 등급 규칙과 맞지 않습니다.")
 
-        needed_depts = [target_owner, *(target_depts if target_level in DEPT_LEVELS else ())]
-        active = await dept_store.active_codes(conn, list(dict.fromkeys(needed_depts)))
-        if any(code not in active for code in needed_depts):
+        if any(await inactive_added(conn, doc, target_depts, target_owner)):
             raise _conflict("ROLLBACK_INVALID", "되돌릴 부서 코드가 비활성 상태이거나 존재하지 않습니다.")
 
         return await _commit_acl_change(

@@ -1,5 +1,6 @@
 """문서 관리 API 단위 시험: 상태 판정 · 기한/배지 · 변경점 · 사유 개인정보 · 권한 가드 · 계약 검증."""
 import asyncio
+import time
 import unicodedata
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -25,7 +26,8 @@ from rag_api.contracts.documents_admin import (
     RollbackVersionRequest,
     UnpublishRequest,
 )
-from rag_api.documents.admin import Access, build_document, can_view_rejection, check_reason, diff_markdown
+from rag_api.documents.admin import Access, build_document, can_view_rejection, check_reason
+from rag_api.documents.compare import diff_markdown
 from rag_api.main import create_app
 from rag_pipeline.restore_request import RestoreRequest
 from rag_pipeline.worker import Claimed, JobError, Worker
@@ -75,6 +77,8 @@ def _ver(vid=V1, tag="v1.0", status="active", *, start=date(2026, 1, 1), end=Non
         "head": head,
         "source_format": "md",
         "convert_warnings": [],
+        "uploaded_by": None,
+        "via": "upload",
         "content_hash": "a" * 64,
     }
 
@@ -185,18 +189,58 @@ def test_verify_due_on_and_expiry_notice_days_boundaries():
 
 
 def test_diff_markdown_new_doc_and_updates():
-    new_hunks = diff_markdown(None, "# 제목\n첫 줄\n")
+    new_hunks = diff_markdown(None, "# 제목\n첫 줄\n").hunks
     assert [(h.op, h.text) for h in new_hunks] == [("insert", "# 제목\n첫 줄\n")]
 
     base = "# 기준\n정산은 30일 이내입니다.\n끝.\n"
     target = "# 기준\n정산은 20일 이내입니다.\n끝.\n"
-    hunks = diff_markdown(base, target)
+    hunks = diff_markdown(base, target).hunks
     assert [(h.op, h.text) for h in hunks] == [
         ("equal", "# 기준\n"),
         ("delete", "정산은 30일 이내입니다.\n"),
         ("insert", "정산은 20일 이내입니다.\n"),
         ("equal", "끝.\n"),
     ]
+
+
+def pieces(base, target, *, is_coarse=False):
+    hunks, coarse = diff_markdown(base, target)
+    assert coarse is is_coarse
+    assert "".join(h.text for h in hunks if h.op != "insert") == base  # 두 글이 한 글자도 빠지지 않음
+    assert "".join(h.text for h in hunks if h.op != "delete") == target
+    assert all(x.op != y.op for x, y in zip(hunks, hunks[1:])) and all(h.text for h in hunks)
+    return [(h.op, h.text) for h in hunks]
+
+
+def test_diff_shows_only_what_changed_around_blank_lines():
+    assert pieces("가\n\n나", "가\n\n나\n\n다") == [("equal", "가\n\n"), ("delete", "나"), ("insert", "나\n\n다")]
+    assert pieces("가\n\n나\n", "가\n\n나\n\n다\n") == [("equal", "가\n\n나\n"), ("insert", "\n다\n")]  # 끝에 더한 조항만
+    assert pieces("가\n나\n다\n", "가\n \n\n나\n다\n") == [("equal", "가\n"), ("insert", " \n\n"), ("equal", "나\n다\n")]  # 빈 줄만 더함
+    assert pieces("가\r\n\r\n나\r\n", "가\r\n\r\n라\r\n") == [("equal", "가\r\n\r\n"), ("delete", "나\r\n"), ("insert", "라\r\n")]
+    assert pieces("가\n\n나\n\n끝", "다\n\n라\n\n끝") == [("delete", "가\n\n나\n"), ("insert", "다\n\n라\n"), ("equal", "\n끝")]  # 사이의 빈 줄이 "같은 줄"로 끼지 않음
+    assert pieces("", "") == [] and pieces("", "가\n") == [("insert", "가\n")]
+
+
+@pytest.mark.parametrize("line", ["", "| - | - |"])  # 문서의 절반이 빈 줄, 절반이 같은 표 줄
+def test_a_full_rewrite_of_5000_lines_is_compared_within_a_second(line):
+    old = [f"제{i}조 이 조항은 {i % 97} 에 관한 것이다" for i in range(2500)]
+    base, target = f"\n{line}\n".join(old), f"\n{line}\n".join(text + " 개정" for text in old)
+    began = time.process_time()
+    diff_markdown(base, target)
+    assert time.process_time() - began < 1
+    changed_once = [*old[:1200], "제1200조 바꿈", *old[1201:]]
+    assert pieces(base, f"\n{line}\n".join(changed_once))[1:3] == [("delete", old[1200] + "\n"), ("insert", "제1200조 바꿈\n")]
+
+
+def test_short_lines_that_keep_coming_back_do_not_hold_the_server():
+    """조항은 모두 바뀌고 사이의 짧은 줄만 되풀이됨: 줄 단위로 끝까지 견주면 9,999줄에 80초."""
+    def text(word, lines):
+        return "".join(f"담당: {i // 2 % 60}팀\n" if i % 2 else f"제{i}조 {word} 내용 {i}\n" for i in range(lines))
+    began = time.process_time()
+    big = pieces("머리\n" + text("옛", 9999) + "끝\n", "머리\n" + text("새", 9999) + "끝\n", is_coarse=True)
+    assert time.process_time() - began < 3
+    assert [op for op, _ in big] == ["equal", "delete", "insert", "equal"] and big[0][1] == "머리\n"
+    assert len(pieces(text("옛", 1000), text("새", 1000))) == 1500  # 짧은 글은 줄 단위로
 
 
 # --- 사유 개인정보 · 계약 입력 검증 ---------------------------------------------------------------------------
@@ -353,6 +397,7 @@ def test_build_document_sets_can_approve_and_can_reject_from_workflow_policy():
         "effective_from": date(2026, 12, 10), "effective_to": None,
         "created_at": datetime(2026, 12, 10, 10, 0, tzinfo=KST), "pii_purged_at": None,
         "uploaded_by": mgr_id,
+        "via": "upload",
         "source_format": "pdf",
         "convert_warnings": ["WARN:CONVERT_IMAGE:2:p3-4"],
         "head": ('---\ndoc_id: IT-HR-001\ntitle: "인사 규정"\ndoc_type: official_policy\ndept_owner: HR\n'

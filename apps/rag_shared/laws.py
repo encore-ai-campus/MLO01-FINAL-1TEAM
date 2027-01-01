@@ -12,6 +12,7 @@ LAW_ID = r"(?:[0-9]{6}|ADM-[1-9][0-9]{0,19})"  # DB CHECK(증분 20261225_03)와
 NUMBERED_SQL = f"^{DOC_CODE}{LAW_ID}$"  # 번호가 있는 줄의 `doc_code`(PostgreSQL · Python 같은 뜻)
 OLD_PART = "-P[0-9]+$"  # 옛 줄의 끝: 법 하나를 여러 줄로 나눈 것이라 이 앞까지가 같은 법(PostgreSQL · Python 같은 뜻)
 SOURCE = "법제처 국가법령정보센터"
+REFERENCES = "references"  # 관계 종류: 사내 내규가 외부 법령의 조항을 참조(14차 회신 67줄)
 _NAME = re.compile(r"([0-9]{8})-([0-9]+)(?:\.([0-9]+))?")
 _HEADING = re.compile(r"(\S+)(?: \((.*)\))?", re.S)
 

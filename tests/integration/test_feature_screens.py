@@ -18,7 +18,9 @@ KEY, DAY = "feature_permissions", today_kst().isoformat()
 SCREENS = {
     "view_audit": [("GET", f"/admin/v1/audit-logs?from={DAY}&to={DAY}"), ("GET", f"/admin/v1/audit-logs/export?from={DAY}&to={DAY}")],
     "edit_dictionary": [("GET", "/admin/v1/ontology/concepts"), ("POST", "/admin/v1/ontology/concepts"), ("PATCH", "/admin/v1/ontology/concepts/NONE"), ("POST", "/admin/v1/ontology/concepts/NONE/revoke"),
-                        ("GET", "/admin/v1/ontology/candidates"), ("GET", f"/admin/v1/ontology/candidates/{USERS[0]}"), ("POST", f"/admin/v1/ontology/candidates/{USERS[0]}/approve"), ("POST", f"/admin/v1/ontology/candidates/{USERS[0]}/reject")],
+                        ("GET", "/admin/v1/ontology/candidates"), ("GET", f"/admin/v1/ontology/candidates/{USERS[0]}"), ("POST", f"/admin/v1/ontology/candidates/{USERS[0]}/approve"), ("POST", f"/admin/v1/ontology/candidates/{USERS[0]}/reject"),
+                        ("GET", "/admin/v1/ontology/relations"), ("POST", f"/admin/v1/ontology/relations/{USERS[0]}/revoke"), ("POST", f"/admin/v1/ontology/relations/{USERS[0]}/restore"),
+                        ("GET", "/admin/v1/ontology/unregistered-terms"), ("GET", "/admin/v1/ontology/relation-types"), ("POST", "/admin/v1/ontology/relation-types"), ("PATCH", "/admin/v1/ontology/relation-types/none")],
     "review_feedback": [("GET", "/admin/v1/feedback"), ("GET", f"/admin/v1/feedback/{USERS[0]}"), ("PATCH", f"/admin/v1/feedback/{USERS[0]}")],
     "export_golden": [("GET", "/admin/v1/feedback/golden-candidates/export")],
     "manage_packs": [("GET", "/admin/v1/packs"), ("PUT", "/admin/v1/packs/active"), ("POST", "/admin/v1/packs/reauth")],
@@ -26,6 +28,11 @@ SCREENS = {
     "edit_public_questions": [("PUT", "/admin/v1/ojt/public-questions")],
     "edit_settings": [("PUT", f"{POLICIES}/{key}") for key in ("feedback_policy", "ontology_policy", "nope")],
     "view_uploads": [],  # 접수 앱의 주소이고 막히면 404 라 `others_upload` 로 봄
+    "review_knowledge": [("GET", "/admin/v1/conflicts"), ("POST", "/admin/v1/conflicts"), ("PATCH", f"/admin/v1/conflicts/{USERS[0]}"), ("POST", f"/admin/v1/conflicts/{USERS[0]}/confirm"),
+                         ("POST", f"/admin/v1/conflicts/{USERS[0]}/revoke"),
+                         ("GET", "/admin/v1/conflicts/candidates"), ("GET", f"/admin/v1/conflicts/candidates/{USERS[0]}"), ("POST", f"/admin/v1/conflicts/candidates/{USERS[0]}/approve"),
+                         ("POST", f"/admin/v1/conflicts/candidates/{USERS[0]}/reject"), ("GET", f"/admin/v1/review-tasks/{USERS[0]}"), ("POST", f"/admin/v1/review-tasks/{USERS[0]}/decision")],
+    "manage_departments": [("GET", "/admin/v1/departments"), ("POST", "/admin/v1/departments"), ("PATCH", "/admin/v1/departments/NONE")],
 }
 RULES = {
     "기본값": DEFAULTS[KEY], "모두 끔": feature_rules(), "시스템 관리자에게서 감사 · 사전을 뺌": without("view_audit", "edit_dictionary"),
@@ -193,8 +200,8 @@ def test_a_company_with_only_the_old_row_keeps_its_rules_until_it_saves(monkeypa
 
             async def listed(actor):
                 return (await client.get("/api/v1/ui/context", headers={"x-actor": actor})).json()["workflow_capabilities"]["features"]
-            assert await listed("admin") == ["edit_dictionary", "export_golden", "manage_packs", "edit_dept_questions", "edit_public_questions", "edit_settings", "view_uploads"]
-            assert (await listed("mgr_fin"), await listed("emp_fin")) == (["edit_dept_questions"], ["review_feedback"])
+            assert await listed("admin") == ["edit_dictionary", "export_golden", "manage_packs", "edit_dept_questions", "edit_public_questions", "edit_settings", "view_uploads", "review_knowledge", "manage_departments"]
+            assert (await listed("mgr_fin"), await listed("emp_fin")) == (["edit_dept_questions", "review_knowledge"], ["review_feedback"])
             chief = {"x-actor": "company_admin"}
             item = next(i for i in (await client.get(POLICIES, headers=chief)).json()["items"] if i["key"] == KEY)
             assert (item["version"], item["is_default"], item["is_valid"]) == (0, False, True)

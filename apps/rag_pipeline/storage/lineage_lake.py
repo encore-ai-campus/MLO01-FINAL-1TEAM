@@ -2,8 +2,9 @@
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
-from rag_pipeline.storage.ports import Storage, StoredVersion
+from rag_pipeline.storage.ports import Storage, StorageNotFoundError, StoredVersion
 
 EVENTS = "events/"
 ANSWER_RUNS = "events/source_table=answer_run/"
@@ -51,6 +52,19 @@ class LineageLake:
         if not all(HISTORY.fullmatch(version.key) for version in versions):
             raise ValueError("문서의 이력이 아닌 파일은 지우지 않음")
         self.storage.delete(versions)
+
+    def download_day(self, table: str, day: date, folder: Path) -> list[Path]:
+        """한 표의 하루치 가운데 지금 있는 파일을 `folder` 에 받음."""
+        names = {named["name"]: version.key for version in self.storage.scan(f"{EVENTS}source_table={table}/event_date={day}/") if (named := HISTORY.fullmatch(version.key))}
+        got = []
+        for number, key in enumerate(names.values()):
+            path = folder / f"{number}.parquet"
+            try:
+                self.storage.download(key, None, path)
+            except StorageNotFoundError:  # 지난 판만 남은 이름이거나, 목록을 읽은 뒤 합쳐진 파일
+                continue
+            got.append(path)
+        return got
 
     def history_before(self, day: date) -> list[DayFolder]:
         """문서의 이력에서 `day` 앞의 날짜 폴더와 지금 있는 파일들."""

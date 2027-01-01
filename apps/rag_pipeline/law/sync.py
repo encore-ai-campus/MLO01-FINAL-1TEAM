@@ -30,6 +30,7 @@ from rag_pipeline.law.store import (
     write_law,
 )
 from rag_pipeline.law.versions import Key, LawRejected, Slot, last_used, settle, text_digest, version_name
+from rag_pipeline.law_links import save_alias
 from rag_pipeline.storage import LawRawStore, law_raw_key
 from rag_shared.chunking import chunk_markdown
 from rag_shared.current_version import KST, today_kst
@@ -87,6 +88,8 @@ async def sync_law(law_id: str, tools: LawTools, *, old: Sequence[OldLaw] = (), 
         switched = await switch_versions(conn, slots, rows)
         old_off = await turn_off_old(conn, doc_code, old, tools.today)
         await log_sync(conn, doc_code, [(v.row["law_version"], v.raw_digest, v.row["raw_uri"], v.changed) for v in fresh], switched + old_off)
+        if got.line and not law.is_rule:
+            await save_alias(conn, law_id, max(got.line, key=lambda e: e.key).alias)
     return Outcome(tuple(v.row["law_version"] for v in fresh), sum(v.changed for v in fresh), switched, old_off, got.ended)
 
 

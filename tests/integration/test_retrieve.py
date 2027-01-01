@@ -242,18 +242,18 @@ def test_procedure_graph_drops_invisible_keeps_retired(with_pool, who):
         for s in item.meta["prev_steps"] + item.meta["next_steps"]:  # 제목·소관 부서는 볼 수 있는 문서 행에서
             assert (s["title"], s["dept_code"], s["source_doc_id"]) == (TITLE[s["doc_id"]], OWNER[s["doc_id"]], item.source_doc_id)
             assert s.get("required_form_id") in (None, *VISIBLE[who])  # 서식은 볼 수 있는 현행 문서일 때만
-        for c in item.meta["conflicts"]:  # 상대가 볼 수 있는 현행 문서일 때만. 상대의 소관 부서를 더함(qa R2)
-            assert c["target_doc_id"] in VISIBLE[who] and c["target_dept_owner"] == OWNER[c["target_doc_id"]]
-            assert c["target_title"] == TITLE[c["target_doc_id"]] and c["source_doc_id"] == item.source_doc_id
+        for pair in item.meta["conflicts"]:  # 상대가 볼 수 있는 현행 문서일 때만
+            assert pair.sides[0].doc_id == item.source_doc_id and pair.sides[1].doc_id in VISIBLE[who]
+            assert all((side.title, side.dept_owner) == (TITLE[side.doc_id], OWNER[side.doc_id]) for side in pair.sides)
     forms = lambda item, key: [(s["doc_id"], s.get("required_form_id")) for s in item.meta[key]]
     if who == "system":  # 서식 T-HR 은 볼 수 없고 T-RETIRED 는 폐기라 빠짐. 폐기 문서가 출처인 명제(T-RETIRED→T-EX)는 읽지 않음
         assert forms(by_src["T-PUB"], "next_steps") == [("T-ALL", None), ("T-REV", None), ("T-RETIRED", None)]
         assert by_src["T-PUB"].meta["conflicts"] == []  # T-HR 볼 수 없음, T-PENDING 현행 아님
     if who == "hr":
         assert forms(by_src["T-PUB"], "next_steps")[0] == ("T-ALL", "T-HR")
-        assert [c["target_doc_id"] for c in by_src["T-PUB"].meta["conflicts"]] == ["T-HR"]
+        assert [p.sides[1].doc_id for p in by_src["T-PUB"].meta["conflicts"]] == ["T-HR"]
     if who == "admin":
-        assert [c["target_doc_id"] for c in by_src["T-ALL"].meta["conflicts"]] == ["T-REV"]  # 기본값에서 COMMON ADMIN 은 T-LGL 못 봄(12-31 사용자)
+        assert [p.sides[1].doc_id for p in by_src["T-ALL"].meta["conflicts"]] == ["T-REV"]  # 기본값에서 COMMON ADMIN 은 T-LGL 못 봄
 
 
 @pytest.mark.parametrize("who", REQUESTERS)

@@ -5,18 +5,21 @@ from typing import Any, NamedTuple, get_args
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
-from rag_api.documents.service import audit_later, denial_detail, not_found
+from rag_api.documents.service import not_found
+from rag_api.knowledge_engine.conflict_priority import Policy
+from rag_api.shared.access_audit import audit_later, denial_detail
 from rag_shared.errors import NOT_ALLOWED
 from rag_shared.policy import permission
 from rag_shared.policy.document_view import Reader, Viewer, blocks, can_view, can_view_doc_and_version, can_view_version, passes_unseen, read_level, readable_depts, version_doc_type, version_level
 from rag_shared.policy.permission import Action, Decision, Granted, covers, decide
 from rag_shared.policy.permission_sql import any_of, visible_clauses
 from rag_shared.policy.protection import Gate, denial_reason
+from rag_shared.policy_settings.answer_texts import DEFAULT_ANSWER_TEXTS
 from rag_shared.policy_settings.document_permissions import ManageAction
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.sql import Sql
 from rag_shared.version_header import split_header
-from rag_shared.workflow_policy import PendingVersion, can_open_review
+from rag_shared.workflow_policy import BATCH, PendingVersion, can_open_review
 
 _MANAGE_ACTIONS = tuple(map(Action, get_args(ManageAction)))
 _VIA = {Action.ROLLBACK: "rollback", Action.REACTIVATE: "reactivate", Action.UPDATE_ACL: "acl", Action.CHANGE_OWNER: "acl", Action.APPROVE: "review"}  # 막혔을 때 감사의 길. 그 밖의 관리 행위는 `manage`
@@ -37,6 +40,7 @@ class Access:
     review_policy: UploadReviewPermissions  # 자기가 올린 것의 승인 · 반려 금지
     trace_id: str
     ip: str | None = None
+    conflict_policy: Policy = Policy("department", DEFAULT_ANSWER_TEXTS, {})  # 충돌 쌍의 기본 우선순위와 부서의 표시 이름
 
     @property
     def ctx(self) -> AuthContext:
@@ -116,10 +120,12 @@ def can_view_version_rejection(who: Access, doc: Mapping[str, Any], version: Map
 
 def pending_version(doc: Mapping[str, Any], target: Mapping[str, Any], meta: Mapping[str, Any] | None = None) -> PendingVersion:
     """검수 규칙과 견줄 대기 판의 값. 목록 · 버튼 · 승인 · 반려 · 변경점 · 바뀐 글이 모두 이것으로 물음: 머리말은 `_review_access` 처럼
-    `target["head"]` 에서만 읽고(`meta` 는 이미 읽은 것), 종류나 등급이 없거나 틀리면 문서의 지금 값."""
+    `target["head"]` 에서만 읽고(`meta` 는 이미 읽은 것), 종류나 등급이 없거나 틀리면 문서의 지금 값.
+    이관 명령으로 넣은 판은 올린 사람을 비움: 명령을 돌린 사람이 쓴 글이 아니라, 자기가 올린 것의 승인 금지를 묻지 않음."""
     if meta is None:
         meta = split_header(target["head"])[0]
-    return PendingVersion(version_doc_type(meta) or doc["doc_type"], version_level(meta, doc["security_level"]), target.get("uploaded_by"))
+    return PendingVersion(version_doc_type(meta) or doc["doc_type"], version_level(meta, doc["security_level"]),
+                          None if target["via"] == BATCH else target["uploaded_by"])
 
 
 def review_level(doc: Mapping[str, Any], target: Mapping[str, Any]) -> str:

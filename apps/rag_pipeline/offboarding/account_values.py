@@ -79,8 +79,16 @@ def _last_reason(event, record: Mapping | None) -> str | None:
     return leave.reason if leave else None
 
 
+async def _moved(conn, leaves: Mapping[UUID, Leave]) -> set[UUID]:
+    """고른 때보다 뒤에 막거나 되살린 감사가 있는 계정: 그사이 까닭을 고쳤으면(휴직이었음 · 퇴사로 다시 셈) 이번에 지우지 않음. 사람이 짚은 계정도 같음."""
+    since = min((leave.at for leave in leaves.values()), default=EVER)
+    return {event.user_id for event in await last_account_events(conn, since, leaves) if event.at > leaves[event.user_id].at}
+
+
 async def read_values(conn, targets: Targets) -> Values:
-    accounts = {row["user_id"]: wanted(row) for row in await conn.fetch(VALUES_SQL, list(targets.leaves))}
+    """지우기 직전마다 다시 부름(`jobs/offboarding.py` 의 `unchanged`). 되돌릴 수 없으므로 달라진 것이 있으면 멈춤."""
+    moved = await _moved(conn, targets.leaves)
+    accounts = {row["user_id"]: wanted(row) for row in await conn.fetch(VALUES_SQL, [user for user in targets.leaves if user not in moved])}
     everything = {value for values in accounts.values() for value in values.values()}
     doc_ids = {row[0] for row in await conn.fetch(DOC_IDS_SQL, sorted(everything))}
     others = await _other_reasons(conn, accounts, everything)

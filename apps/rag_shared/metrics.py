@@ -14,10 +14,10 @@ from http import HTTPStatus
 from fastapi import FastAPI, Response
 from prometheus_client import (CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, disable_created_metrics,
                                generate_latest, start_http_server)
-from prometheus_client.core import GaugeMetricFamily
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from rag_shared.cleanse import LABELS
+from rag_shared.metric_reading import Reading
 from rag_shared.models.slots import REASONS, slots_in
 
 PATH = "/metrics"
@@ -90,7 +90,8 @@ MODEL_SKIPPED = _per_slot(Counter, "rag_model_skipped_total", "reason", [f"{role
 REFLECTED_SECONDS = _plain(Histogram, "rag_ingest_duration_seconds", buckets=REFLECTED)
 MASKED = _labelled(Counter, "rag_ingest_masked_items_total", "kind", LABELS)
 SLOT_WAIT_SECONDS = _plain(Histogram, "rag_ingest_embed_slot_wait_seconds", buckets=SLOT_WAIT)
-RECONCILE_FOUND = _labelled(Counter, "rag_reconcile_diff_total", "kind", ("reservation", "noncurrent_chunks", "archive"))
+RECONCILE_FOUND = _labelled(Counter, "rag_reconcile_diff_total", "kind", ("reservation", "noncurrent_chunks", "archive", "original_removed"))
+CONFLICT_CHECK_UNFINISHED = _plain(Counter, "rag_conflict_check_unfinished_total")  # 올린 문서와 부딪치는 조항 찾기를 끝내지 못함
 # DB 에서 읽은 수: 이름 → (지표, 라벨)
 _DB_COUNTS = {
     "queue": ("rag_ingest_queue_items", "status"),
@@ -100,43 +101,19 @@ _DB_COUNTS = {
     "pending_review": ("rag_documents_pending_review_items", None),
     "review_tasks": ("rag_review_tasks_pending_items", "type"),
     "inconsistent": ("rag_documents_consistency_errors", None),
+    "originals_held": ("rag_reconcile_held_items", None),  # 원본이 없는데 내리지 않고 사람을 기다리는 문서. 대조가 돈 적이 없으면 None
+    "originals_unknown": ("rag_reconcile_unregistered_items", None),  # 접수하지 않고 저장소에 놓인 원본
     "swap_s": ("rag_embedding_swap_stopped_seconds", None),  # 임베딩 모델을 바꾸느라 적재가 멈춘 지. 진행 중이 아니면 None
 }
 
 
-class _Reading:
-    """한 번에 읽은 DB 의 수. 못 읽었거나 읽은 지 오래면 아무것도 내지 않음: 옛 값을 새것처럼 보이지 않게(값이 없는 것은 `absent()` 로 알림)."""
-
-    def __init__(self, names: Mapping[str, tuple[str, str | None]]) -> None:
-        self.names = names
-        self.forget()
-
-    def put(self, values: Mapping, fresh_s: float) -> None:
-        """방금 읽은 값(`names` 의 이름마다). 다음에 읽지 못해도 `fresh_s` 뒤에는 내지 않음."""
-        self.read = (values, time.monotonic() + fresh_s)
-
-    def forget(self) -> None:
-        self.read: tuple[Mapping, float] = ({}, 0.0)
-
-    def collect(self) -> Iterator[GaugeMetricFamily]:
-        values, fresh_until = self.read
-        if not values or time.monotonic() > fresh_until:
-            return
-        for key, (name, label) in self.names.items():
-            family = GaugeMetricFamily(name, name, labels=[label] if label else [])
-            for value, number in values[key].items() if label else (("", values[key]),):
-                if number is not None:
-                    family.add_metric([value] if label else [], number)
-            yield family
-
-
-db_counts = _Reading(_DB_COUNTS)
-unverified = _Reading({"unverified": ("rag_documents_unverified_items", None)})  # 읽는 주기가 달라 따로
+db_counts = Reading(_DB_COUNTS)
+unverified = Reading({"unverified": ("rag_documents_unverified_items", None)})  # 읽는 주기가 달라 따로
 _AUDIT = (AUDIT_EVENTS, AUDIT_FAILURES)
 PIPE = (HTTP_REQUESTS, HTTP_SECONDS, ACL_DENIED, *_AUDIT)
 API = (*PIPE, SEARCH_SECONDS, QA_SECONDS, EMBED_SECONDS, STAGE_SECONDS, SEARCH_OVER_MIN, SEARCH_FALLBACKS, QA_FALLBACKS, SEARCH_LLM_CALLS,
        QA_INSUFFICIENT, CITATIONS_DROPPED, LLM_SLOT_WAIT_SECONDS, FEEDBACK_RECEIVED, FEEDBACK_LINK_FAILURES, MODEL_INFO, MODEL_SHADOW, MODEL_SKIPPED)
-WORKER = (JOBS_ENDED, LAST_SUCCESS, REFLECTED_SECONDS, MASKED, SLOT_WAIT_SECONDS, RECONCILE_FOUND, db_counts, unverified, *_AUDIT)
+WORKER = (JOBS_ENDED, LAST_SUCCESS, REFLECTED_SECONDS, MASKED, SLOT_WAIT_SECONDS, RECONCILE_FOUND, CONFLICT_CHECK_UNFINISHED, db_counts, unverified, *_AUDIT)
 
 
 def registry(collectors: Iterable) -> CollectorRegistry:
@@ -337,6 +314,10 @@ def items_masked(counts: Mapping[str, int]) -> None:
     """게시하거나 검수로 넘긴 본문에서 가린 개인정보: 종류 → 수."""
     for kind, count in counts.items():
         _add(MASKED, kind, count)
+
+
+def conflict_check_unfinished() -> None:
+    _add(CONFLICT_CHECK_UNFINISHED)
 
 
 def embed_slot_waited(seconds: float) -> None:

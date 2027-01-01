@@ -39,7 +39,7 @@ def ask(company, engine, llm=None, **req):
     r = asyncio.run(service.answer(engine, llm, t.RULES, dataclasses.replace(t.SETTINGS, evidence=company), QARequest(**{"question": "정산"} | req),
                                    default_reader(t.FIN), "qa-test", t.TODAY, trail=trail))
     trail.finish(r.trace_id, r)
-    return r, trail.event(), trail.run({}), trail.denied
+    return r, trail.event(), trail.run({"llm": None}), trail.denied
 
 
 def counted(run) -> list[tuple]:

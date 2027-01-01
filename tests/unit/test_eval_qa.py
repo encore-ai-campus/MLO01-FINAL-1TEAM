@@ -8,11 +8,14 @@ from types import SimpleNamespace as NS
 import pytest
 import yaml
 import eval_retrieval
-from eval_qa import REPO, ask, build_ragas_record, code_files, inspect, judge, outside_repo, overlap, qa_settings, summarize
-from eval_retrieval import CachedEmbedder, company_settings, dumped, load_meta, ndcg_at_5, visible
+from eval_qa import REPO, ask, build_ragas_record, code_files, inspect, judge, numbers_backed, outside_repo, overlap, qa_settings, summarize, supported
+from eval_retrieval import CachedEmbedder, company_settings, dumped, load_meta, ndcg_at_5, reachable, visible
 
+from rag_api.settings import ontology
 from readers import default_reader
 from rag_api.qa.trail import AnswerTrail
+from test_ontology import FakeConn, serve_dictionary
+from test_ontology import row as concept
 from rag_shared.tokenize import current_dict_version, load_dictionary, tokenize_ko
 
 
@@ -24,7 +27,7 @@ def dictionary():
 def row(id, behavior="answer_with_citation", result="answered", kind="main", **kw):
     base = {"key": f"{kind}:{id}", "kind": kind, "id": id, "behavior": behavior, "result": result, "latency_s": 1.0,
             "llm": {"answerable": True, "citations": [["Q::v1::c1"]], "transport_s": .25}, "benchmark": False, "r3_insufficient": False, "top5": [],
-            "leaks": [], "non_current": [], "correct": True}
+            "leaks": [], "non_current": [], "correct": True, "is_fallback": False}
     return {**base, **kw}
 
 
@@ -47,7 +50,7 @@ def test_judge_table():
 
 
 def test_summarize_must_table_and_follow_up():
-    sent = lambda i, ov, na=False: {"index": i, "text": "t", "citations": [], "overlap": ov, "no_answer": na}
+    sent = lambda i, ov, na=False: {"index": i, "text": "t", "citations": [], "overlap": ov, "no_answer": na, "in_sent": True, "numbers_backed": True}
     rows = [row("Q1", sentences=[sent(0, 1.0), sent(1, 0.2, True)], evidence_docs=["A"], dropped=1),
             row("Q2", result="insufficient_evidence", behavior="insufficient_evidence", llm=None, r3_insufficient=True),
             row("Q3", benchmark=True, result="insufficient_evidence", llm=None, r3_insufficient=True, correct=None),
@@ -62,6 +65,7 @@ def test_summarize_must_table_and_follow_up():
     s = summarize(rows, {"Q1": False, "Q2": True, "Q3": True, "Q4": False, "Q5": False})
     assert s["ok"] and s["must"] == {"leaks": 0, "law_mixed": None, "outside_sent_evidence": 0, "r3_diff_from_stage1": []}
     assert s["case_status_blocked"] == ["Q5"]
+    assert (s["citation"], s["is_fallback"]) == ({"sentences": 2, "supported": 1}, 0) and summarize([row("Q1", is_fallback=True)], {"Q1": False})["is_fallback"] == 1
     assert s["table"]["answer_with_citation"]["n"] == 2 and s["table"]["answer_with_citation"]["correct"] == 1
     # benchmark 정답 문항은 맞음이 아니라 R3 막은 수로(기대가 막힘)
     assert s["table"]["answer_with_citation(benchmark)"] == {"n": 1, "r3_blocked": 1, "results": {"insufficient_evidence": 1}}
@@ -87,8 +91,16 @@ def test_overlap():
     assert overlap("!!!", {"a"}) is None  # 토큰이 없음
 
 
+def test_a_citation_backs_a_sentence_when_the_words_and_the_numbers_are_there():
+    assert numbers_backed("한도는 1만 원이다", ["한도는 10,000원"]) and not numbers_backed("한도는 2만 원이다", ["한도는 10,000원"])
+    assert numbers_backed("7일 안에 20% 를 낸다", ["7일", "20 %"]) and not numbers_backed("7일 안에 20% 를 낸다", ["7일"])
+    assert numbers_backed("주 2회 쓴다", []) and numbers_backed("숫자 없는 문장", []) and not numbers_backed("3일 안에", [])
+    good = {"in_sent": True, "overlap": 0.5, "numbers_backed": True}
+    assert supported(good) and not any(supported(good | bad) for bad in ({"in_sent": False}, {"overlap": 0.49}, {"overlap": None}, {"numbers_backed": False}))
+
+
 def chunk(doc, tier, n=1):
-    return NS(chunk_id=f"{doc}::v1::c{n}", doc=NS(doc_id=doc, source_tier=tier), lexemes=["정산"])
+    return NS(content="정산 기한은 5일", chunk_id=f"{doc}::v1::c{n}", doc=NS(doc_id=doc, source_tier=tier), lexemes=["정산"])
 
 
 def answered(*chunk_ids):
@@ -109,7 +121,7 @@ def test_inspect_checks_against_sent_evidence_not_response():
     m5 = inspect(answered("H::v1::c2"), res, llm, 2, lambda d: True, tags, {}, sent=sent)
     assert m5["outside_sent"] == 2
     row = {"key": "main:Q", "kind": "main", "id": "Q", "behavior": "answer_with_citation", "result": "answered",
-           "latency_s": 1.0, "llm": llm, "benchmark": False, "r3_insufficient": False, "correct": True, **m5}
+           "latency_s": 1.0, "llm": llm, "benchmark": False, "r3_insufficient": False, "correct": True, "is_fallback": False, **m5}
     assert not summarize([row], {"Q": False})["ok"]
     # 응답에 안 보인 검색 상위 문서도 열람 판정
     assert inspect(answered("P::v1::c1"), res, llm, 2, lambda d: d != "S", tags, {}, sent=sent)["leaks"] == ["S"]
@@ -128,6 +140,10 @@ def test_inspect_records_hidden_cited_and_notice_docs():
     sent = ["P::v1::c1"]
     row = inspect(r, res, None, 5, lambda d: d != "H", tags, titles, sent=sent)
     assert (row["discoverable_docs"], row["hidden_cited"], row["notices"]) == (["H"], [], ["discoverable"])
+    assert row["leaks"] == ["H"]  # 찾은 것에도 있어 이미 샌 것
+    alone = NS(chunks=[chunk("P", 1)])
+    assert inspect(r, alone, None, 5, lambda d: d != "H", tags, titles, sent=sent)["leaks"] == []
+    assert inspect(r, alone, None, 5, lambda d: d != "H", tags, titles, sent=sent, grade_a={"H"})["leaks"] == ["H"]  # A급은 있다는 안내만으로도 샌 것(26차 72줄)
     assert row["unmatched_notice_titles"] == []
     r.notices = [hint, NS(kind="discoverable", title="정제본에 없는 제목"), NS(kind="legal_disclaimer", title=None)]
     row = inspect(r, res, None, 5, lambda d: d != "H", tags, titles, sent=sent)
@@ -199,21 +215,34 @@ def test_code_hash_covers_app_and_eval_scripts():
 
 
 def test_visible_and_load_meta(tmp_path):
-    """평가가 구현과 따로 적은 열람·팩 판정(eval_retrieval·eval_qa 같이 씀)."""
+    """이 회사의 질문자가 볼 수 있는 문서인지(eval_retrieval·eval_qa 같이 씀)."""
     docs = [{"doc_id": "P", "version_status": "active", "allowed_depts": ["PUBLIC"], "knowledge_pack": "base"},
             {"doc_id": "E", "version_status": "archived", "allowed_depts": ["HR"], "knowledge_pack": "base"},
             {"doc_id": "E", "version_status": "active", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "base"},
             {"doc_id": "H", "version_status": "active", "allowed_depts": ["HR"], "knowledge_pack": "base"},
             {"doc_id": "C", "version_status": "active", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "ecommerce"},
-            {"doc_id": "B", "version_status": "active", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "benchmark"}]
+            {"doc_id": "B", "version_status": "active", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "benchmark"},
+            {"doc_id": "A", "version_status": "active", "allowed_depts": ["HR"], "knowledge_pack": "base", "security_level": "A"}]
     (tmp_path / "documents.yaml").write_text(yaml.safe_dump(docs, allow_unicode=True), encoding="utf-8")
     meta = load_meta(tmp_path)
     assert meta["E"]["allowed_depts"] == ["ALL_EMP"]  # 현행 판이 먼저
-    seen = lambda case: [d for d in meta if visible(meta, case, d)]
+    company = company_settings(None)
+    seen = lambda case: [d for d in meta if visible(meta, case, d, company)]
     assert seen({"actor_dept": "PUBLIC"}) == ["P"]
     assert seen({"actor_dept": "FIN"}) == ["P", "E"]
-    assert seen({"actor_dept": "HR"}) == ["P", "E", "H"]
+    assert seen({"actor_dept": "HR"}) == ["P", "E", "H"]  # 사원은 자기 부서 A급도 못 봄(서비스 기획서 v2.0 46줄)
     assert seen({"actor_dept": "FIN", "pack": "ecommerce"}) == ["P", "E", "C"]  # 벤치마크 팩은 늘 밖
+
+    def changed(key, value):
+        path = tmp_path / "company.json"
+        path.write_text(json.dumps({key: value}, ensure_ascii=False), encoding="utf-8")
+        return company_settings(path)
+    roles = company.roles.model_dump(mode="json")
+    company = changed("roles", {"roles": roles["roles"] | {"EMPLOYEE": {"name": "사원", "grade_a": ["own_dept"]}}})
+    assert seen({"actor_dept": "HR"}) == ["P", "E", "H", "A"] and seen({"actor_dept": "FIN"}) == ["P", "E"]
+    company = changed("document_view_permissions", {"rules": [{"who": {"roles": ["EMPLOYEE"]}, "allowed_depts": ["own_dept"]}], "hide_answers_citing_levels": []})
+    assert seen({"actor_dept": "HR"}) == ["P", "H"]
+    assert reachable(meta, {"actor_dept": "HR"}, ["P", "H"], company) and not reachable(meta, {"actor_dept": "HR"}, ["E"], company)
 
 
 def test_eval_calls_qa_answer_with_its_real_signature(monkeypatch):
@@ -371,6 +400,8 @@ def fake_evaluation(tmp_path, monkeypatch, questions):
 
     class Engine(FakeEngine):
         async def retrieve(self, q, ctx, *, today):
+            if self.results:
+                return await super().retrieve(q, ctx, today=today)
             return qa_result(found, cosine=0.1 if "구내식당" in q.text else 0.9)
 
     class Pool:
@@ -382,6 +413,9 @@ def fake_evaluation(tmp_path, monkeypatch, questions):
 
         async def close(self):
             pass
+
+    serve_dictionary(monkeypatch)  # 시험 뒤 되돌아가게
+    concepts = FakeConn([concept("CON-XX-940", "평가용어", [])])
 
     class LLM:
         def __init__(self, cfg, **kw):
@@ -400,6 +434,7 @@ def fake_evaluation(tmp_path, monkeypatch, questions):
             pass
 
     async def open_engine(cfg, **kw):
+        await ontology.reload_if_changed(concepts)  # 실제처럼 사전은 엔진을 열 때 올라감
         return Pool(), Engine()
 
     async def nothing_saved(path, database_url):
@@ -421,6 +456,8 @@ def fake_evaluation(tmp_path, monkeypatch, questions):
         return code, state.calls
 
     state.run = run
+    state.concepts = concepts
+    state.ref = ref
     return state
 
 
@@ -454,8 +491,21 @@ def test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch):
     assert config["answers_sha"] == hashlib.sha256(export.read_bytes()).hexdigest()  # 채점 결과의 answers_sha 와 잇는 값
     assert config["dict_version"] == current_dict_version()
 
-    # 저장소 내부 export 경로는 거부
+    # 멈춘 사이 용어를 고쳤으면 옛 사전으로 만든 답에 이어 붙이지 않음: 작업 폴더 · 답변 파일 · 끔의 답
     import eval_qa
+    before_work, before_files = contents(work), {path: path.read_bytes() for path in (out, export)}
+    ev.concepts.rows = [concept("CON-XX-940", "평가용어", ["새동의어"])]
+    with pytest.raises(SystemExit, match="작업 폴더"):
+        asyncio.run(eval_qa.main(work, out, ev.ref))
+    with pytest.raises(SystemExit, match="새것입니다"):
+        asyncio.run(eval_qa.main(tmp_path / "new_work", out, ev.ref, ragas_export=export))
+    with pytest.raises(SystemExit, match="그 답을 쓸 수 없습니다"):
+        asyncio.run(eval_qa.main(tmp_path / "new_work2", out, ev.ref, base=export))
+    assert contents(work) == before_work and before_files == {path: path.read_bytes() for path in before_files}
+    ev.concepts.rows = [concept("CON-XX-940", "평가용어", [])]
+    assert asyncio.run(eval_qa.main(work, out, ev.ref, ragas_export=export)) == 0  # 되돌리면 이어짐
+
+    # 저장소 내부 export 경로는 거부
     with pytest.raises(SystemExit, match="저장소 안"):
         asyncio.run(eval_qa.main(work, out, tmp_path / "ref.json", ragas_export=REPO / "bad.jsonl"))
 
@@ -733,6 +783,32 @@ def test_line_separators_in_the_text_reach_the_scorer_and_its_cache(evaluation, 
     scored.clear()
     again = score()
     assert scored == [] and again["counts"]["cached_hits"] == 2 and again["overall"] == first["overall"]
+
+
+def test_leaks_of_follow_ups_are_in_the_result_by_question(tmp_path, monkeypatch):
+    """이어 물은 줄에서만 샌 문항도 결과 파일에서 번호로 셀 수 있음."""
+    import eval_qa
+    from test_qa import chunk as qa_chunk, result as qa_result
+    test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch)
+    ref, golden = tmp_path / "ref.json", tmp_path / "golden.yaml"
+    case = yaml.safe_load(golden.read_text(encoding="utf-8"))["cases"][0]
+    golden.write_text(yaml.safe_dump({"cases": [case, case | {"id": "N1", "query": "없는 것", "category": "insufficient_evidence", "expected_doc_ids": [], "expected_behavior": "insufficient_evidence"}]}, allow_unicode=True), encoding="utf-8")
+    first = json.loads(ref.read_text(encoding="utf-8"))
+    ref.write_text(json.dumps(first | {"questions": [*first["questions"], {"id": "N1", "insufficient": True, "graph_insufficient": True}]}), encoding="utf-8")
+    docs = tmp_path / "data" / "documents_v2.yaml"
+    docs.write_text(docs.read_text(encoding="utf-8") + yaml.safe_dump([{"doc_id": "HIDDEN", "title": "숨은 글", "allowed_depts": ["HR"], "knowledge_pack": "it_service", "security_level": "B", "is_discoverable": False}], allow_unicode=True), encoding="utf-8")
+    opened = eval_qa.open_engine
+
+    async def leaking(cfg, **kwargs):
+        pool, engine = await opened(cfg, **kwargs)
+        engine.results = [qa_result([qa_chunk("HIDDEN", lexemes=("정산", "기한"))])]
+        return pool, engine
+    monkeypatch.setattr(eval_qa, "open_engine", leaking)
+    out = tmp_path / "leak.json"
+    asyncio.run(eval_qa.main(tmp_path / "leak.jsonl", out, ref))
+    found = json.loads(out.read_text(encoding="utf-8"))
+    assert [(r["id"], r["previous"], r["leaks"], r["law_mixed"]) for r in found["follow_ups"]] == [("N1", "Q1", ["HIDDEN"], 0)]
+    assert found["summary"]["must"]["leaks"] == sum(len(r["leaks"]) for r in found["questions"] + found["follow_ups"]) == 3
 
 
 def test_recording_parse_forwards_kwargs_and_preserves_answer_last_on_rewrite():

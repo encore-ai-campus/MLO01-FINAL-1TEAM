@@ -111,6 +111,11 @@ async def isolated_db(increments=(
     "20261230_02_llm_term_access",
     "20261231_01_embedding_swap",
     "20261231_02_account_end_date",
+    "20261231_03_archive_pin_intake_read",
+    "20261231_04_account_access",
+    "20261231_05_knowledge",
+    "20261231_06_document_entry",
+    "20261231_07_answer_llm_version",
 )):
     """기준 DB(RAG_INIT_SQL) + 없는 증분. 이 브랜치의 접수 예약은 20261208_01 을 씀. 증분 전 DB 를 보는 시험은 increments 를 줄여 부름"""
     url, path = os.environ.get("RAG_TEST_DATABASE_URL"), os.environ.get("RAG_INIT_SQL")
@@ -844,6 +849,7 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
     assert RateSettings.model_validate(original).publication_data() == original
 
     tokenize.load_dictionary([], "archive-quota")  # 아래에서 서버의 사전 읽기를 가짜로 바꾸므로 검색이 쓸 사전을 여기서 올림
+    monkeypatch.setattr(api_main.ontology, "_current", api_main.ontology.OntologyDictionary(None, ()))
     path = tmp_path / "limits.yaml"
     monkeypatch.setenv("RAG_API_LIMITS_FILE", str(path))
     monkeypatch.setenv("RAG_RATE_LIMIT_KEY", KEY.hex())

@@ -6,6 +6,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from importlib.metadata import version
+from typing import NamedTuple
 
 from kiwipiepy import Kiwi, MorphemeSet, Token
 
@@ -20,9 +21,15 @@ class ConceptTerm:
     synonyms: tuple[str, ...] = ()
 
 
-# (Kiwi, 사전 버전, 띄어쓰기 든 용어 패턴, 넣은 용어). 한 참조로 바꿔 요청이 옛·새 사전 중 하나로만 처리되게 함(2.1)
-_state: tuple[Kiwi, str, re.Pattern | None, MorphemeSet] | None = None
-_loaded_key: tuple[frozenset[str], frozenset[str], str] | None = None  # `_state` 를 만든 용어 집합·사전 버전. 같으면 다시 만들지 않음
+class Loaded(NamedTuple):
+    kiwi: Kiwi
+    version: str
+    spaced: re.Pattern | None  # 띄어쓰기 든 용어
+    terms: MorphemeSet  # 넣은 용어
+    key: tuple[frozenset[str], frozenset[str]]  # 만든 용어 집합. 같으면 다시 만들지 않음
+
+
+_state: Loaded | None = None  # 한 참조로 바꿔 요청이 옛·새 사전 중 하나로만 처리되게 함(2.1)
 
 
 def tokenizer_version() -> str:
@@ -64,17 +71,18 @@ def _add_term(term: str, words: set[str], spaced: set[str]) -> None:
 
 def load_dictionary(concepts: list[ConceptTerm], dict_version: str) -> None:
     """사용자 사전(2.4)으로 새 Kiwi 를 다 만든 뒤 프로세스 전역 참조만 바꿉니다.
-    넣을 용어 집합과 `dict_version` 이 지금 올라온 것과 같으면 아무것도 하지 않습니다: Kiwi 를 새로 만드는 데 약 1.2초(개념 수와 거의 무관)
+    넣을 용어 집합이 지금 올라온 것과 같으면 `dict_version` 만 바꿉니다: Kiwi 를 새로 만드는 데 약 1.2초(개념 수와 거의 무관)
     걸려 이벤트 루프가 멈추는데, 열람 값·설명·팩만 바뀐 수정은 용어가 그대로입니다."""
-    global _state, _loaded_key
+    global _state
     words: set[str] = set()
     spaced: set[str] = set()
     for c in concepts:
         for term in (c.canonical_term, *c.synonyms):
             # 사전 용어도 본문과 같이 정규화(경계 계약 2.4, 7차 회신 2절 확정)
             _add_term(_normalize(term), words, spaced)
-    key = (frozenset(words), frozenset(spaced), dict_version)
-    if _state is not None and key == _loaded_key:
+    key = (frozenset(words), frozenset(spaced))
+    if (now := _state) is not None and key == now.key:
+        _state = now._replace(version=dict_version)
         return
     kiwi = Kiwi()
     for w in sorted(words):
@@ -82,22 +90,22 @@ def load_dictionary(concepts: list[ConceptTerm], dict_version: str) -> None:
     kiwi.tokenize("")  # 첫 분석 준비(약 0.6초)를 교체 전에 끝냄
     # 2.2의 4번: 긴 용어부터, 공백 여러 칸도 같은 것으로
     alts = [r"\s+".join(map(re.escape, t.split())) for t in sorted(spaced, key=len, reverse=True)]
-    _state = (kiwi, dict_version, re.compile("|".join(alts)) if alts else None, MorphemeSet(kiwi, [(w, "NNP") for w in words]))  # `낱말/품사` 글로 넘기면 용어 안의 `/` 뒤를 품사로 읽음
-    _loaded_key = key
+    terms = MorphemeSet(kiwi, [(w, "NNP") for w in words])  # `낱말/품사` 글로 넘기면 용어 안의 `/` 뒤를 품사로 읽음
+    _state = Loaded(kiwi, dict_version, re.compile("|".join(alts)) if alts else None, terms, key)
 
 
 def current_dict_version() -> str:
-    return _loaded()[1]
+    return _loaded().version
 
 
-def _loaded() -> tuple[Kiwi, str, re.Pattern | None, MorphemeSet]:
+def _loaded() -> Loaded:
     if _state is None:
         raise RuntimeError("load_dictionary 를 먼저 불러야 합니다")
     return _state
 
 
 def tokenize_ko(text: str) -> list[str]:
-    kiwi, _, spaced, _ = _loaded()
+    kiwi, _, spaced, *_ = _loaded()
     text = _normalize(text)
     if spaced is not None:
         text = spaced.sub(lambda m: "".join(m.group().split()), text)
@@ -115,8 +123,8 @@ def tokenize_ko(text: str) -> list[str]:
 def morphemes(text: str) -> list[Token]:
     """정규화한 글의 형태소(품사 · 글 안의 자리). 읽기만 하고 검색 토큰과는 따로임.
     사용자 사전의 용어로는 뭉치지 않음: 회사가 `전자결재` 를 용어로 넣어도 그 안의 `결재` 가 보이게."""
-    kiwi, _, _, terms = _loaded()
-    return kiwi.tokenize(text, blocklist=terms)
+    loaded = _loaded()
+    return loaded.kiwi.tokenize(text, blocklist=loaded.terms)
 
 
 def tsv_source(title: str, section_path: str, content: str) -> str:

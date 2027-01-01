@@ -1,4 +1,4 @@
-"""코드가 답변 기록에 적는 낱말 · 번호의 모양과 DB 가 받는 것(증분 20261226_04)이 같은지. 한쪽만 바꾸면 그 답변의 기록이 모두 빠짐."""
+"""코드가 답변 기록에 적는 낱말 · 번호의 모양과 DB 가 받는 것(증분 20261231_07)이 같은지. 한쪽만 바꾸면 그 답변의 기록이 모두 빠짐."""
 import ast
 import re
 from datetime import datetime
@@ -13,12 +13,13 @@ from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.qa import service
 from rag_api.qa.rewrite import RewriteResult
 from rag_api.qa.trail import FAILED, NAME_MAX, RESULTS, AnswerTrail, name
-from rag_api.qa.versions import app_versions
+from rag_api.qa.versions import app_versions, llm_version
 from rag_api.shared.config import Config
 from rag_shared.current_version import KST
 from rag_shared.source_check import DOC_ID, DOC_ID_MAX
 
-SQL = (Path(__file__).parents[2] / "infra/database/migrations/v2.1/20261226_04_answer_record.sql").read_text(encoding="utf-8")
+MIGRATIONS = Path(__file__).parents[2] / "infra/database/migrations/v2.1"
+SQL = (MIGRATIONS / "20261231_07_answer_llm_version.sql").read_text(encoding="utf-8")
 FLOW = ast.parse(Path(service.__file__).read_text(encoding="utf-8"))
 
 
@@ -45,7 +46,7 @@ WRITES = {
 
 @pytest.mark.parametrize("item", WRITES)
 def test_the_database_takes_exactly_the_words_the_code_writes(item):
-    (words,) = re.findall(rf"fn_setting_is_choice\([a-z_.]+ -> '{item}', ARRAY\[([^\]]+)\]", SQL)
+    *_, words = re.findall(rf"fn_setting_is_choice\([a-z_.]+ -> '{item}', ARRAY\[([^\]]+)\]", SQL)  # 나중 증분의 것
     assert set(re.findall("'([^']+)'", words)) == WRITES[item]
 
 
@@ -69,9 +70,14 @@ def test_the_versions_the_code_makes_fit_the_database():
     taken = {key: (null == "true", shape) for key, null, shape in re.findall(r"\('([a-z]+)', (true|false), '([^']+)'\)", SQL)}
     now = datetime(2026, 12, 30, 9, tzinfo=KST)
     names = ["v2.3", "nlpai-lab/KURE-v3", "회사가 고친\u3000모델 " + "x" * 500, " a ", "", " ", None]
+    llm_models = ["gpt-4o-mini", "회사가 고친\u3000모델 " + "x" * 500, " a "]
+    llms = [
+        None,
+        *(llm_version(Config(database_url="", llm_base_url="http://127.0.0.1:8000/v1", llm_provider="compatible", llm_model=m)) for m in llm_models),
+    ]
     made = {**{key: [value] for key, value in app_versions(Config(database_url="")).items()}, "dictionary": [name(n) for n in names],
-            "embedding": [name(n) for n in names], "data": [now.isoformat(), now.replace(microsecond=1).isoformat(), None]}
-    assert set(taken) == set(made) and taken["embedding"][1] == rf"^\S{{1,{NAME_MAX}}}$"
+            "embedding": [name(n) for n in names], "llm": llms, "data": [now.isoformat(), now.replace(microsecond=1).isoformat(), None]}
+    assert set(taken) == set(made) and taken["embedding"][1] == taken["llm"][1] == rf"^\S{{1,{NAME_MAX}}}$"
     for key, values in made.items():
         for value in values:
             assert taken[key][0] if value is None else re.fullmatch(taken[key][1], value), (key, value)

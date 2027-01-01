@@ -37,6 +37,8 @@ BOUNDARY_CASES = (
     ("AX-BOUNDARY-LATIN", "abcdefg", "xbcdefgh", "abcde"),
     ("AX-BOUNDARY-KOREAN", "가나다라마바사", "아나다라마바사홍", "가나다라마"),
 )
+# 청크가 지워진 긴 지난 판: 찾는 말이 가운데 · 끝 · 맨 앞 · 서로 멀리(~ 는 긴 글)
+LONG_TEXTS = {"AX-LEN-MID": "~긴글표식 정산기한 안내. ~", "AX-LEN-END": "~긴글표식 정산기한", "AX-LEN-TOP": "긴글표식 정산기한 ~", "AX-LEN-FAR": "긴글표식 ~정산기한 ~"}
 FIN = headers(LOGIN["fin"])
 HR = headers(LOGIN["hr"])
 ADMIN = headers(LOGIN["admin"])
@@ -115,6 +117,9 @@ def archive_docs(test_dsn):
                 "머리말 뒤 첫 장 무관한 글. " * 100 + f" <script> <p> {FUZZY}을 {LATIN}ing 처리합니다. & 기한까지 제출",
                 extra="note: " + "원천 기록 참고 자료 메모 " * 180 + "\n",
             ))
+            sentence = "직원은 업무상 출장을 다녀온 뒤 정해진 기한 안에 <script>증빙</script>을 붙여 비용을 신청하고 부서장의 승인을 받아야 한다. "
+            for key, text in LONG_TEXTS.items():
+                await add_document(conn, key, archived=front(text.replace("~", sentence * 40)))
             for doc_id, _, early, late in BOUNDARY_CASES:
                 await add_document(conn, doc_id, archived=front(f"{early} {late}"))
             # 청크 경로: 청크가 있는 지난 판의 열람 · 판 상태
@@ -169,7 +174,7 @@ async def find(client, query=TERM, actor=FIN, **params):
     response = await client.post(PATH, json={"query": query, **params}, headers=actor)
     assert response.status_code == 200, response.text
     body = response.json()
-    assert set(body) == {"results", "status", "trace_id"}
+    assert set(body) == {"results", "term_cards", "status", "trace_id"}
     assert body["trace_id"].startswith("arch-")
     assert body["status"] == {"complete": True, "is_fallback": False, "reason_codes": []}
     for row in body["results"]:
@@ -205,6 +210,22 @@ def test_archive_date_edges_and_existing_document_view(api, archive_docs, monkey
         active, = (await find(client, doc_id="AX-CURRENT", as_of_date="2024-01-01"))["results"]
         assert (active["is_current"], active["version_status"], active["effective_to"]) == (True, "active", None)
 
+    api(run)
+
+
+def test_term_cards_are_the_ones_of_the_basic_search(api, monkeypatch):
+    install(monkeypatch)
+
+    async def run(client, conn):
+        async def cards(login, query):
+            found = await client.post("/api/v1/search/documents", json={"query": query}, headers=headers(login))
+            body = await find(client, query=query, actor=headers(login), as_of_date="1999-01-01")
+            assert body["term_cards"] == found.json()["term_cards"], (login, query)
+            return [card["concept_id"] for card in body["term_cards"]], len(body["results"])
+        assert await cards(LOGIN["fin"], "지결") == (["CON-FIN-001"], 0)  # 결과가 없어도 뜻은 나옴
+        assert await cards(LOGIN["hr"], "연봉밴드") == (["CON-HR-002B"], 0)  # 인사팀 B급 용어
+        assert (await cards(LOGIN["fin"], "연봉밴드"))[0] == []
+        assert (await cards(LOGIN["fin"], "정산 기한"))[0] == []
     api(run)
 
 
@@ -463,3 +484,17 @@ def test_archive_authentication_and_validation_precede_counter_and_search(api, m
         backend.assert_not_awaited()
 
     api(run)
+
+
+@pytest.mark.parametrize("snippet_chars", [50, 200, 1000])
+def test_the_excerpt_of_a_version_without_chunks_has_the_length_the_company_set(with_pool, archive_docs, snippet_chars):
+    async def run(pool):
+        who = default_reader(AuthContext(principal_type="user", status="ACTIVE", dept_code="FIN", role="EMPLOYEE", active_pack="it_service", snapshot_at=datetime.now(UTC)))
+        found = await archive.search(pool, ArchiveSearchRequest(query="긴글표식 정산기한", limit=10), who, "t", snippet_chars)
+        assert {hit.doc_id for hit in found.results} == set(LONG_TEXTS)
+        for hit in found.results:
+            shown = unescape(re.sub(r"</?mark>", "", hit.snippet)).strip("…")
+            at_an_edge = hit.doc_id != "AX-LEN-MID"  # 글의 처음이나 끝이면 한쪽만 보임(청크 발췌와 같음)
+            assert (snippet_chars // 2 if at_an_edge else snippet_chars) <= len(shown) <= snippet_chars, (hit.doc_id, len(shown))
+            assert "<mark>" in hit.snippet and "<script>" not in hit.snippet, hit.doc_id
+    with_pool(run)

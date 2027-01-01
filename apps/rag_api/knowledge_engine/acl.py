@@ -14,7 +14,7 @@ from datetime import date
 from uuid import UUID
 
 from rag_api.auth.context import AuthContext
-from rag_shared.account_state import usable
+from rag_shared.account_state import granted_depts, usable
 from rag_shared.concept_access import usable_concept
 from rag_shared.current_version import current_predicate
 from rag_shared.policy.document_view import Reader, Viewer, not_view_sql, view_sql
@@ -26,6 +26,11 @@ from rag_shared.sql import Sql, render  # noqa: F401 (바깥에서 acl 로 impor
 
 def active_packs(ctx: AuthContext, include_benchmark: bool) -> list[str]:
     return ["base", ctx.active_pack, *(["benchmark"] if include_benchmark else [])]
+
+
+def not_reference(d: str = "d") -> str:
+    """외부 참고 사례가 아닌 문서."""
+    return f"{d}.doc_type <> 'benchmark_reference'"
 
 
 def _derives(gate: Gate) -> bool:
@@ -51,14 +56,15 @@ def visible_predicate(who: Reader, packs: list[str], d: str = "d", *, gate: Gate
     21·22차 회신: include_benchmark=false(benchmark 팩 미포함)이면 it_service·ecommerce 팩의 benchmark_reference 도 doc_type 으로 제외."""
     sql = Sql(f"{d}.knowledge_pack = ANY($?::text[])", (packs,))
     if "benchmark" not in packs:
-        sql += Sql(f" AND {d}.doc_type <> 'benchmark_reference'")
-    return sql + _view(who.view, packs, _derives(gate), d)
+        sql += Sql(f" AND {not_reference(d)}")
+    return sql + _view(who.reads, packs, _derives(gate), d)
 
 
 def usable_concepts(who: Reader, concepts, packs: list[str]) -> list:
     """활성 팩의 개념 중 요청자에게 쓸 수 있는 것(순서 유지). 판정은 문서와 같은 `can_view`: 비로그인·승인 전은
-    D급만, 승인 사용자는 C·D 와 소속·겸직 부서의 B급, ADMIN 은 B·C·D 전부. A급은 누구에게도 쓰지 않음."""
-    return [c for c in concepts if c.knowledge_pack in packs and usable_concept(c, who.view)]
+    D급만, 승인 사용자는 C·D 와 소속·겸직·한시로 열린 부서의 B급, ADMIN 은 B·C·D 전부. A급은 누구에게도 쓰지 않음."""
+    v = who.reads
+    return [c for c in concepts if c.knowledge_pack in packs and usable_concept(c, v)]
 
 
 @dataclass(frozen=True)
@@ -86,7 +92,7 @@ def authorization_scope(who: Reader, packs: Sequence[str], today: date, *,
                         gate: Gate) -> AuthorizationScope:
     """요청자 컨텍스트·활성 팩·기준일에서 불변 AuthorizationScope 를 생성하는 유일한 진입점."""
     return AuthorizationScope(
-        viewer=who.view,
+        viewer=who.reads,
         derive=_derives(gate),
         packs=tuple(packs),
         today=today,
@@ -95,12 +101,12 @@ def authorization_scope(who: Reader, packs: Sequence[str], today: date, *,
 
 @dataclass(frozen=True)
 class Account:
-    """요청 처음에 읽은 요청자의 계정 줄. 도중에 바뀌었는지는 이 줄과 견줌: `AuthContext` 의 유효 부서는 이 줄과 다를 수 있음(23차 회신 23줄의 한시 부서 열람).
-    한시 부서 열람 표(`user_dept_grant`)가 생기면 그 사람의 유효한 줄도 여기에 읽어 두고 `_same_account_sql` 에서 함께 견줄 것."""
+    """요청 처음에 읽은 요청자의 계정 줄과 그때 한시로 열려 있던 부서(`AuthContext.granted_depts`). 도중에 바뀌었는지는 이것과 견줌."""
     user_id: UUID
     role: str
     dept_code: str | None
     extra_depts: list[str]
+    granted_depts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -150,7 +156,7 @@ def scope_predicate_sql(scope: AuthorizationScope, d: str = "d", v: str = "v") -
     """AuthorizationScope 를 PG SQL 조각으로 번역합니다(현행 판 + 활성 팩 + 열람 집합)."""
     sql = current_predicate(scope.today, d, v) + Sql(f" AND {d}.knowledge_pack = ANY($?::text[])", (list(scope.packs),))
     if scope.exclude_benchmark_reference:
-        sql += Sql(f" AND {d}.doc_type <> 'benchmark_reference'")
+        sql += Sql(f" AND {not_reference(d)}")
     return sql + _view(scope.viewer, scope.packs, scope.derive, d)
 
 
@@ -167,10 +173,12 @@ def criteria_predicate_sql(criteria: SearchCriteria, d: str = "d") -> Sql:
 
 
 def _same_account_sql(before: Account) -> Sql:
-    """`before` 를 읽은 뒤 그 계정이 중지됐거나 이용 종료일이 지났거나 역할 · 주 부서 · 겸직이 바뀌었으면 거짓. 처음부터 쓸 수 없는 계정이어도 거짓."""
+    """`before` 를 읽은 뒤 그 계정이 중지됐거나 이용 종료일이 지났거나 역할 · 주 부서 · 겸직이 바뀌었으면 거짓. 처음부터 쓸 수 없는 계정이어도 거짓.
+    한시로 열린 부서는 하나라도 닫혔으면(거둠 · 자정이 지남) 거짓이고, 그사이 새로 열린 것은 답을 막지 않음."""
     return Sql(f" AND EXISTS (SELECT FROM user_account a WHERE a.user_id = $?::uuid AND {usable('a')} AND a.role = $?"
-               " AND a.dept_code IS NOT DISTINCT FROM $? AND a.extra_depts @> $?::text[] AND a.extra_depts <@ $?::text[])",
-               (before.user_id, before.role, before.dept_code, before.extra_depts, before.extra_depts))
+               " AND a.dept_code IS NOT DISTINCT FROM $? AND a.extra_depts @> $?::text[] AND a.extra_depts <@ $?::text[]"
+               f" AND {granted_depts('a')} @> $?::text[])",
+               (before.user_id, before.role, before.dept_code, before.extra_depts, before.extra_depts, list(before.granted_depts)))
 
 
 def predicate(flt: AccessFilter, d: str = "d", v: str = "v") -> Sql:
@@ -189,9 +197,9 @@ def acl_predicate(who: Reader, packs: list[str], today: date, d: str = "d", v: s
 
 def denied_predicate(who: Reader, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql:
     """현행·활성 팩인데 요청자가 볼 수 없는 문서(직접 열기의 거부 판정, 설계 §2.3). 모든 부서를 보는 사람도 못 보는 A급이 있어 누구에게나 같은 조건."""
-    bench = "" if "benchmark" in packs else f" AND {d}.doc_type <> 'benchmark_reference'"
+    bench = "" if "benchmark" in packs else f" AND {not_reference(d)}"
     return current_predicate(today, d, v) + Sql(
-        f" AND {d}.knowledge_pack = ANY($?::text[]){bench} AND ", (packs,)) + not_view_sql(_among(who.view, packs), d)
+        f" AND {d}.knowledge_pack = ANY($?::text[]){bench} AND ", (packs,)) + not_view_sql(_among(who.reads, packs), d)
 
 
 def hidden_predicate(who: Reader, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql | None:

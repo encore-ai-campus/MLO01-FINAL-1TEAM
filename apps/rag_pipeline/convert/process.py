@@ -45,4 +45,4 @@ def _result(returncode: int, answer: bytes) -> Converted:
     found = json.loads(answer)
     if (code := found.get("code")) is not None:
         raise ConvertError(code.removeprefix("DATA:CONVERT_") if code in FAILURES else "FAILED")
-    return Converted(found["markdown"], tuple(found["warnings"]))
+    return Converted(**(found | {"warnings": tuple(found["warnings"])}))

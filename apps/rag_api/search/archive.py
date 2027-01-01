@@ -10,6 +10,7 @@ from rag_api.contracts.search import ArchiveHit, ArchiveSearchRequest, ArchiveSe
 from rag_api.documents.service import HEAD_CHARS
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs
 from rag_api.knowledge_engine.ports import ArchiveQuery
+from rag_api.search.service import term_cards
 from rag_shared.current_version import today_kst
 from rag_shared.policy.document_view import Reader, Viewer, can_open_version, readable_depts, version_level
 from rag_shared.policy.protection import Gate, withheld
@@ -227,17 +228,19 @@ def body_start(row, v: Viewer) -> tuple[int, dict] | None:
     return len(head) - len(tail) + 1, meta  # PostgreSQL substr is 1-based.
 
 
-async def full_text_snippets(conn, bodies: list[str], query: str) -> list[str]:
+async def full_text_snippets(conn, bodies: list[str], query: str, snippet_chars: int) -> list[str]:
     if not bodies:
         return []
-    # Pick markers absent from the source, so escaping cannot turn source markup into our tags.
+    # PostgreSQL only picks the place; chunk_snippet cuts, escapes and marks it. The markers must be absent from the source.
     nonce = uuid4().hex
     while any(nonce in body for body in bodies):
         nonce = uuid4().hex
     start, stop = f"match_{nonce}_start", f"match_{nonce}_stop"
-    options = f"StartSel={start}, StopSel={stop}, MaxFragments=1"
+    # A word is more than two characters with its space, so half as many words fill the snippet. Without MaxFragments=1, MaxWords does not widen it.
+    options = f"StartSel={start}, StopSel={stop}, MaxFragments=1, MaxWords={max(35, snippet_chars // 2)}"
+    marked = re.compile(f"{start}(.*?){stop}", re.S)
     rows = await conn.fetch(HEADLINES_SQL, bodies, query, options)
-    return [escape(row[0]).replace(start, "<mark>").replace(stop, "</mark>") for row in rows]
+    return [chunk_snippet(marked.sub(r"\1", row[0]), marked.findall(row[0]), snippet_chars) for row in rows]
 
 
 async def trigram_snippets(conn, bodies: list[str], query: str, snippet_chars: int) -> list[str]:
@@ -270,7 +273,7 @@ async def trigram_snippets(conn, bodies: list[str], query: str, snippet_chars: i
 def chunk_snippet(content: str, tokens: list[str], snippet_chars: int) -> str:
     """Mark the query tokens' text around the first one in the chunk; without that text, show the chunk's start."""
     words = "|".join(map(re.escape, sorted(set(tokens), key=len, reverse=True)))
-    first = re.search(words, content, re.I)
+    first = re.search(words, content, re.I) if words else None
     if first is None:
         return escape(content[:snippet_chars]) + ("…" if len(content) > snippet_chars else "")
     context = max(0, snippet_chars - (first.end() - first.start()))
@@ -292,7 +295,7 @@ async def chunk_hits(conn, req, who, today, tokens, lexemes, snippet_chars) -> l
         allowed = []
         for row in rows:
             row = {**row, "head": heads[row["version_id"]]}
-            if (header := body_start(row, who.view)) is None:
+            if (header := body_start(row, who.reads)) is None:
                 continue
             meta = header[1]
             # shortcut: 제목에만 있는 흔한 말은 후보 판마다 머리말을 읽어 판 수에 비례함, 2단계에서 제목 몫 끝 위치를 저장하면 SQL 로 거름
@@ -316,13 +319,13 @@ async def text_hits(conn, req, who, today, snippet_chars, limit, chunkless) -> l
     sql, args = candidate_query(req, who, today, chunkless)
     allowed = {}
     for row in await conn.fetch(sql, *args):
-        if (header := body_start(row, who.view)) is not None:
+        if (header := body_start(row, who.reads)) is not None:
             allowed[row["version_id"]] = (row, header[0])
     if not allowed:
         return []
     starts = [first for _, first in allowed.values()]
     ranked = await conn.fetch(RANK_SQL, list(allowed), starts, req.query, limit)
-    exact = iter(await full_text_snippets(conn, [r["body"] for r in ranked if r["exact"]], req.query))
+    exact = iter(await full_text_snippets(conn, [r["body"] for r in ranked if r["exact"]], req.query, snippet_chars))
     fuzzy = iter(await trigram_snippets(conn, [r["body"] for r in ranked if not r["exact"]], req.query, snippet_chars))
     return [ArchiveHit(**dict(allowed[row["version_id"]][0]), snippet=next(exact if row["exact"] else fuzzy)) for row in ranked]
 
@@ -342,4 +345,5 @@ async def search(pool, query: ArchiveQuery, who: Reader) -> ArchiveSearchRespons
             results = await chunk_hits(conn, req, who, today, tokens, lexemes, snippet_chars)
         if len(results) < req.limit:  # Versions with chunks come first, so skipping this when they fill `limit` keeps the result.
             results += await text_hits(conn, req, who, today, snippet_chars, req.limit - len(results), bool(lexemes))
-    return ArchiveSearchResponse(results=results, status=Status(), trace_id=query.trace_id)
+    cards = term_cards(req.query, who, active_packs(who.ctx, False))
+    return ArchiveSearchResponse(results=results, term_cards=cards, status=Status(), trace_id=query.trace_id)

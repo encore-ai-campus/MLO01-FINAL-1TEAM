@@ -1,5 +1,6 @@
 """새벽 작업 `deactivate_expired`(실제 `rag_batch`)와 그 뒤: 종료일 → 막힘 → 꺼짐 → 기다림 → 퇴사자 폐기(실제 `rag_pipeline`)가 고름, 그 사이에 되살리면 고르지 않음."""
 import asyncio
+import json
 from datetime import datetime, time, timedelta
 
 import asyncpg
@@ -111,4 +112,44 @@ def test_the_batch_account_changes_an_account_only_through_the_function():
                 with pytest.raises(asyncpg.InsufficientPrivilegeError):
                     await conn.fetchval("SELECT public.fn_deactivate_expired_accounts()")
                 await conn.close()
+    asyncio.run(run())
+
+
+def test_login_records_older_than_a_year_leave_and_the_login_audit_stays(monkeypatch, capsys):
+    """17차 84 · 85줄. 실제 `rag_batch`, 기준 DB 에 든 로그인 모듈의 표와 함수."""
+    async def run():
+        async with isolated_db() as db:
+            await add(db.owner, "one")
+            call = caller(db, monkeypatch, capsys)
+            for days in (366, 364, 0):
+                await db.owner.execute("INSERT INTO upmutok_auth.session (user_id, created_at, last_seen, expires_at, revoked_at) SELECT $1, t - interval '1 hour', t - interval '1 hour', t, t"
+                                       " FROM (SELECT now() - make_interval(days => $2)) AS x(t)", uid("one"), days)
+                await db.owner.execute("INSERT INTO upmutok_auth.login_failure (identifier_key, created_at, request_kind, failed_count, window_started_at) SELECT decode(repeat('ab', 32), 'hex'), t, 'login', 1, t"
+                                       " FROM (SELECT now() - make_interval(days => $1)) AS x(t)", days)
+                await db.owner.execute("INSERT INTO upmutok_auth.ip_limit (address, created_at, is_allowed) VALUES ('10.0.0.1', now() - make_interval(days => $1), true)", days)
+            await db.owner.execute("INSERT INTO upmutok_auth.session (user_id, created_at, last_seen, expires_at, token_hash) VALUES ($1, now() - interval '400 days', now(), now() + interval '1 hour', decode(repeat('cd', 32), 'hex'))",
+                                   uid("one"))  # 오래 쓰고 있는 세션
+            await db.owner.execute("INSERT INTO auth_audit_log (action, actor_user_id, created_at) VALUES ('login', $1, now() - interval '1 day')", uid("one"))
+            for _ in range(2):
+                assert await call("purge_login_records") == (jobs.OK, 0, 0)
+                assert [await db.owner.fetchval(f"SELECT count(*) FROM {table}") for table in ("upmutok_auth.session", "upmutok_auth.login_failure", "upmutok_auth.ip_limit")] == [3, 2, 2]
+            assert await db.owner.fetchval("SELECT count(*) FROM upmutok_auth.session WHERE revoked_at IS NULL") == 1 and len(await audits(db.owner, "login")) == 1
+    asyncio.run(run())
+
+
+def test_a_server_without_the_login_module_is_told_apart_from_a_broken_one(monkeypatch, capsys):
+    async def run():
+        async with isolated_db() as db:
+            monkeypatch.setenv("DATABASE_URL", db.dsn("rag_batch"))
+
+            async def night_line() -> tuple[int, str | None]:
+                capsys.readouterr()
+                status = await asyncio.to_thread(jobs.main, ["purge_login_records"])
+                return status, json.loads(capsys.readouterr().out.strip().splitlines()[-1]).get("login_module")
+            await db.owner.execute("REVOKE EXECUTE ON FUNCTION upmutok_auth.purge_expired_records() FROM rag_batch")
+            assert (await night_line())[0] != jobs.OK
+            await db.owner.execute("DROP FUNCTION upmutok_auth.purge_expired_records()")
+            assert (await night_line())[0] != jobs.OK
+            await db.owner.execute("DROP SCHEMA upmutok_auth CASCADE")
+            assert await night_line() == (jobs.OK, "absent")
     asyncio.run(run())
