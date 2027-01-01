@@ -91,6 +91,31 @@ async def lock_offboarding_users(conn, users: Collection[UUID]):
         await _unlock_all(conn, held)
 
 
+_LOCK_STATUS_SQL = """
+SELECT has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT')
+FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'upmutok_accounts' AND c.relname = 'account_lock'
+"""
+_LOCKED_USERS_SQL = "SELECT user_id FROM upmutok_accounts.account_lock WHERE user_id = ANY($1::uuid[])"
+
+
+async def temporarily_locked_users(conn, users: Collection[UUID], managed_pool=None) -> set[UUID]:
+    """선택형 LOCAL 일시 잠금(`upmutok_accounts.account_lock`) 상태인 계정 집합. 선택형 스키마가 없으면 빈 집합."""
+    ids = list(dict.fromkeys(users))
+    if not ids:
+        return set()
+    if managed_pool is not None:
+        async with managed_pool.acquire() as mconn:
+            rows = await mconn.fetch(_LOCKED_USERS_SQL, ids)
+        return {row["user_id"] for row in rows}
+    readable = await conn.fetchval(_LOCK_STATUS_SQL)
+    if readable is None:
+        return set()
+    if readable:
+        return {row["user_id"] for row in await conn.fetch(_LOCKED_USERS_SQL, ids)}
+    return {e.user_id for e in await audit.last_account_events(conn, audit.EVER, ids) if e.action == "deactivate" and e.event == "lock"}
+
+
 def approved(u: str) -> str:
     return f"{u}.status = 'active'"
 

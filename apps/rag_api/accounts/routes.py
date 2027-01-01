@@ -27,7 +27,8 @@ router = APIRouter(dependencies=[Depends(_no_store)])
 
 
 def _asker(request: Request, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> people.Asker:
-    return people.Asker(ctx, role_policy(request), request_policy(request, "account_permissions"))
+    return people.Asker(ctx, role_policy(request), request_policy(request, "account_permissions"),
+                        getattr(request.app.state, "managed_account_pool", None))
 
 
 Asker = Annotated[people.Asker, Depends(_asker)]
@@ -42,7 +43,7 @@ async def _reader(asker: Asker) -> people.Asker:
 def _changer(action: AccountAction) -> Callable[..., Awaitable[changes.Caller]]:
     async def dependency(request: Request, user_id: UUID, asker: Asker) -> changes.Caller:
         """본문을 읽기 전에 막음. 막힌 것은 감사에 남김."""
-        caller = changes.Caller(asker.ctx, trace_id(request), client_ip(request), pii_block(request))
+        caller = changes.Caller(asker.ctx, trace_id(request), client_ip(request), pii_block(request), asker.managed_pool)
         if not changes_any(asker.ctx, asker.roles, asker.rules, action):
             raise changes.refused(request.app.state.pool, caller, user_id, action)
         return caller
@@ -77,6 +78,7 @@ async def put_access_end_date(request: Request, user_id: UUID, body: EndDateRequ
 
 
 @router.post("/accounts/{user_id}/reactivate", summary="꺼진 계정 되살리기", responses=_answers(
-    "이 역할의 계정을 되살릴 수 없음", "없거나 꺼지지 않은 계정", "PURGE_IN_PROGRESS(퇴사자 정보 삭제가 진행 중)", "지난 날짜"))
+    "이 역할의 계정을 되살릴 수 없음", "없거나 꺼지지 않은 계정",
+    "ACCOUNT_LOCKED(일시 잠금 계정은 잠금 해제로만 복구) · PURGE_IN_PROGRESS(퇴사자 정보 삭제가 진행 중)", "지난 날짜"))
 async def post_reactivate(request: Request, user_id: UUID, body: ReactivateRequest, caller: Annotated[changes.Caller, Depends(_changer(REACTIVATE))]) -> AccountItem:
     return await changes.reactivate(request.app.state.pool, user_id, body, caller)

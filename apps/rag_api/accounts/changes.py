@@ -19,7 +19,7 @@ from rag_api.documents.admin.common import _conflict
 from rag_api.settings.account_lock import current_actor, lock_accounts
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
-from rag_shared.account_state import staying, try_lock_offboarding_user_xact, usable
+from rag_shared.account_state import staying, temporarily_locked_users, try_lock_offboarding_user_xact, usable
 from rag_shared.current_version import today_kst
 from rag_shared.policy import ADMIN
 from rag_shared.policy_settings import read_policy
@@ -43,6 +43,7 @@ class Caller:
     trace_id: str
     ip: str | None
     pii_block: Collection[str]
+    managed_pool: Any = None
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,7 @@ class Locked:
     roles: RolesPolicy
     row: Mapping[str, Any]  # 바꿀 계정
     own: bool
+    managed_pool: Any = None
 
     @property
     def role(self) -> str:
@@ -113,7 +115,7 @@ async def _lock_and_read(conn, ask: Ask) -> Locked:
     row = await conn.fetchrow(TARGET_SQL.format(status=BY_STATUS[status][0]("u")), ask.target)
     if row is None:
         raise ApiError(404, "NOT_FOUND", MISSING[status])
-    return Locked(conn, may, roles, row, own=ask.target == ask.caller.ctx.user_id)
+    return Locked(conn, may, roles, row, own=ask.target == ask.caller.ctx.user_id, managed_pool=ask.caller.managed_pool)
 
 
 async def _write(conn, ask: Ask, edit: Edit, reason: str | None) -> None:
@@ -126,7 +128,8 @@ async def _change_locked(conn, ask: Ask, judge: Judge, reason: str | None) -> Ac
     if (edit := await judge(locked)) is not None:
         await _write(conn, ask, edit, reason)
     row = await conn.fetchrow(ROW_SQL, ask.target)
-    return Display(ask.caller.ctx.user_id, locked.may, locked.roles, await removal_days(conn, [row])).item(row)
+    locked_ids = frozenset(await temporarily_locked_users(conn, [row["user_id"]] if row["status"] == "inactive" else (), ask.caller.managed_pool))
+    return Display(ask.caller.ctx.user_id, locked.may, locked.roles, await removal_days(conn, [row]), locked_ids).item(row)
 
 
 async def _change(pool, ask: Ask, judge: Judge) -> AccountItem:
@@ -217,6 +220,8 @@ async def _reactivation(locked: Locked, last_day: date | None) -> Edit:
     _check_may(locked, REACTIVATE)
     if last_day is not None and last_day < today_kst():  # 되살리자마자 다시 막힘
         raise ApiError(422, "VALIDATION_FAILED", "access_end_date: 오늘이나 그 뒤여야 합니다.", {"field": "access_end_date"})
+    if locked.row["user_id"] in await temporarily_locked_users(locked.conn, [locked.row["user_id"]], locked.managed_pool):
+        raise _conflict("ACCOUNT_LOCKED", "일시 잠금된 계정은 잠금 해제 절차로만 복구할 수 있습니다.")
     if not await try_lock_offboarding_user_xact(locked.conn, locked.row["user_id"]):
         raise _conflict("PURGE_IN_PROGRESS", "퇴사자 정보 삭제가 진행 중입니다. 잠시 뒤 다시 시도해 주세요.")
     return Edit(REACTIVATE_SQL, last_day, "reactivate", {"access_end_date": _written(last_day)})

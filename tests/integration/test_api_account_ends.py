@@ -267,3 +267,211 @@ def test_a_saved_rule_for_roles_stays_readable_for_an_older_app_and_can_be_undon
             assert "actions" not in await stored_rules(owner)
             await undone(owner)
     asyncio.run(run())
+
+
+async def _setup_managed_local(owner, app, dsn: str):
+    """격리 DB 에 선택형 `upmutok_accounts` + `upmutok_auth.session` 과 `managed_accounts.install` 을 올림."""
+    from pathlib import Path
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from rag_api.auth import managed_accounts
+    from rag_api.auth.login import LoginService
+
+    origin, company = "https://work.example", uuid4()
+    local_auth_sql = (Path(__file__).parents[2] / "infra/database/migrations/v2.1/20261223_04_local_auth.sql").read_text(encoding="utf-8")
+    await owner.execute("""
+        CREATE EXTENSION IF NOT EXISTS pgcrypto;
+        GRANT USAGE ON SCHEMA public TO rag_auth;
+        GRANT SELECT (user_id, login_id, password_hash, status, auth_provider, name, dept_code, extra_depts, role, access_end_date)
+            ON public.user_account TO rag_auth;
+        CREATE SCHEMA IF NOT EXISTS upmutok_accounts;
+        REVOKE ALL ON SCHEMA upmutok_accounts FROM PUBLIC;
+        CREATE TABLE IF NOT EXISTS upmutok_accounts.current_personnel (
+            company uuid NOT NULL, recipient uuid PRIMARY KEY, version uuid NOT NULL,
+            login text NOT NULL, name text NOT NULL, employee text NOT NULL,
+            department text NOT NULL, position text NOT NULL, manager uuid,
+            hire_date date NOT NULL, role text NOT NULL, active boolean NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS upmutok_accounts.account_lock (
+            user_id uuid PRIMARY KEY REFERENCES public.user_account(user_id),
+            actor uuid NOT NULL REFERENCES public.user_account(user_id),
+            locked_at timestamptz NOT NULL DEFAULT clock_timestamp()
+        );
+    """)
+    if not await owner.fetchval("SELECT to_regclass('upmutok_auth.session') IS NOT NULL"):
+        await owner.execute("CREATE SCHEMA IF NOT EXISTS upmutok_auth; GRANT USAGE, CREATE ON SCHEMA upmutok_auth TO rag_db_migrator;"
+                            " GRANT INSERT (action, actor_user_id, target_user_id, detail_json, ip_address) ON public.auth_audit_log TO rag_db_migrator;")
+        await owner.execute(f"SET ROLE rag_db_migrator; {local_auth_sql}; RESET ROLE;")
+        await owner.execute("REVOKE CREATE ON SCHEMA upmutok_auth FROM rag_db_migrator")
+    await owner.execute("GRANT USAGE ON SCHEMA upmutok_auth TO rag_auth")
+    auth_pool = await asyncpg.create_pool(dsn.replace("postgres@", "rag_auth@"), min_size=1, max_size=4)
+    managed_pool = await asyncpg.create_pool(dsn, min_size=2, max_size=4)
+    app.state.login_origin = origin
+    app.state.login_service = LoginService(auth_pool, b"k" * 32)
+    controls = SimpleNamespace(company=company, minimum_length=8, authorized=lambda _c: asyncio.sleep(0, result=True))
+    managed_accounts.install(app, managed_pool, controls)
+    return origin, company, auth_pool, managed_pool
+
+
+async def _add_local_person(owner, company, name: str, role: str, password: str, *, hr_active: bool = True, dept: str = "HR", emp_no: str = "E1001") -> None:
+    from uuid import uuid4
+    await add(owner, name, role, dept)
+    await owner.execute(
+        "UPDATE user_account SET auth_provider = 'local', employee_no = $2, password_hash = crypt($3, gen_salt('bf', 4)) WHERE user_id = $1",
+        uid(name), emp_no, password,
+    )
+    await owner.execute(
+        "INSERT INTO upmutok_accounts.current_personnel VALUES ($1,$2,$3,$4,$5,$6,$7,'담당',NULL,$8,$9,$10)",
+        company, uid(name), uuid4(), f"role-{name}", f"role-{name}", emp_no, dept, date(2026, 1, 1), role, hr_active,
+    )
+
+
+def test_temporarily_locked_account_cannot_be_reactivated_and_needs_unlock(monkeypatch):
+    """일시 잠금 계정은 일반 reactivate 후보(`can=[]`)·복구(`409 ACCOUNT_LOCKED`)가 막히고 세션도 생기지 않으며 정식 unlock 으로만 복구됨."""
+    import httpx
+    from rag_api.auth.login import COOKIE
+    from rag_shared.errors import ApiError
+
+    async def run():
+        async with two_apps(monkeypatch) as (owner, client, _):
+            app = client._transport.app
+            dsn = await owner.fetchval("SELECT 'postgresql://postgres@127.0.0.1:' || inet_server_port() || '/' || current_database()")
+            origin, company, auth_pool, managed_pool = await _setup_managed_local(owner, app, dsn)
+            try:
+                await add(owner, "company_admin", "company_admin")
+                await add(owner, "normal_off", "employee", status="inactive")
+                await _add_local_person(owner, company, "locadmin", "admin", "pw-admin", hr_active=True, dept="COMMON", emp_no="E0001")
+                await _add_local_person(owner, company, "locked", "employee", "pw-lock", hr_active=False, dept="HR", emp_no="E0002")
+                admin_tok = await app.state.login_service.verify("role-locadmin", "pw-admin", "127.0.0.1")
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin, cookies={COOKIE: admin_tok}) as local_http:
+                    lock_res = await local_http.post(
+                        f"/api/v1/auth/accounts/{uid('locked')}/lock",
+                        headers={"Origin": origin}, json={"password": "pw-admin"},
+                    )
+                    assert (lock_res.status_code, lock_res.json()) == (200, {"status": "locked"})
+
+                    # managed_account_pool 유·무(분리 프로세스 폴백) 모두 일시 잠금 계정은 can=[] · reactivate 409 ACCOUNT_LOCKED
+                    for pool_opt in (managed_pool, None):
+                        app.state.managed_account_pool = pool_opt
+                        listed = await found(client, "company_admin", status="INACTIVE")
+                        assert listed["locked"]["can"] == [] and listed["normal_off"]["can"] == ["reactivate"]
+                        status, body = await back(client, "company_admin", "locked")
+                        assert (status, body["error"]["code"], body["error"]["detail"]["reason"]) == (409, "CONFLICT", "ACCOUNT_LOCKED")
+                    app.state.managed_account_pool = managed_pool
+
+                    assert await owner.fetchval("SELECT status FROM user_account WHERE user_id = $1", uid("locked")) == "inactive"
+                    assert await owner.fetchval("SELECT count(*) FROM upmutok_accounts.account_lock WHERE user_id = $1", uid("locked")) == 1
+                    assert await audits(owner, "reactivate") == []
+                    with pytest.raises(ApiError) as err:
+                        await app.state.login_service.verify("role-locked", "pw-lock", "127.0.0.1")
+                    assert err.value.http_status == 403
+                    assert await owner.fetchval("SELECT count(*) FROM upmutok_auth.session WHERE user_id = $1", uid("locked")) == 0
+
+                    # HR 비활성 상태에서는 정식 unlock 도 거부
+                    denied = await local_http.post(
+                        f"/api/v1/auth/accounts/{uid('locked')}/unlock",
+                        headers={"Origin": origin}, json={"password": "pw-admin"},
+                    )
+                    assert denied.status_code == 409
+                    assert await owner.fetchval("SELECT status FROM user_account WHERE user_id = $1", uid("locked")) == "inactive"
+                    assert await owner.fetchval("SELECT count(*) FROM upmutok_accounts.account_lock WHERE user_id = $1", uid("locked")) == 1
+
+                    # HR 활성 충족 후 정식 unlock 으로만 복구 + 로그인 가능
+                    await owner.execute("UPDATE upmutok_accounts.current_personnel SET active = true WHERE recipient = $1", uid("locked"))
+                    unlocked = await local_http.post(
+                        f"/api/v1/auth/accounts/{uid('locked')}/unlock",
+                        headers={"Origin": origin}, json={"password": "pw-admin"},
+                    )
+                    assert (unlocked.status_code, unlocked.json()) == (200, {"status": "active"})
+                    assert await owner.fetchval("SELECT status FROM user_account WHERE user_id = $1", uid("locked")) == "active"
+                    assert await owner.fetchval("SELECT count(*) FROM upmutok_accounts.account_lock WHERE user_id = $1", uid("locked")) == 0
+                    assert len(await audits(owner, "reactivate")) == 1
+                    assert await app.state.login_service.verify("role-locked", "pw-lock", "127.0.0.1")
+
+                    # 일반 비활성 계정은 정상 reactivate 가능
+                    assert (await back(client, "company_admin", "normal_off"))[0] == 200
+            finally:
+                await auth_pool.close()
+                await managed_pool.close()
+    asyncio.run(run())
+
+
+def test_concurrent_unlock_and_reactivate_have_no_deadlock_or_503(monkeypatch):
+    """2개 DB 연결에서 동일 대상 unlock + reactivate, 그리고 pin(actor) + actor 대상 변경을 동시 실행해도 교착·503 0건."""
+    import httpx
+    from rag_api.auth.login import COOKIE
+
+    async def run():
+        async with two_apps(monkeypatch) as (owner, client, _):
+            app = client._transport.app
+            dsn = await owner.fetchval("SELECT 'postgresql://postgres@127.0.0.1:' || inet_server_port() || '/' || current_database()")
+            origin, company, auth_pool, managed_pool = await _setup_managed_local(owner, app, dsn)
+            try:
+                await add(owner, "company_admin", "company_admin")
+                await _add_local_person(owner, company, "locadmin", "admin", "pw-admin", hr_active=True, dept="COMMON", emp_no="E1001")
+                await _add_local_person(owner, company, "locadmin2", "admin", "pw-admin2", hr_active=True, dept="COMMON", emp_no="E1002")
+                admin_tok = await app.state.login_service.verify("role-locadmin", "pw-admin", "127.0.0.1")
+
+                async def wait_both_queued(task_a, task_b) -> None:
+                    async with asyncio.timeout(10):
+                        while await owner.fetchval(
+                            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+                            " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+                        ) < 2:
+                            assert not task_a.done() and not task_b.done()
+                            await asyncio.sleep(0.01)
+
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin, cookies={COOKIE: admin_tok}) as local_http:
+                    # 1. 동일 대상에 대한 동시 unlock(managed_pool) + reactivate(rag_app pool): 잠금 장벽 동시 해제 포함 6회
+                    for idx in range(6):
+                        name = f"race{idx}"
+                        await _add_local_person(owner, company, name, "employee", "pw-race", hr_active=True, dept="HR", emp_no=f"E20{idx}")
+                        lock_res = await local_http.post(
+                            f"/api/v1/auth/accounts/{uid(name)}/lock",
+                            headers={"Origin": origin}, json={"password": "pw-admin"},
+                        )
+                        assert lock_res.status_code == 200
+                        async with owner.transaction():
+                            await owner.execute("SELECT pg_advisory_xact_lock(1, hashtext('account-roles'))")
+                            t_unlock = asyncio.create_task(local_http.post(
+                                f"/api/v1/auth/accounts/{uid(name)}/unlock",
+                                headers={"Origin": origin}, json={"password": "pw-admin"},
+                            ))
+                            t_react = asyncio.create_task(back(client, "company_admin", name))
+                            await wait_both_queued(t_unlock, t_react)
+                        unlock_res, (react_status, react_body) = await asyncio.gather(t_unlock, t_react)
+                        assert unlock_res.status_code == 200 and unlock_res.json() == {"status": "active"}
+                        assert react_status in (404, 409), (react_status, react_body)
+                        if react_status == 409:
+                            assert react_body["error"]["detail"]["reason"] == "ACCOUNT_LOCKED"
+                        assert await owner.fetchval("SELECT status FROM user_account WHERE user_id = $1", uid(name)) == "active"
+                        assert await owner.fetchval("SELECT count(*) FROM upmutok_accounts.account_lock WHERE user_id = $1", uid(name)) == 0
+                        rows = [line for line in await audits(owner, "reactivate") if line["target"] == uid(name)]
+                        assert len(rows) == 1 and rows[0].get("event") == "unlock"
+
+                    # 2. pin(actor) 행 잠금과 actor 대상 계정 변경(set_end_date) 동시 실행: 잠금 장벽 동시 해제 포함 4회(교착·503 0건)
+                    for idx in range(4):
+                        name = f"pin{idx}"
+                        await _add_local_person(owner, company, name, "employee", "pw-pin", hr_active=True, dept="HR", emp_no=f"E30{idx}")
+                        assert (await local_http.post(
+                            f"/api/v1/auth/accounts/{uid(name)}/lock",
+                            headers={"Origin": origin}, json={"password": "pw-admin"},
+                        )).status_code == 200
+                        target_day = day(10 + idx)
+                        async with owner.transaction():
+                            await owner.execute("SELECT pg_advisory_xact_lock(1, hashtext('account-roles'))")
+                            t_unlock = asyncio.create_task(local_http.post(
+                                f"/api/v1/auth/accounts/{uid(name)}/unlock",
+                                headers={"Origin": origin}, json={"password": "pw-admin"},
+                            ))
+                            t_end = asyncio.create_task(end(client, "company_admin", "locadmin", target_day))
+                            await wait_both_queued(t_unlock, t_end)
+                        unlock_res, (end_status, _end_body) = await asyncio.gather(t_unlock, t_end)
+                        assert unlock_res.status_code == 200 and end_status == 200
+                        assert await owner.fetchval("SELECT status FROM user_account WHERE user_id = $1", uid(name)) == "active"
+                        assert await owner.fetchval("SELECT count(*) FROM upmutok_accounts.account_lock WHERE user_id = $1", uid(name)) == 0
+                        assert str(await owner.fetchval("SELECT access_end_date FROM user_account WHERE user_id = $1", uid("locadmin"))) == target_day
+            finally:
+                await auth_pool.close()
+                await managed_pool.close()
+    asyncio.run(run())

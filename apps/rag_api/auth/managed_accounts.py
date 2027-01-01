@@ -210,6 +210,7 @@ async def provision(c, ctl, request, actor, key=None, recipient=None):
 
 async def transition(c, ctl, actor, target, action):
     allowed(actor["user_id"] != target)
+    await lock_accounts(c)
     await c.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", f"upmutok-login-user:{target}")
     row = await c.fetchrow("""
         SELECT status FROM public.user_account WHERE user_id=$1 AND auth_provider='local' FOR UPDATE
@@ -223,7 +224,6 @@ async def transition(c, ctl, actor, target, action):
     else:
         require(locked or (action == "deactivate" and row["status"] == "active"))
         if action == "unlock":
-            await lock_accounts(c)
             require(await try_lock_offboarding_user_xact(c, target))
             require(await c.fetchval("""
                 SELECT true FROM upmutok_accounts.current_personnel h JOIN public.user_account u
@@ -259,7 +259,10 @@ async def operate(c, ctl, actor, request, path):
         new = data["new_password"]
         require(type(ctl.minimum_length) is int and 1 <= ctl.minimum_length <= len(new) and new == data["confirmation"] and new != data["password"])
         hashed = await asyncio.to_thread(bcrypt.hashpw, new.encode(), bcrypt.gensalt(rounds=12, prefix=b"2a"))
+    is_transition = path.rsplit("/", 1)[-1] in ("lock", "unlock", "deactivate")
     async with c.transaction():
+        if is_transition:
+            await lock_accounts(c)
         await pin(c, request, actor)
         require(await ctl.authorized(c) is True)
         if change:
@@ -283,6 +286,7 @@ def install(app, pool, controls):
             or getattr(app.state, "account_writes_enabled", False)
             or not getattr(app.state, "login_origin", "").startswith("https://")):
         raise RuntimeError("Reviewed LOCAL configuration required")
+    app.state.managed_account_pool = pool
     app.include_router(consumer(pool, controls))
     router = APIRouter(prefix=BASE, include_in_schema=False)
 
