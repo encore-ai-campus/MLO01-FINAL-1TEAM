@@ -11,7 +11,7 @@
 import asyncio
 from collections.abc import Collection
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 from uuid import UUID
 
 from starlette.requests import Request
@@ -99,21 +99,30 @@ WHERE n.nspname = 'upmutok_accounts' AND c.relname = 'account_lock'
 _LOCKED_USERS_SQL = "SELECT user_id FROM upmutok_accounts.account_lock WHERE user_id = ANY($1::uuid[])"
 
 
-async def temporarily_locked_users(conn, users: Collection[UUID], managed_pool=None) -> set[UUID]:
-    """선택형 LOCAL 일시 잠금(`upmutok_accounts.account_lock`) 상태인 계정 집합. 선택형 스키마가 없으면 빈 집합."""
+class LockCheck(NamedTuple):
+    """선택형 LOCAL 일시 잠금 원장 확인 결과. `verified=False` 면 잠금 원장을 읽지 못해 복직을 보류."""
+    locked: frozenset[UUID] = frozenset()
+    verified: bool = True
+
+
+async def check_temporarily_locked(conn, users: Collection[UUID], managed_conn=None) -> LockCheck:
+    """선택형 LOCAL 일시 잠금(`upmutok_accounts.account_lock`) 원장 확인.
+    - 스키마 미설치: `LockCheck(frozenset(), True)`
+    - 원장 직접 조회 가능(`managed_conn` 또는 현재 연결 읽기 권한): 실제 잠금 집합과 `verified=True`
+    - 스키마는 존재하나 원장을 읽을 수 없음: 감사 부재로 풀지 않고 `LockCheck(frozenset(), False)` (fail-closed)
+    """
     ids = list(dict.fromkeys(users))
     if not ids:
-        return set()
-    if managed_pool is not None:
-        async with managed_pool.acquire() as mconn:
-            rows = await mconn.fetch(_LOCKED_USERS_SQL, ids)
-        return {row["user_id"] for row in rows}
+        return LockCheck()
+    if managed_conn is not None:
+        rows = await managed_conn.fetch(_LOCKED_USERS_SQL, ids)
+        return LockCheck(frozenset(row["user_id"] for row in rows), True)
     readable = await conn.fetchval(_LOCK_STATUS_SQL)
     if readable is None:
-        return set()
+        return LockCheck()
     if readable:
-        return {row["user_id"] for row in await conn.fetch(_LOCKED_USERS_SQL, ids)}
-    return {e.user_id for e in await audit.last_account_events(conn, audit.EVER, ids) if e.action == "deactivate" and e.event == "lock"}
+        return LockCheck(frozenset(row["user_id"] for row in await conn.fetch(_LOCKED_USERS_SQL, ids)), True)
+    return LockCheck(frozenset(), False)
 
 
 def approved(u: str) -> str:

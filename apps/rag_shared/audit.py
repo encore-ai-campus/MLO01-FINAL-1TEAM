@@ -172,21 +172,21 @@ class AccountEvent(NamedTuple):
     at: datetime
     action: str
     reason: str | None
-    event: str | None = None
+
 
 EVER = datetime(1970, 1, 1, tzinfo=UTC)  # `since` 를 가리지 않을 때
 
-# 같은 시각이면 되살린 쪽 · 영구 비활성화 쪽: 폐기·잠금 판정은 확실할 때만 함
+# 같은 시각이면 되살린 쪽: 폐기는 확실할 때만 함
 LAST_ACCOUNT_EVENTS_SQL = """
-SELECT DISTINCT ON (target_user_id) target_user_id, created_at, action, detail_json->>'reason' AS reason, detail_json->>'event' AS event
+SELECT DISTINCT ON (target_user_id) target_user_id, created_at, action, detail_json->>'reason' AS reason
 FROM auth_audit_log WHERE action IN ('deactivate', 'reactivate') AND target_user_id IS NOT NULL AND created_at >= $1
   AND ($2::uuid[] IS NULL OR target_user_id = ANY($2))
-ORDER BY target_user_id, created_at DESC, (action = 'reactivate') DESC, (detail_json->>'event' IS DISTINCT FROM 'lock') DESC
+ORDER BY target_user_id, created_at DESC, (action = 'reactivate') DESC
 """
 
 
 async def last_account_events(conn, since: datetime, users: Collection[UUID] | None = None) -> list[AccountEvent]:
-    """`since` 뒤에 막히거나 되살아난 계정(`users` 를 주면 그 가운데)마다 마지막 한 줄. 퇴사자 폐기와, 지워지는 날·일시 잠금을 알리는 계정 찾기용."""
+    """`since` 뒤에 막히거나 되살아난 계정(`users` 를 주면 그 가운데)마다 마지막 한 줄. 퇴사자 폐기와, 지워지는 날을 알리는 계정 찾기용."""
     return [AccountEvent(*row) for row in await conn.fetch(LAST_ACCOUNT_EVENTS_SQL, since, None if users is None else list(users))]
 
 

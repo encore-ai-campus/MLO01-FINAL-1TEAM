@@ -79,6 +79,6 @@ async def put_access_end_date(request: Request, user_id: UUID, body: EndDateRequ
 
 @router.post("/accounts/{user_id}/reactivate", summary="꺼진 계정 되살리기", responses=_answers(
     "이 역할의 계정을 되살릴 수 없음", "없거나 꺼지지 않은 계정",
-    "ACCOUNT_LOCKED(일시 잠금 계정은 잠금 해제로만 복구) · PURGE_IN_PROGRESS(퇴사자 정보 삭제가 진행 중)", "지난 날짜"))
+    "ACCOUNT_LOCKED(일시 잠금 계정은 잠금 해제로만 복구) · LOCK_STATE_UNVERIFIED(일시 잠금 원장을 확인할 수 없어 보류) · PURGE_IN_PROGRESS(퇴사자 정보 삭제가 진행 중)", "지난 날짜"))
 async def post_reactivate(request: Request, user_id: UUID, body: ReactivateRequest, caller: Annotated[changes.Caller, Depends(_changer(REACTIVATE))]) -> AccountItem:
     return await changes.reactivate(request.app.state.pool, user_id, body, caller)

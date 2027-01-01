@@ -8,7 +8,7 @@ from uuid import UUID
 from rag_api.accounts.contracts import AccountItem, AccountListResponse, AccountQuery, AssignableRole
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
-from rag_shared.account_state import approved, deactivated, temporarily_locked_users
+from rag_shared.account_state import LockCheck, approved, check_temporarily_locked, deactivated
 from rag_shared.audit import EVER, last_account_events
 from rag_shared.current_version import today_kst
 from rag_shared import offboarding
@@ -71,12 +71,14 @@ class Display:
     may: Reach
     roles: RolesPolicy
     removal: Mapping[UUID, date | None]
-    locked: frozenset[UUID] = frozenset()
+    lock_check: LockCheck = LockCheck()
 
     def _blocked(self, row: Mapping[str, Any], status: str) -> bool:
         if row["user_id"] == self.user_id:
             return True
-        return status == "INACTIVE" and row["user_id"] in self.locked
+        if status != "INACTIVE":
+            return False
+        return (not self.lock_check.verified) or row["user_id"] in self.lock_check.locked
 
     def item(self, row: Mapping[str, Any]) -> AccountItem:
         role, status = row["role"].upper(), row["status"].upper()
@@ -125,6 +127,13 @@ def _matching(query: AccountQuery, may: Reach) -> Sql:
     return where
 
 
+async def _check_locks_from_pool(managed_pool, inactive_ids: list[UUID]) -> LockCheck:
+    if not inactive_ids:
+        return LockCheck()
+    async with managed_pool.acquire() as mconn:
+        return await check_temporarily_locked(None, inactive_ids, mconn)
+
+
 async def list_accounts(pool, query: AccountQuery, asker: Asker) -> AccountListResponse:
     """요청자가 다룰 수 있는 계정만."""
     roles = asker.roles
@@ -142,8 +151,12 @@ async def list_accounts(pool, query: AccountQuery, asker: Asker) -> AccountListR
         sql, args = render(LIST_SQL, where=where, fetch_size=query.limit + 1)
         rows = await conn.fetch(sql, *args)
         page = rows[:query.limit]
-        locked = frozenset(await temporarily_locked_users(conn, [r["user_id"] for r in page if r["status"] == "inactive"], asker.managed_pool))
-        display = Display(asker.ctx.user_id, may, roles, await removal_days(conn, page), locked)
+        removal = await removal_days(conn, page)
+        inactive_ids = [r["user_id"] for r in page if r["status"] == "inactive"]
+        lock_check = None if asker.managed_pool is not None else await check_temporarily_locked(conn, inactive_ids)
+    if lock_check is None:
+        lock_check = await _check_locks_from_pool(asker.managed_pool, inactive_ids)
+    display = Display(asker.ctx.user_id, may, roles, removal, lock_check)
     return AccountListResponse(
         total=total, assignable_roles=[AssignableRole(role=key, name=roles.name_of(key)) for key in _in_order(roles) if key in may.give],
         accounts=[display.item(row) for row in page], next_cursor=page[-1]["user_id"] if len(rows) > len(page) else None)

@@ -5,6 +5,7 @@
 바뀐 것은 그 사람의 다음 요청부터 듣고, 로그인을 끊는 것은 계정이 꺼질 때 로그인 모듈의 트리거가 한다.
 """
 from collections.abc import Awaitable, Callable, Collection, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -19,7 +20,7 @@ from rag_api.documents.admin.common import _conflict
 from rag_api.settings.account_lock import current_actor, lock_accounts
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
-from rag_shared.account_state import staying, temporarily_locked_users, try_lock_offboarding_user_xact, usable
+from rag_shared.account_state import check_temporarily_locked, staying, try_lock_offboarding_user_xact, usable
 from rag_shared.current_version import today_kst
 from rag_shared.policy import ADMIN
 from rag_shared.policy_settings import read_policy
@@ -54,7 +55,7 @@ class Locked:
     roles: RolesPolicy
     row: Mapping[str, Any]  # 바꿀 계정
     own: bool
-    managed_pool: Any = None
+    managed_conn: Any = None
 
     @property
     def role(self) -> str:
@@ -105,7 +106,7 @@ async def _reach_now(conn, ctx: AuthContext, roles: RolesPolicy) -> Reach:
     return reach(actor, roles, await read_policy(conn, "account_permissions"), chiefs=await count_chiefs(conn))
 
 
-async def _lock_and_read(conn, ask: Ask) -> Locked:
+async def _lock_and_read(conn, ask: Ask, managed_conn=None) -> Locked:
     await lock_accounts(conn)
     roles = await read_policy(conn, "roles")
     may = await _reach_now(conn, ask.caller.ctx, roles)
@@ -115,7 +116,7 @@ async def _lock_and_read(conn, ask: Ask) -> Locked:
     row = await conn.fetchrow(TARGET_SQL.format(status=BY_STATUS[status][0]("u")), ask.target)
     if row is None:
         raise ApiError(404, "NOT_FOUND", MISSING[status])
-    return Locked(conn, may, roles, row, own=ask.target == ask.caller.ctx.user_id, managed_pool=ask.caller.managed_pool)
+    return Locked(conn, may, roles, row, own=ask.target == ask.caller.ctx.user_id, managed_conn=managed_conn)
 
 
 async def _write(conn, ask: Ask, edit: Edit, reason: str | None) -> None:
@@ -123,21 +124,31 @@ async def _write(conn, ask: Ask, edit: Edit, reason: str | None) -> None:
     await audit.record(conn, edit.audited, ask.caller.ctx.user_id, ask.target, {**edit.detail, "reason": reason, "trace_id": ask.caller.trace_id}, ask.caller.ip)
 
 
-async def _change_locked(conn, ask: Ask, judge: Judge, reason: str | None) -> AccountItem:
-    locked = await _lock_and_read(conn, ask)
+@asynccontextmanager
+async def _maybe_managed(ask: Ask):
+    """관리 풀 연결은 `lock_accounts` 보다 먼저 확보해 `managed_accounts` 와 획득 순서를 통일."""
+    if ask.action == REACTIVATE and ask.caller.managed_pool is not None:
+        async with ask.caller.managed_pool.acquire() as mconn:
+            yield mconn
+        return
+    yield None
+
+
+async def _change_locked(conns: tuple[Any, Any], ask: Ask, judge: Judge, reason: str | None) -> AccountItem:
+    conn, managed_conn = conns
+    locked = await _lock_and_read(conn, ask, managed_conn)
     if (edit := await judge(locked)) is not None:
         await _write(conn, ask, edit, reason)
     row = await conn.fetchrow(ROW_SQL, ask.target)
-    locked_ids = frozenset(await temporarily_locked_users(conn, [row["user_id"]] if row["status"] == "inactive" else (), ask.caller.managed_pool))
-    return Display(ask.caller.ctx.user_id, locked.may, locked.roles, await removal_days(conn, [row]), locked_ids).item(row)
+    return Display(ask.caller.ctx.user_id, locked.may, locked.roles, await removal_days(conn, [row])).item(row)
 
 
 async def _change(pool, ask: Ask, judge: Judge) -> AccountItem:
     """`judge` 는 바꿀 것을 정함(이미 그 값이면 None)."""
     reason, _ = check_reason(ask.reason, ask.caller.pii_block)
     try:
-        async with pool.acquire() as conn, conn.transaction():
-            return await _change_locked(conn, ask, judge, reason)
+        async with _maybe_managed(ask) as mconn, pool.acquire() as conn, conn.transaction():
+            return await _change_locked((conn, mconn), ask, judge, reason)
     except _Refused as stopped:
         raise refused(pool, ask.caller, ask.target, ask.action, from_role=stopped.role and stopped.role.lower(), **ask.wanted) from None
 
@@ -220,7 +231,10 @@ async def _reactivation(locked: Locked, last_day: date | None) -> Edit:
     _check_may(locked, REACTIVATE)
     if last_day is not None and last_day < today_kst():  # 되살리자마자 다시 막힘
         raise ApiError(422, "VALIDATION_FAILED", "access_end_date: 오늘이나 그 뒤여야 합니다.", {"field": "access_end_date"})
-    if locked.row["user_id"] in await temporarily_locked_users(locked.conn, [locked.row["user_id"]], locked.managed_pool):
+    lock_check = await check_temporarily_locked(locked.conn, [locked.row["user_id"]], locked.managed_conn)
+    if not lock_check.verified:
+        raise _conflict("LOCK_STATE_UNVERIFIED", "일시 잠금 상태를 확인할 수 없어 일반 복직을 보류합니다.")
+    if locked.row["user_id"] in lock_check.locked:
         raise _conflict("ACCOUNT_LOCKED", "일시 잠금된 계정은 잠금 해제 절차로만 복구할 수 있습니다.")
     if not await try_lock_offboarding_user_xact(locked.conn, locked.row["user_id"]):
         raise _conflict("PURGE_IN_PROGRESS", "퇴사자 정보 삭제가 진행 중입니다. 잠시 뒤 다시 시도해 주세요.")
