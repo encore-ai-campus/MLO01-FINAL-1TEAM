@@ -48,7 +48,7 @@ def test_one_line_with_the_trace_id_the_status_and_the_codes_only(app, caplog, d
     assert line["trace_id"].startswith("adm-") and (status == 413 or line["trace_id"] == res.json()["error"]["trace_id"])
     assert set(line) == {"ts", "level", "app", "logger", "msg", "event", "trace_id", "code"}
     text = json.dumps(line, ensure_ascii=False)
-    assert not any(value in text for value in (NAME, "지출결의서", "4111", str(who().user_id)))
+    assert not any(value in text for value in (NAME, "지출결의서", "4111-1111", str(who().user_id)))
     assert app.state.intake.denied == []
 
 

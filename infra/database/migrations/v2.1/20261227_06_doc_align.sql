@@ -1,4 +1,4 @@
--- Five places where the database differed from the agreed documents. Rows that exist stay as they are: the release tool refuses a
+-- Six places where the database differed from the agreed documents. Rows that exist stay as they are: the release tool refuses a
 -- migration that changes one (infra/database/db-cicd.md). The corrections of rows are in proposals/v2.4/doc-align.data.sql.
 -- 1. system_setting document_review_cycle takes two more items: doc_types, the kinds of document that are reviewed again every
 --    period, and include_packs, whether documents installed from a pack and never uploaded by the company are reviewed too. A value
@@ -17,8 +17,15 @@
 -- 5. system_setting upload_review_permissions: a ban may also name publish_new and publish_version, which turns the review on for that
 --    person, and may name COMPANY_ADMIN, the company administrator. A rule still refuses COMPANY_ADMIN, and so does every other setting: fn_setting_is_who
 --    stays as it is. Every value accepted before is still accepted.
--- Release order: the worker and intake (they accept both guards and open the review tasks), this increment, doc-align.data.sql, then
--- the API. Save doc_types, include_packs and the new bans only after every instance is new: an older one does not know them. Safe to run twice.
+-- 6. pipeline_job keeps two more facts of the moment an upload was accepted: accepted_role, the role of the person who uploaded, and
+--    accepted_doc_type, the kind the document had when a new version was accepted (NULL for a new document). Right before it publishes,
+--    the worker compares them and accepted_security_level with the values of that moment and sends the version to review when one
+--    differs or is missing. Written once by the reservation INSERT, as the columns of 20261220_01 are: rag_pipeline has table-level
+--    SELECT and INSERT and may not update them, so no grant changes. A role has the shape of account_role.role_id, a kind is one of
+--    document.doc_type. Jobs waiting during the release have neither and go to review.
+-- Release order: this increment, the worker and intake right after it, doc-align.data.sql, then the API. The new worker and intake
+-- read and write the columns of 6, so they cannot run before it. A worker or intake of the release before keeps running on the new
+-- guard but does not start again on it. Save doc_types, include_packs and the new bans only after every instance is new: an older one does not know them. Safe to run twice.
 
 DO $doc_align_contract$
 BEGIN
@@ -30,10 +37,10 @@ BEGIN
     ) OR EXISTS (
         SELECT FROM pg_catalog.pg_class
         WHERE oid IN ('public.ontology_concept'::regclass, 'public.knowledge_assertion'::regclass, 'public.review_task'::regclass, 'public.document'::regclass,
-                      'public.system_setting'::regclass)
+                      'public.system_setting'::regclass, 'public.pipeline_job'::regclass)
           AND relowner <> current_user::regrole
     ) THEN
-        RAISE EXCEPTION 'The migration role must own the audit guard, the review cycle check, the upload and review check, system_setting, ontology_concept, knowledge_assertion, review_task and document';
+        RAISE EXCEPTION 'The migration role must own the audit guard, the review cycle check, the upload and review check, system_setting, ontology_concept, knowledge_assertion, review_task, document and pipeline_job';
     END IF;
 END;
 $doc_align_contract$;
@@ -183,3 +190,19 @@ EXCEPTION WHEN check_violation THEN
     RAISE EXCEPTION 'system_setting values fail the new checks for: upload_formats. Write the value down, delete the row, then re-run; the value is saved again without review through the policy API';
 END;
 $upload_formats_validate$;
+
+ALTER TABLE public.pipeline_job
+    ADD COLUMN IF NOT EXISTS accepted_role VARCHAR(32),
+    ADD COLUMN IF NOT EXISTS accepted_doc_type VARCHAR(32);
+ALTER TABLE public.pipeline_job
+    DROP CONSTRAINT IF EXISTS chk_pipeline_job_accepted_basis,
+    ADD CONSTRAINT chk_pipeline_job_accepted_basis CHECK (
+        (accepted_role IS NULL AND accepted_doc_type IS NULL)
+        OR (
+            job_type = 'ingest'
+            AND accepted_role IS NOT NULL
+            AND accepted_role ~ '^[a-z][a-z0-9_]{1,31}$' AND accepted_role <> 'system'
+            AND (accepted_doc_type IS NULL
+                 OR accepted_doc_type IN ('official_policy', 'standard_template', 'ojt_guide', 'benchmark_reference'))
+        )
+    );

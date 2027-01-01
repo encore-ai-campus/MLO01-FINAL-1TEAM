@@ -2,7 +2,7 @@
 `auth_audit_log` SQL 은 정적 검사(`test_static.py`)에 따라 이 파일에만 두며, 문서 관리용 읽기 도우미(`latest_doc_rejections`·`version_rejections`·`get_audit_log`·`get_restore_request_audit`)와 퇴사자 폐기 · 계정 찾기의 읽기(`last_account_events`)와 감사 조회 화면의 읽기(`fetch_logs`·`iter_logs`)와 감사 조회 · 신고 검수가 같이 쓰는 보관 범위(`partition_ranges`)도 여기에 둡니다. 내 가입 신청의 마지막 메시지는 해당 기능 구현 때 정리합니다.
 
 `record` 는 부르는 쪽의 트랜잭션 연결로 씁니다: 감사와 같이 바뀌는 쓰기는 같은 트랜잭션이라 감사를 못 쓰면 변경도 되돌아갑니다.
-`try_record` 는 상태를 바꾸지 않는 기록(`login`, 업로드 입구의 `acl_denied`)용입니다(API 의 `acl_denied`·`doc_view`·`qa_answer` 는 응답 뒤에 `rag_api/audit/later.py`): 쓰지 못해도 요청을 진행하고 서버 로그에 코드·trace_id 만 남깁니다.
+`try_record` 는 상태를 바꾸지 않는 기록(업로드 입구의 `acl_denied`)용입니다(API 의 `acl_denied`·`doc_view` 는 응답 뒤에, `qa_answer` 는 응답 전에 `rag_api/audit/later.py`. `login` 은 로그인의 트랜잭션 안에서): 쓰지 못해도 요청을 진행하고 서버 로그에 코드·trace_id 만 남깁니다.
 """
 import json
 import logging
@@ -88,9 +88,9 @@ async def shown_docs(conn, actor: UUID, trace_id: str) -> tuple[ShownDoc, ...]:
     return tuple(ShownDoc(*row) for row in await conn.fetch(SHOWN_DOCS_SQL, actor, trace_id))
 
 
-async def latest_doc_rejections(conn, doc_ids: list[str]) -> dict[str, dict]:
-    """문서별 가장 최근 반려 감사(`doc_reject`). 문서 관리 목록 `view=draft` 용."""
-    if not doc_ids:
+async def latest_doc_rejections(conn, version_ids: list[UUID]) -> dict[str, dict]:
+    """문서별 가장 최근 반려 감사(`doc_reject`, 요청자가 열 수 있는 반려 판 `version_ids` 가운데서 고름). 문서 관리 목록 `view=draft` 용."""
+    if not version_ids:
         return {}
     rows = await conn.fetch(
         "SELECT DISTINCT ON (detail_json->>'doc_id')"
@@ -98,9 +98,9 @@ async def latest_doc_rejections(conn, doc_ids: list[str]) -> dict[str, dict]:
         " detail_json->>'reason' AS reason,"
         " created_at AS rejected_at"
         " FROM auth_audit_log"
-        " WHERE action = 'doc_reject' AND detail_json->>'doc_id' = ANY($1::text[])"
+        " WHERE action = 'doc_reject' AND detail_json->>'version_id' = ANY($1::text[])"
         " ORDER BY detail_json->>'doc_id', created_at DESC",
-        doc_ids,
+        [str(vid) for vid in version_ids],
     )
     return {r["doc_id"]: {"reason": r["reason"], "rejected_at": r["rejected_at"]} for r in rows}
 
@@ -302,7 +302,7 @@ async def record_once_a_day(conn, actor: UUID, detail: dict, ip: str | None) -> 
 
 async def try_record(pool, trace_id: str, action: str, actor: UUID | None, target: UUID | None, detail: dict,
                      ip: str | None) -> None:
-    """상태를 바꾸지 않는 기록. 실패해도 예외를 올리지 않음(로그인·답변을 감사 때문에 막지 않음). 원인 글은 남기지 않음:
+    """상태를 바꾸지 않는 기록. 실패해도 예외를 올리지 않음(거절하는 응답을 감사 때문에 막지 않음). 기록 없이는 내보내지 않는 로그인 · 답변에는 쓰지 않음. 원인 글은 남기지 않음:
     asyncpg 오류 글에는 실패한 행의 값이 들 수 있음."""
     try:
         async with pool.acquire() as conn:

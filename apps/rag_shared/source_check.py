@@ -93,12 +93,15 @@ def _str_list(v: Any) -> bool:
     return isinstance(v, list) and all(isinstance(x, str) for x in v)
 
 
-def security_level(meta: Mapping[str, Any]) -> str:
+def security_level(meta: Mapping[str, Any], of_document: str | None = None) -> str:
     """머리말 값, 없으면 허용 부서로 추론: `['PUBLIC']` → D, `['ALL_EMP']` → C, 부서 → B. A 는 추론하지 않음(5.4).
+    새 판은 추론하지 않고 문서의 지금 등급(`of_document`).
     검사(`validate_source`)를 통과한 머리말에만 씁니다."""
     level = meta.get("security_level")
     if not _blank(level):
         return str(level)
+    if of_document is not None:
+        return of_document
     depts = meta.get("allowed_depts") or []
     return WHOLE.get(depts[0], "B") if len(depts) == 1 else "B"
 

@@ -8,7 +8,7 @@ from functools import cache
 from rag_shared.version_header import body_of, header_or_empty, render_header
 
 MARK = "[퇴사자정보폐기]"  # 16차 245줄
-HEADER_TEXTS = ("title", "chapter_name", "source_org", "source_url")  # 판 머리말의 칸 가운데 사람이 쓴 글
+HEADER_TEXTS = ("title", "chapter_id", "chapter_name", "source_org", "source_url")  # 판 머리말의 칸 가운데 사람이 쓴 글
 
 # 지우면 되돌릴 수 없으므로 흔한 글과 겹칠 수 있는 값은 찾지 않음. 원문 없음(계획 2.3의 2)
 MIN_CHARS = 5  # `A4` · `HR01` 처럼 짧은 것. 숫자뿐인 것의 자릿수는 회사 설정(`min_digits`)

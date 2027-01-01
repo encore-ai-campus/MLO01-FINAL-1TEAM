@@ -1,16 +1,22 @@
-"""코드가 답변 기록에 적는 낱말과 DB 가 받는 낱말(증분 20261226_04 와 그 함수를 고친 20261231_07)이 같은지. 한쪽만 늘리면 그 답변의 기록이 모두 빠짐."""
+"""코드가 답변 기록에 적는 낱말 · 번호의 모양과 DB 가 받는 것(증분 20261226_04 · 20261231_07)이 같은지. 한쪽만 바꾸면 그 답변의 기록이 모두 빠짐."""
 import ast
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import get_args, get_type_hints
 
 import pytest
 
 from rag_api.contracts.qa import Answered, FallbackExcerpts, InsufficientEvidence
+from rag_api.documents.service import CHUNK_ID
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.qa import service
 from rag_api.qa.rewrite import RewriteResult
-from rag_api.qa.trail import FAILED, RESULTS, AnswerTrail
+from rag_api.qa.trail import FAILED, NAME_MAX, RESULTS, AnswerTrail, name
+from rag_api.qa.versions import app_versions
+from rag_api.shared.config import Config
+from rag_shared.current_version import KST
+from rag_shared.source_check import DOC_ID, DOC_ID_MAX
 
 MIGRATIONS = Path(__file__).parents[2] / "infra/database/migrations/v2.1"
 SQL = "".join((MIGRATIONS / f"{name}.sql").read_text(encoding="utf-8") for name in ("20261226_04_answer_record", "20261231_07_answer_llm_version"))
@@ -47,3 +53,27 @@ def test_the_database_takes_exactly_the_words_the_code_writes(item):
 def test_every_response_has_a_word_and_every_strategy_is_declared():
     kinds = {kind for model in (Answered, InsufficientEvidence, FallbackExcerpts) for kind in get_args(model.model_fields["result"].annotation)}
     assert set(RESULTS) == kinds and assigned("strategy") <= WRITES["strategy"]
+
+
+def shapes(before: str) -> list[str]:
+    """DB 검사에서 `before` 바로 뒤에 적힌 정규식."""
+    return re.findall(rf"{re.escape(before)} !?~ '([^']+)'", SQL)
+
+
+def test_chunk_and_document_numbers_have_one_shape():
+    chunk = f"^{re.sub('[()]', '', CHUNK_ID.pattern)}$"
+    assert shapes("chunk_id #>> '{}'") == shapes("->> 'chunk_id'") == [chunk]
+    assert shapes("->> 'doc_id'") == [f"^{DOC_ID.pattern}$"] and f"length(d.doc ->> 'doc_id') <= {DOC_ID_MAX}" in SQL
+
+
+def test_the_versions_the_code_makes_fit_the_database():
+    taken = {key: (null == "true", shape) for key, null, shape in re.findall(r"\('([a-z]+)', (true|false), '([^']+)'\)", SQL)}
+    now = datetime(2026, 12, 30, 9, tzinfo=KST)
+    names = ["v2.3", "nlpai-lab/KURE-v3", "회사가 고친\u3000모델 " + "x" * 500, " a ", "", " ", None]
+    made = {**{key: [value] for key, value in app_versions(Config(database_url="")).items()}, "dictionary": [name(n) for n in names],
+            "embedding": [name(n) for n in names], "data": [now.isoformat(), now.replace(microsecond=1).isoformat(), None]}
+    assert set(taken) == set(made) and taken["embedding"][1] == rf"^\S{{1,{NAME_MAX}}}$"
+    for key, values in made.items():
+        for value in values:
+            assert taken[key][0] if value is None else re.fullmatch(taken[key][1], value), (key, value)
+    assert made["dictionary"][3:] == ["a", None, None, None]

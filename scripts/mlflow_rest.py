@@ -58,14 +58,15 @@ class Server:
     def upload(self, run: Run) -> tuple[str, str]:
         """run 의 번호와 한 일. 이미 끝까지 올라간 것은 건드리지 않음."""
         experiment, (key, value) = self.experiment(run.experiment), run.key
-        # shortcut: 같은 파일을 동시에 두 곳에서 올리면 서로 지우거나 두 번 남을 수 있음, 여러 사람이 자동으로 올리게 되면 서버 쪽 잠금으로
+        # shortcut: 같은 파일을 동시에 두 곳에서 올리면 끝난 기록이 둘 남을 수 있음, 여러 사람이 자동으로 올리게 되면 서버 쪽 잠금으로
         found = [r["info"] for r in self.call("POST", "mlflow/runs/search", json={
             "experiment_ids": [experiment], "filter": f"tags.{key} = '{value}'"}).get("runs", [])]
+        unfinished = [info["run_id"] for info in found if info["status"] != "FINISHED"]
+        if unfinished:  # 올린 설정은 바꿀 수 없어 이어 쓰지 않음
+            print(f"{run.name}: 끝나지 않은 기록이 있습니다({', '.join(unfinished)}). 올리는 중인 것이 아니면 MLflow 에서 지우세요", flush=True)
         for info in found:
             if info["status"] == "FINISHED":
                 return info["run_id"], "이미 있음"
-        for info in found:  # 끊긴 기록: 올린 설정은 바꿀 수 없어 이어 쓰지 않음
-            self.call("POST", "mlflow/runs/delete", json={"run_id": info["run_id"]})
         info = self.call("POST", "mlflow/runs/create", json={
             "experiment_id": experiment, "run_name": run.name, "start_time": run.start_ms, "tags": pairs({key: value})})["run"]["info"]
         self._log(info, run)

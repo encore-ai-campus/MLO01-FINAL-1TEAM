@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" font-family="Malgun Gothic, sans-serif"><title>입사부터 재입사까지 계정과 권한의 변화</title>
+<defs><marker id="m102f45" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16" refX="14" refY="8" orient="auto"><path fill="#102f45" d="M0,0 L16,8 L0,16Z"/></marker></defs>
+<defs><marker id="m175ab0" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16" refX="14" refY="8" orient="auto"><path fill="#175ab0" d="M0,0 L16,8 L0,16Z"/></marker></defs>
+<defs><marker id="m007665" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16" refX="14" refY="8" orient="auto"><path fill="#007665" d="M0,0 L16,8 L0,16Z"/></marker></defs>
+<defs><marker id="ma64318" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16" refX="14" refY="8" orient="auto"><path fill="#a64318" d="M0,0 L16,8 L0,16Z"/></marker></defs>
+<rect x="0" y="0" width="1600" height="900" rx="0" stroke="none" stroke-width="2" fill="#f4f8fa"/>
+<text data-limit="0" x="64" y="60" fill="#007665" font-size="23" text-anchor="start" font-weight="700">업무톡     /     사용자 생명주기</text>
+<text data-limit="0" x="1536" y="60" fill="#425f72" font-size="22" text-anchor="end" font-weight="500">2026. 12. 28.</text>
+<text data-limit="0" x="62" y="132" fill="#102f45" font-size="48" text-anchor="start" font-weight="700">입사부터 재입사까지 계정과 권한의 변화</text>
+<text data-limit="0" x="64" y="181" fill="#425f72" font-size="26" text-anchor="start" font-weight="500">인사 승인이 바뀔 때마다 최신 버전을 확인합니다. 같은 요청을 다시 받아도 계정을 중복 생성하지 않습니다.</text>
+<rect x="64" y="265" width="212" height="96" rx="12" stroke="none" stroke-width="2" fill="#007665"/>
+<text data-limit="0" x="170" y="324" fill="white" font-size="29" text-anchor="middle" font-weight="700">입사</text>
+<rect x="319" y="265" width="382" height="96" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<text data-limit="366" x="510" y="322" fill="#102f45" font-size="24" text-anchor="middle" font-weight="600">입사일과 사번 확인</text>
+<path d="M701 313 h32" fill="none" stroke-width="4" stroke="#007665" marker-end="url(#m007665)"/>
+<rect x="736" y="265" width="382" height="96" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<text data-limit="366" x="927" y="322" fill="#102f45" font-size="24" text-anchor="middle" font-weight="600">비활성 계정 연결</text>
+<path d="M1118 313 h32" fill="none" stroke-width="4" stroke="#007665" marker-end="url(#m007665)"/>
+<rect x="1153" y="265" width="382" height="96" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<text data-limit="366" x="1344" y="322" fill="#102f45" font-size="24" text-anchor="middle" font-weight="600">최초 변경 요구 후 활성</text>
+<rect x="64" y="394" width="212" height="96" rx="12" stroke="none" stroke-width="2" fill="#007665"/>
+<text data-limit="0" x="170" y="453" fill="white" font-size="29" text-anchor="middle" font-weight="700">이동과 승진</text>
+<rect x="319" y="394" width="382" height="96" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<text data-limit="366" x="510" y="451" fill="#102f45" font-size="24" text-anchor="middle" font-weight="600">이전 세션 무효화</text>
+<path d="M701 442 h32" fill="none" stroke-width="4" stroke="#007665" marker-end="url(#m007665)"/>
+<rect x="736" y="394" width="382" height="96" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<text data-limit="366" x="927" y="451" fill="#102f45" font-size="24" text-anchor="middle" font-weight="600">기존 관리 권한 회수</text>
+<path d="M1118 442 h32" fill="none" stroke-width="4" stroke="#007665" marker-end="url(#m007665)"/>
+<rect x="1153" y="394" width="382" height="96" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<text data-limit="366" x="1344" y="451" fill="#102f45" font-size="24" text-anchor="middle" font-weight="600">새 부서와 역할 적용</text>
+<rect x="64" y="523" width="212" height="96" rx="12" stroke="none" stroke-width="2" fill="#a64318"/>
+<text data-limit="0" x="170" y="582" fill="white" font-size="29" text-anchor="middle" font-weight="700">퇴직</text>
+<rect x="319" y="523" width="382" height="96" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<text data-limit="366" x="510" y="580" fill="#102f45" font-size="24" text-anchor="middle" font-weight="600">업무톡 접근 즉시 차단</text>
+<path d="M701 571 h32" fill="none" stroke-width="4" stroke="#a64318" marker-end="url(#ma64318)"/>
+<rect x="736" y="523" width="382" height="96" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<text data-limit="366" x="927" y="580" fill="#102f45" font-size="24" text-anchor="middle" font-weight="600">계정 비활성 및 권한 회수</text>
+<path d="M1118 571 h32" fill="none" stroke-width="4" stroke="#a64318" marker-end="url(#ma64318)"/>
+<rect x="1153" y="523" width="382" height="96" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<text data-limit="366" x="1344" y="580" fill="#102f45" font-size="24" text-anchor="middle" font-weight="600">퇴직자 OU로 이동</text>
+<rect x="64" y="652" width="212" height="96" rx="12" stroke="none" stroke-width="2" fill="#175ab0"/>
+<text data-limit="0" x="170" y="711" fill="white" font-size="29" text-anchor="middle" font-weight="700">재입사</text>
+<rect x="319" y="652" width="382" height="96" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<text data-limit="366" x="510" y="709" fill="#102f45" font-size="24" text-anchor="middle" font-weight="600">동일인과 입사일 확인</text>
+<path d="M701 700 h32" fill="none" stroke-width="4" stroke="#175ab0" marker-end="url(#m175ab0)"/>
+<rect x="736" y="652" width="382" height="96" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<text data-limit="366" x="927" y="709" fill="#102f45" font-size="24" text-anchor="middle" font-weight="600">기존 GUID로 계정 연결</text>
+<path d="M1118 700 h32" fill="none" stroke-width="4" stroke="#175ab0" marker-end="url(#m175ab0)"/>
+<rect x="1153" y="652" width="382" height="96" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<text data-limit="366" x="1344" y="709" fill="#102f45" font-size="24" text-anchor="middle" font-weight="600">새 권한과 최초 변경 요구</text>
+<rect x="0" y="796" width="1600" height="104" rx="0" stroke="none" stroke-width="2" fill="#102f45"/>
+<text data-limit="1480" x="800" y="860" fill="white" font-size="26" text-anchor="middle" font-weight="600">퇴직자 계정은 보존합니다. 기존 로그인 ID를 다른 사람에게 배정하지 않습니다.</text>
+</svg>

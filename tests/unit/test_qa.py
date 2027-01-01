@@ -1,7 +1,6 @@
 """AI 답변 1단계(qa 계획 4.1): 입구·판별·계획·근거 부족 판정·근거 선택·대체 응답. DB·임베딩·LLM 없이 가짜 엔진으로."""
 import asyncio
 import dataclasses
-import inspect
 import json
 import logging
 import re
@@ -9,6 +8,7 @@ import unicodedata
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -24,7 +24,7 @@ from rag_api.knowledge_engine.conflict_priority import Pair, Side
 from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, RelatedLaw, RetrievalResult, RetrievedChunk, Status,
                                             Trace)
 from rag_api.main import create_app
-from rag_api.qa import service
+from rag_api.qa import service, trail_store
 from rag_api.qa.evidence import Judged, Question, judge
 from rag_api.qa.trail import AnswerTrail
 from rag_api.rules import values
@@ -35,7 +35,7 @@ from rag_shared.policy_settings import DEFAULTS
 from rag_shared.policy_settings.answer_evidence import Coverage
 from rag_shared.tokenize import load_dictionary, tokenize_ko
 from asgi_client import post
-from fakes import QA_SETTINGS, FakeLLM
+from fakes import QA_SETTINGS, FakeLLM, records_saved
 from test_llm import SECRET, completion, empty_body, mock_llm
 
 TODAY = date(2026, 11, 22)
@@ -104,9 +104,10 @@ class FakeEngine:
         self.todays.append(today)
         return self.hints
 
-    async def procedure_graph(self, doc_ids, ctx, *, today, gate, hops):
+    async def procedure_graph(self, query, ctx, *, today):
+        doc_ids = list(query.doc_ids)
         self.graph_calls.append(doc_ids)
-        self.graph_gates.append(gate)
+        self.graph_gates.append(query.gate)
         self.todays.append(today)
         return [GraphItem(d, {"conflicts": self.graph[d]}) for d in doc_ids if d in self.graph]
 
@@ -140,14 +141,9 @@ class AuditPool:
         return uuid.uuid4()
 
 
-def ask(engine, ctx=FIN, llm=None, pool=None, trail=None, **req):
-    async def go():
-        try:
-            return await service.answer(engine, llm, RULES, SETTINGS, QARequest(**{"question": "정산", **req}), default_reader(ctx),
-                                        "qa-test", TODAY, pool=pool or AuditPool(), ip="10.0.0.1", trail=trail)
-        finally:
-            await drain()  # 거부 감사는 응답 뒤에 써짐: 끝까지 기다린 뒤 줄을 봄
-    return asyncio.run(go())
+def ask(engine, ctx=FIN, llm=None, trail=None, **req):
+    return asyncio.run(service.answer(engine, llm, RULES, SETTINGS, QARequest(**{"question": "정산", **req}), default_reader(ctx),
+                                      "qa-test", TODAY, trail=trail or AnswerTrail()))
 
 
 # --- 근거 부족 판정 함수(R3) ---------------------------------------------------------------------------------
@@ -344,54 +340,18 @@ def test_groupware_guide_by_menu_and_default():
 
 def test_doc_ids_keep_only_visible_and_audit_hidden_only():
     """뺀 문서 B(볼 수 없는 현행)·D(없음·옛 문서 등)·E(볼 수 없는 현행) 중 B·E 만 감사 ACL_DENIED 한 줄씩(감사 계획 3.2)."""
-    engine, pool = FakeEngine(result([chunk("A")]), visible={"A", "C"}, hidden={"B": "B", "E": "A"}), AuditPool()
-    ask(engine, pool=pool, doc_ids=["A", "B", "C", "D", "E", "B"])
+    engine, trail = FakeEngine(result([chunk("A")]), visible={"A", "C"}, hidden={"B": "B", "E": "A"}), AnswerTrail()
+    ask(engine, trail=trail, doc_ids=["A", "B", "C", "D", "E", "B"])
     assert engine.queries[0].doc_ids == ("A", "C")  # 찾기는 볼 수 있는 고른 문서 안에서만
-    uid = uuid.UUID(int=1)
-    detail = '{{"doc_id": "{}", "trace_id": "qa-test", "actor_role": "employee", "reason": "{}", "via": "qa_doc_ids"}}'
-    assert pool.rows == [("acl_denied", uid, None, detail.format("B", "dept_forbidden"), "10.0.0.1"),  # 원문 보기 거부와 같은 모양
-                         ("acl_denied", uid, None, detail.format("E", "grade_a_denied"), "10.0.0.1")]
-
-
-def test_doc_ids_answer_does_not_wait_for_the_denial_audit():
-    """골라 묻기 거부 감사는 원문 보기와 같이 응답 경로 밖(audit_later): 쓰기가 끝나지 않아도 답하고, 줄은 drain 뒤에 남음."""
-    class SlowPool(AuditPool):
-        started, release = 0, None
-
-        async def fetchval(self, sql, *args):
-            self.started += 1
-            await self.release.wait()
-            return await super().fetchval(sql, *args)
-
-    async def go():
-        pool, engine = SlowPool(), FakeEngine(result([]), visible={"A"}, hidden={"B"})
-        pool.release = asyncio.Event()
-        r = await asyncio.wait_for(service.answer(engine, None, RULES, SETTINGS, QARequest(question="정산", doc_ids=["A", "B"]),
-                                                  default_reader(FIN), "qa-test", TODAY, pool=pool, ip="10.0.0.1"), 1)
-        assert pool.rows == []
-        await asyncio.sleep(0)
-        assert pool.started == 1  # 쓰기는 이미 시작됨
-        pool.release.set()
-        await drain()
-        return r, pool.rows
-    r, rows = asyncio.run(go())
-    assert r.result == "insufficient_evidence" and [(row[0], json.loads(row[3])["doc_id"]) for row in rows] == [("acl_denied", "B")]
-
-
-def test_audit_failure_does_not_block_answer(caplog):
-    """상태를 바꾸지 않는 기록이라 감사를 못 써도 답변은 진행. 서버 로그에는 코드·trace_id·예외 이름만."""
-    engine = FakeEngine(result([chunk("A")]), visible={"A"}, hidden={"B"})
-    with caplog.at_level(logging.ERROR, logger="rag_shared.audit"):
-        r = ask(engine, pool=AuditPool(fail=True), doc_ids=["A", "B"])
-    assert r.result == "fallback_excerpts" and engine.queries[0].doc_ids == ("A",)
-    assert [(x.getMessage(), x.trace_id) for x in caplog.records] == [("감사 로그를 쓰지 못함 action=acl_denied ConnectionError", "qa-test")]
+    assert trail.denied == [{"doc_id": doc_id, "trace_id": "qa-test", "actor_role": "employee", "reason": reason, "via": "qa_doc_ids"}
+                            for doc_id, reason in (("B", "dept_forbidden"), ("E", "grade_a_denied"))]  # 원문 보기 거부와 같은 모양
 
 
 def test_no_audit_when_all_denied_are_not_hidden_or_none_denied():
-    pool = AuditPool()
-    ask(FakeEngine(result([chunk("A")]), visible={"A"}), pool=pool, doc_ids=["A", "없는-문서"])  # 없는 문서는 거짓 기록이라 안 남김
-    ask(FakeEngine(result([chunk("A")]), visible={"A"}), pool=pool, doc_ids=["A"])
-    assert pool.rows == []
+    trail = AnswerTrail()
+    ask(FakeEngine(result([chunk("A")]), visible={"A"}), trail=trail, doc_ids=["A", "없는-문서"])  # 없는 문서는 거짓 기록이라 안 남김
+    ask(FakeEngine(result([chunk("A")]), visible={"A"}), trail=trail, doc_ids=["A"])
+    assert trail.denied == []
 
 
 def test_doc_ids_none_visible_is_insufficient_without_retrieve():
@@ -468,7 +428,7 @@ def test_one_today_goes_to_every_engine_call(enough):
     assert engine.visible_calls and engine.queries and engine.graph_calls
     assert engine.todays and set(engine.todays) == {TODAY} and len(engine.todays) >= 4
     engine = FakeEngine(result([]), visible={"P0"}, hidden={"X"})
-    ask(engine, doc_ids=["P0", "X"], pool=AuditPool())  # 못 보는 문서가 있어 hidden_doc_ids 도 부름
+    ask(engine, doc_ids=["P0", "X"])  # 못 보는 문서가 있어 hidden_doc_ids 도 부름
     assert engine.hidden_calls and set(engine.todays) == {TODAY}
 
 
@@ -824,7 +784,8 @@ def test_answered_is_fallback_keeps_embedding_code(enough):
 # --- HTTP: 입구·응답 모양 -------------------------------------------------------------------------------------
 
 @pytest.fixture
-def app():
+def app(monkeypatch):
+    records_saved(monkeypatch)
     app = create_app()  # lifespan 대신 상태를 직접 둠
     app.state.cfg = Config(database_url="x")
     app.state.engine, app.state.llm = FakeEngine(result([chunk("A")]), visible={"A"}), None
@@ -913,19 +874,115 @@ def test_broken_llm_output_is_200_fallback_without_output_in_log(app, monkeypatc
     assert "9876" not in "\n".join(m.getMessage() for m in caplog.records)  # 코드·원인 예외 이름·trace_id 만
 
 
-def test_no_pool_means_no_audit_and_no_hidden_lookup():
-    """평가 스크립트처럼 pool 을 넘기지 않으면(None) 감사를 남기지 않고 숨은 문서 조회도 하지 않음(검토 K2). 답변은 그대로."""
-    engine = FakeEngine(result([chunk("A")]), visible={"A"}, hidden={"B"})
-    r = asyncio.run(service.answer(engine, None, RULES, SETTINGS, QARequest(question="정산", doc_ids=["A", "B"]), default_reader(FIN), "qa-test",
-                                pool=None, ip=None))
-    assert r.result == "fallback_excerpts" and engine.queries[0].doc_ids == ("A",) and engine.hidden_calls == []
+def test_the_trail_that_carries_the_denials_is_required():
+    """거부한 문서는 `trail` 로만 나감: 부르는 쪽이 빠뜨려 감사가 조용히 빠지지 않게 기본값이 없음(재검토 N1)."""
+    with pytest.raises(TypeError, match="trail"):
+        service.answer(None, None, RULES, SETTINGS, QARequest(question="정산"), default_reader(FIN), "qa-test")
 
 
-def test_pool_and_ip_are_required_keyword_only():
-    """감사 pool·ip 는 기본값 없는 키워드 인수: 앱 안 호출자(web_ui 등)가 빠뜨려 감사가 조용히 빠지지 않게(재검토 N1). 감사를 끄는
-    것(pool=None)은 부르는 쪽이 명시적으로 고름."""
-    params = inspect.signature(service.answer).parameters
-    assert all(params[n].kind is inspect.Parameter.KEYWORD_ONLY and params[n].default is inspect.Parameter.empty for n in ("pool", "ip"))
+# --- 볼 수 없는 문서를 고른 거부 감사: 답변 기록을 저장한 뒤에, 응답 밖에서 ------------------------------------------
+
+class SlowPool(AuditPool):
+    """쓰기 시작한 수를 세고, `release` 까지 끝내지 않음."""
+    def __init__(self):
+        super().__init__()
+        self.started, self.release = 0, asyncio.Event()
+
+    async def fetchval(self, sql, *args):
+        self.started += 1
+        await self.release.wait()
+        return await super().fetchval(sql, *args)
+
+
+def denied_rows(pool):
+    return [(row[0], row[1], json.loads(row[3])["doc_id"], row[4]) for row in pool.rows]
+
+
+DENIED_B = [("acl_denied", FIN.user_id, "B", "127.0.0.1")]
+
+
+def picking_a_hidden_document(app, use):
+    """볼 수 없는 B 를 함께 고른 질문 하나를 `use(보낸 작업)` 으로 보고, 거부 감사까지 기다림."""
+    app.state.engine = FakeEngine(result([chunk("A")]), visible={"A"}, hidden={"B"})
+
+    async def go():
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            await use(asyncio.create_task(client.post(QA, json={"question": "정산", "doc_ids": ["A", "B"]})))
+        await drain()
+    asyncio.run(asyncio.wait_for(go(), 10))
+
+
+def held_save(monkeypatch):
+    at, go_on = asyncio.Event(), asyncio.Event()
+
+    async def save(*_):
+        at.set()
+        await go_on.wait()
+        return True
+    monkeypatch.setattr(trail_store, "save", save)
+    return at, go_on
+
+
+def test_the_denial_audit_starts_after_the_record_is_saved_and_the_answer_does_not_wait_for_it(app, monkeypatch):
+    """두 쓰기가 겹치면 저장이 늦어져, 볼 수 없는 문서가 있다는 것이 응답 시간으로 드러남(감사를 응답 밖에서 쓰는 까닭과 같음)."""
+    pool = app.state.pool = SlowPool()
+    at, go_on = held_save(monkeypatch)
+
+    async def use(asking):
+        await at.wait()
+        await asyncio.sleep(0.05)
+        assert pool.started == 0  # 저장이 도는 동안에는 시작하지 않음
+        go_on.set()
+        assert (await asyncio.wait_for(asking, 5)).status_code == 200  # 거부 감사가 끝나지 않아도 답함
+        await asyncio.sleep(0)
+        assert pool.started == 1 and pool.rows == []
+        pool.release.set()
+    picking_a_hidden_document(app, use)
+    assert denied_rows(pool) == DENIED_B
+
+
+@pytest.mark.parametrize("broken, status", [("answer", 500), ("not saved", 503), ("save", 500)])
+def test_the_denial_audit_is_written_when_the_request_fails(app, monkeypatch, broken, status):
+    async def fail(*_, **__):
+        raise RuntimeError
+    if broken == "answer":
+        monkeypatch.setattr(FakeEngine, "retrieve", fail)
+    elif broken == "save":
+        monkeypatch.setattr(trail_store, "save", fail)
+    else:
+        monkeypatch.setattr(trail_store, "save", AsyncMock(return_value=False))
+
+    async def use(asking):
+        assert (await asking).status_code == status
+    picking_a_hidden_document(app, use)
+    assert denied_rows(app.state.pool) == DENIED_B
+
+
+def test_the_denial_audit_is_written_when_the_request_is_cut_off_during_the_save(app, monkeypatch):
+    at, _ = held_save(monkeypatch)
+
+    async def use(asking):
+        await at.wait()
+        while not asking.done():  # MCP 는 멈출 때까지 되풀이해 취소함
+            asking.cancel()
+            await asyncio.sleep(0)
+        assert asking.cancelled()
+    picking_a_hidden_document(app, use)
+    assert denied_rows(app.state.pool) == DENIED_B
+
+
+def test_audit_failure_does_not_block_answer(app, caplog):
+    """상태를 바꾸지 않는 기록이라 감사를 못 써도 답변은 진행. 서버 로그에는 코드·trace_id·예외 이름만."""
+    app.state.pool, seen = AuditPool(fail=True), []
+
+    async def use(asking):
+        seen.append((await asking).json())
+    with caplog.at_level(logging.ERROR, logger="rag_shared.audit"):
+        picking_a_hidden_document(app, use)
+    assert seen[0]["result"] == "fallback_excerpts"
+    assert [(x.getMessage(), x.trace_id) for x in caplog.records] == [
+        ("감사 로그를 쓰지 못함 action=acl_denied ConnectionError", seen[0]["trace_id"])]
 
 
 # --- 관련 법령(참고, 경계 계약 4.15·3.6) --------------------------------------------------------------------------
@@ -987,15 +1044,15 @@ def test_from_ojt_requires_strict_bool():
 
 def test_from_ojt_propagates_derive_gate_to_all_engine_paths_without_false_audit():
     # 1차 검색 근거 부족 → previous_query 완화 재검색 → LLM 답변 + procedure_graph 경로까지 모두 Gate.DERIVE 전파
-    pool = AuditPool()
+    trail = AnswerTrail()
     engine = FakeEngine(result([chunk("A", lexemes=())]), result([chunk("A")]), visible={"A"}, hidden={})
-    r = ask(engine, llm=FakeLLM(), pool=pool, doc_ids=["A", "GRADE_A_OWN"], previous_query="법인카드", from_ojt=True)
+    r = ask(engine, llm=FakeLLM(), trail=trail, doc_ids=["A", "GRADE_A_OWN"], previous_query="법인카드", from_ojt=True)
     assert r.result == "answered"
     assert engine.visible_gates == [Gate.DERIVE] * 3  # 고른 문서 · 보내기 직전 · 내보내기 직전
     assert [q.gate for q in engine.queries] == [Gate.DERIVE, Gate.DERIVE]
     assert engine.graph_gates == [Gate.DERIVE]
     assert engine.hidden_calls == [["GRADE_A_OWN"]]
-    assert pool.rows == []  # 권한 있는 A급이 from_ojt 로 빠진 경우 hidden 에 들지 않아 acl_denied 0건
+    assert trail.denied == []  # 권한 있는 A급이 from_ojt 로 빠진 경우 hidden 에 들지 않아 acl_denied 0건
 
     # 기본(from_ojt=False)은 모두 False
     engine_off = FakeEngine(result([chunk("A")]), visible={"A"})

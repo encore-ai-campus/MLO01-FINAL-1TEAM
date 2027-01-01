@@ -60,10 +60,10 @@ class Desk:
 
     async def acl(self, doc_id, *scopes):
         for level, depts in scopes:
-            r = await self.client.patch(f"{DOCS}/{doc_id}/acl", json={"security_level": level, "allowed_depts": depts, "reason": "바꿈"}, headers=_as("admin"))
+            r = await self.client.patch(f"{DOCS}/{doc_id}/acl", json={"security_level": level, "allowed_depts": depts, "reason": "바꿈"}, headers=_as("company_admin"))
             assert r.status_code == 200, r.text
 
-    async def back(self, doc_id, vid, who="admin_hr"):
+    async def back(self, doc_id, vid, who="company_admin"):
         return await _restore(self.client, "reactivate", doc_id, vid, None, who)
 
     async def work(self, res):
@@ -169,11 +169,11 @@ def test_the_version_published_last_comes_back_with_the_present_access(tokenizer
             owner = desk.owner
             no_grade = _head("R-NOGRADE", B_HR).replace("security_level: B", "security_level: null").replace("allowed_depts: [HR]", "allowed_depts: null")
             for doc_id, head, now, live, who in (
-                    ("R-WIDER", B_HR, B_HR, [B_HR_LGL], "admin"),        # 게시 중에 넓힘
-                    ("R-LOWERED", A_HR, A_HR, [B_HR_LGL], "admin"),      # 게시 중에 등급을 낮춤. 요청자는 머리말로는 소속 밖 A급
-                    ("R-MOVED", B_FIN, B_FIN, [B_HR], "admin"),          # 게시 중에 부서를 옮김. 머리말과 겹치는 부서가 없음
-                    ("R-NARROWER", ALL, ALL, [A_HR], "admin_hr"),        # 게시 중에 좁힘
-                    ("R-NOGRADE", no_grade, B_HR, [B_HR_LGL], "admin")):  # 등급 · 부서를 읽을 수 없는 머리말
+                    ("R-WIDER", B_HR, B_HR, [B_HR_LGL], "admin_hr"),     # 게시 중에 넓힘
+                    ("R-LOWERED", A_HR, A_HR, [B_HR_LGL], "admin_hr"),   # 게시 중에 등급을 낮춤
+                    ("R-MOVED", B_FIN, B_FIN, [B_HR], "admin_hr"),       # 게시 중에 부서를 옮김. 머리말과 겹치는 부서가 없음
+                    ("R-NARROWER", ALL, ALL, [A_HR], "company_admin"),        # 게시 중에 좁힘
+                    ("R-NOGRADE", no_grade, B_HR, [B_HR_LGL], "admin_hr")):  # 등급 · 부서를 읽을 수 없는 머리말
                 vid, = await _doc(owner, doc_id, now, head)
                 await desk.acl(doc_id, *live)
                 want = await desk.access(doc_id)
@@ -228,10 +228,11 @@ def test_access_widened_or_moved_while_closed_gets_the_same_checks_as_an_older_v
             vid, = await _doc(owner, "W-LOWERED", A_HR, A_HR)
             await desk.down("W-LOWERED")
             await desk.acl("W-LOWERED", B_HR_LGL)
-            assert (await desk.back("W-LOWERED", vid, "admin")).status_code == 404  # 소속 밖 A급
+            assert (await desk.back("W-LOWERED", vid, "admin")).status_code == 404  # 기본값에서 COMMON ADMIN 은 HR·LGL B급 못 봄(12-31 사용자)
             await asyncio.sleep(0.2)
-            assert [(a["via"], a["reason"]) for a in await _audits(owner, "acl_denied", "W-LOWERED")] == [("reactivate", "grade_a_denied")]
-            r = await desk.back("W-LOWERED", vid)
+            assert [(a["via"], a["reason"]) for a in await _audits(owner, "acl_denied", "W-LOWERED")] == [("reactivate", "dept_forbidden")]
+            assert (await desk.back("W-LOWERED", vid, "admin_hr")).status_code == 404  # 기본 HR ADMIN 도 A급 판은 못 봄
+            r = await desk.back("W-LOWERED", vid, "company_admin")
             assert r.json()["access_change"]["after"] == {"security_level": "A", "allowed_depts": ["HR"], "is_discoverable": False}
             assert await desk.work(r) == ("done", None) and await desk.access("W-LOWERED") == ("A", ["HR"], False)
 
@@ -310,7 +311,7 @@ def test_versions_published_in_other_ways_count_too(tokenizer):
                 await desk.acl(doc_id, B_HR_LGL)
                 await desk.down(doc_id)
                 assert await desk.last(doc_id) == vid
-                assert await desk.work(await desk.back(doc_id, vid, "admin")) == ("done", None)
+                assert await desk.work(await desk.back(doc_id, vid, "company_admin")) == ("done", None)
                 assert await desk.access(doc_id) == ("B", ["HR", "LGL"], False)
 
             old, cur = await _doc(owner, "P-ROLLED", B_HR, B_HR, B_HR)  # 되돌려 현행이 된 판
@@ -320,7 +321,7 @@ def test_versions_published_in_other_ways_count_too(tokenizer):
             await _insert_doc(owner, "P-APPROVED", "P-APPROVED", dept="HR", level="B", allowed=["HR"], review_needed=True, review_reason="low_confidence")
             vid = await _insert_ver(owner, "P-APPROVED", "v1.0", "pending_review", head=_head("P-APPROVED", B_HR), start=today_kst(), chunk_table="chunk_history")
             await owner.execute("UPDATE document_version SET sync_quarter = '2026-Q4' WHERE version_id = $1", vid)
-            assert await desk.work(await desk.client.post(f"{DOCS}/P-APPROVED/versions/{vid}/approve", headers=_as("admin"))) == ("done", None)
+            assert await desk.work(await desk.client.post(f"{DOCS}/P-APPROVED/versions/{vid}/approve", headers=_as("company_admin"))) == ("done", None)
             await widened_then_reopened("P-APPROVED", vid)
 
             await _insert_doc(owner, "P-PACK", "P-PACK", dept="HR", level="B", allowed=["HR"])  # 팩 설치 · 업로드가 현행을 정하는 함수
@@ -388,7 +389,7 @@ def test_documents_published_before_the_increment_are_filled_in(tokenizer):
             await desk.expire("F-ENDED")
             await desk.acl("F-OPEN", B_HR_LGL)
             await desk.down("F-OPEN")
-            r = await desk.back("F-OPEN", vids["F-OPEN"], "admin")
+            r = await desk.back("F-OPEN", vids["F-OPEN"], "admin_hr")
             assert r.json()["access_change"] is None and await desk.work(r) == ("done", None)
             assert await desk.access("F-OPEN") == ("B", ["HR", "LGL"], False)
             assert await desk.last("F-ENDED") is None
@@ -431,10 +432,12 @@ def test_a_grade_a_text_stays_closed_when_the_document_was_lowered_while_not_cur
             await _apply_pr6_increments(owner)
             await owner.execute("GRANT SELECT ON department, ontology_concept, chunk, chunk_history, document_version, document, law_reference, law_chunk,"
                                 " knowledge_assertion, user_account TO rag_app")
-            people = {**ACCOUNTS, "admin_hr": ACCOUNTS["admin"]._replace(login_id="admin.hr", dept_code="HR", requested_dept_code="HR")}
+            people = {**ACCOUNTS,
+                      "admin_hr": ACCOUNTS["admin"]._replace(login_id="admin.hr", dept_code="HR", requested_dept_code="HR"),
+                      "chief": ACCOUNTS["admin"]._replace(login_id="chief", dept_code="HR", requested_dept_code="HR", role="company_admin")}
             await owner.executemany(
                 "INSERT INTO user_account (login_id, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"
-                " VALUES ($1, $2, $3, $4::varchar, $5, $6, $7, now())", [people[who] for who in ("admin", "admin_hr", "hr", "lgl")])
+                " VALUES ($1, $2, $3, $4::varchar, $5, $6, $7, now())", [people[who] for who in ("admin", "admin_hr", "chief", "hr", "lgl")])
             vid, = await _doc(owner, doc_id, A_HR, A_HR)
             monkeypatch.setenv("DATABASE_URL", db.dsn("rag_app"))
             app = main.create_app()
@@ -463,7 +466,8 @@ def test_a_grade_a_text_stays_closed_when_the_document_was_lowered_while_not_cur
                         assert await expire_document(conn, doc_id, today_kst())
                 body = {"version_id": str(vid), "effective_to": None}
                 assert (await admin("POST", "reactivate", body)).status_code == 404
-                r = await admin("POST", "reactivate", body, "admin.hr")
+                assert (await admin("POST", "reactivate", body, "admin.hr")).status_code == 404  # 기본 HR ADMIN 도 A급 판은 못 봄
+                r = await admin("POST", "reactivate", body, "chief")
                 assert r.status_code == 202 and r.json()["access_change"]["after"]["security_level"] == "A"
                 await one(_worker(pipe, tokenizer), pipe)
                 assert await owner.fetchval("SELECT outcome FROM pipeline_job_result WHERE doc_lineage_key = $1", doc_id) == "done"

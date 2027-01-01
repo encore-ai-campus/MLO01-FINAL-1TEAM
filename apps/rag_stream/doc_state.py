@@ -13,11 +13,16 @@ def _iso(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def _norm(ts: str) -> str:
+    """Debezium 정각 초(`...Z`)와 소수점 시각(`....000000Z`)을 같은 6자리 UTC 꼴로 맞춰 글자 비교 역전을 막음."""
+    return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
 def _changed_at(op: str, committed_ms: int, row: dict, before: dict | None) -> str:
     """판의 상태가 바뀐 때(표에 없음). 상태가 그대로면(폐기 · 보관 고정 · 다시 읽은 스냅샷) 앞의 때, 스냅샷에서 달라졌으면 끊긴 사이에 바뀐 것이라 스냅샷을 읽은 때(history.sql 과 같음)."""
     if before and before["status"] == row["version_status"]:
         return before["changed_at"]
-    return row["created_at"] if before is None and op != "u" else _iso(committed_ms)
+    return _norm(row["created_at"]) if before is None and op != "u" else _iso(committed_ms)
 
 
 def add(held: dict, table: str, op: str, lsn: int, committed_ms: int, row: dict) -> dict:
@@ -27,14 +32,14 @@ def add(held: dict, table: str, op: str, lsn: int, committed_ms: int, row: dict)
         before = versions.get(row["version_id"])  # 한 판의 줄은 한 토픽에 차례로 있음. 두 번 온 앞의 줄만 거름
         if before is None or lsn > before["lsn"]:
             versions[row["version_id"]] = {
-                "lsn": lsn, "status": row["version_status"], "created_at": row["created_at"], "from_intake": row["source_intake_id"] is not None,
+                "lsn": lsn, "status": row["version_status"], "created_at": _norm(row["created_at"]), "from_intake": row["source_intake_id"] is not None,
                 "pinned": row["chunk_archive_sha256"] is not None, "changed_at": _changed_at(op, committed_ms, row, before)}
     elif table == "document_intake" and row["kind"] == "ingest":
-        found = {"id": row["intake_id"], "via": row["via"], "at": row["created_at"], "trace_id": row["trace_id"]}
+        found = {"id": row["intake_id"], "via": row["via"], "at": _norm(row["created_at"]), "trace_id": row["trace_id"]}
         held["first"] = min(held.get("first", found), found, key=lambda i: (i["at"], i["id"]))
         held["last"] = max(held.get("last", found), found, key=lambda i: (i["at"], i["id"]))
     elif table == "pipeline_job_result":
-        found = {"id": row["job_id"], "outcome": row["outcome"], "code": row["result_code"], "at": row["finished_at"], "trace_id": row["trace_id"]}
+        found = {"id": row["job_id"], "outcome": row["outcome"], "code": row["result_code"], "at": _norm(row["finished_at"]), "trace_id": row["trace_id"]}
         held["job"] = max(held.get("job", found), found, key=lambda j: (j["at"], j["id"]))
     return held
 

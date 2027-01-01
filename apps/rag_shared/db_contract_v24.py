@@ -139,6 +139,22 @@ FEATURES = {
                          AND conname = 'chk_document_version_convert_warnings' AND convalidated)
     """,
     },
+    # 20261227_06: the role and the document kind an upload was accepted with, compared right before publishing.
+    "ingest_accepted_basis": {"rag_pipeline": """
+        SELECT (SELECT count(*) = 2 FROM pg_catalog.pg_attribute a
+                WHERE a.attrelid = 'public.pipeline_job'::regclass AND NOT a.attisdropped
+                  AND a.attname IN ('accepted_role', 'accepted_doc_type')
+                  AND has_column_privilege(a.attrelid, a.attnum, 'SELECT')
+                  AND has_column_privilege(a.attrelid, a.attnum, 'INSERT')
+                  AND NOT has_column_privilege(a.attrelid, a.attnum, 'UPDATE'))
+           AND EXISTS (SELECT FROM pg_catalog.pg_constraint c
+                       WHERE c.conrelid = 'public.pipeline_job'::regclass
+                         AND c.conname = 'chk_pipeline_job_accepted_basis' AND c.convalidated
+                         AND pg_get_constraintdef(c.oid) LIKE '%(accepted_role IS NOT NULL)%'
+                         AND pg_get_constraintdef(c.oid) LIKE '%^[a-z][a-z0-9_]{1,31}$%'
+                         AND pg_get_constraintdef(c.oid) LIKE '%<> ''system''::text%'
+                         AND pg_get_constraintdef(c.oid) LIKE '%benchmark_reference%')
+    """},
 }
 
 

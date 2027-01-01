@@ -13,6 +13,7 @@ import pytest
 
 import eval_qa
 import eval_retrieval
+from fakes import records_saved
 from rag_shared import llm
 from rag_shared.llm import LLMClient
 from test_external_llm import config, response
@@ -112,7 +113,7 @@ def test_eval_cli_uses_configured_policy_and_separate_provider_result(provider, 
     load_dictionary([], "v1.0")
     monkeypatch.setattr(eval_qa.service.term_stats, "_current", eval_qa.service.term_stats.TermStats(100, {}))
     d, golden, reference, work, output, policy = (tmp_path / x for x in
-                                                  ("data", "gold.json", "ref.json", "work.jsonl", "out.json", "policy.json"))
+                                                  ("data", "gold.json", "ref.json", "work", "out.json", "policy.json"))
     d.mkdir()
     (d / "documents.yaml").write_text(json.dumps([{"doc_id": "A", "title": "합성 문서",
         "version_status": "active", "version_tag": "v1.0", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "it_service"}]))
@@ -195,8 +196,10 @@ def test_eval_cli_uses_configured_policy_and_separate_provider_result(provider, 
         "provider": provider, "scenario": scenario, "response": data,
         "request": json.loads(seen[0].content) if sent else None,
     }))
-    assert all(value not in work.read_text() + output.read_text()
-               for value in (question, answer, "synthetic-key", "raw-fixture-error", str(policy)))
+    kept = "".join(f.read_text() for f in work.iterdir())
+    assert all(value not in kept + output.read_text() for value in ("synthetic-key", "raw-fixture-error", str(policy)))
+    assert question in kept and (answer in kept) == valid  # 글은 작업 폴더에만
+    assert question not in output.read_text() and answer not in output.read_text()
     expected_digest = hashlib.sha256(policy.read_bytes()).hexdigest() if policy.exists() else None
     assert data["config"]["transfer_policy_sha256"] == expected_digest
     assert run() == (0 if valid else 1) and len(seen) == int(sent)
@@ -228,6 +231,7 @@ def test_module_app_lifespan_uses_same_configured_policy(provider, scenario, tmp
     monkeypatch.setattr(main, "check_readable", AsyncMock())
     monkeypatch.setattr(main.app, "state", State({"llm_approval": None}))
     monkeypatch.setitem(main.app.dependency_overrides, get_auth_context, user)
+    records_saved(monkeypatch)
     hosts = {"openai": "https://api.openai.com", "anthropic": "https://api.anthropic.com",
              "compatible": "https://vllm.example.test"}
     policy = tmp_path / "policy.json"

@@ -29,7 +29,8 @@ router = APIRouter(dependencies=[Depends(_no_store)])
 
 
 def _asker(request: Request, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> people.Asker:
-    return people.Asker(ctx, role_policy(request), request_policy(request, "account_permissions"))
+    return people.Asker(ctx, role_policy(request), request_policy(request, "account_permissions"),
+                        getattr(request.app.state, "managed_account_pool", None))
 
 
 Asker = Annotated[people.Asker, Depends(_asker)]
@@ -85,9 +86,10 @@ async def post_deactivate(body: DeactivateRequest, asked: Annotated[frame.Asked,
 
 
 @router.post("/accounts/{user_id}/reactivate", summary="꺼진 계정 되살리기", responses=_answers(
-    "이 역할의 계정을 되살릴 수 없음" + _EXTRA_A, "없거나 꺼지지 않은 계정", None, "지난 날짜"))
-async def post_reactivate(body: ReactivateRequest, asked: Annotated[frame.Asked, Depends(_changer(REACTIVATE))]) -> AccountItem:
-    return await changes.reactivate(asked, body)
+    "이 역할의 계정을 되살릴 수 없음" + _EXTRA_A, "없거나 꺼지지 않은 계정",
+    "ACCOUNT_LOCKED(일시 잠금 계정은 잠금 해제로만 복구) · LOCK_STATE_UNVERIFIED(일시 잠금 원장을 확인할 수 없어 보류) · PURGE_IN_PROGRESS(퇴사자 정보 삭제가 진행 중)", "지난 날짜"))
+async def post_reactivate(request: Request, body: ReactivateRequest, asked: Annotated[frame.Asked, Depends(_changer(REACTIVATE))]) -> AccountItem:
+    return await changes.reactivate(asked, body, getattr(request.app.state, "managed_account_pool", None))
 
 
 @router.patch("/accounts/{user_id}/extra-depts", summary="겸직 부서 더하고 빼기(꺼진 계정에서는 빼기만)", responses=_answers(

@@ -31,6 +31,7 @@ from rag_shared.policy_settings import read_policy
 from rag_shared.policy_settings.model_gate import ModelGate
 
 SCORES = "scores"  # 자리마다의 평가가 낸 점수만 든 파일
+RANKING_KINDS = frozenset({"retrieval", "qa", "ragas"})
 # 두 평가에서 달라도 되는 칸. 나머지(코드 · 자료 · 문항 · 설정 · LLM)는 같아야 함
 MAY_DIFFER = {"model_sha256", "started_at", "finished_at", "answers_sha", "stage1_sha", "concurrency"}
 INSERT_SQL = """
@@ -51,12 +52,17 @@ class Side(NamedTuple):
         """이 평가들이 켠 모델의 해시. 채점은 채점한 답을 낸 모델."""
         return {(self.results[kind] if kind == SCORES else self.config(kind)).get("model_sha256") for kind in self.results}
 
-    def judged(self) -> bool:
+    def judged(self, *, require_ragas: bool = False) -> bool:
         """채점이 이 답변 평가의 답을 채점한 것인지."""
         if "ragas" not in self.results:
-            return True
+            return not require_ragas
         answers = self.config("qa").get("answers_sha") if "qa" in self.results else None
         return answers is not None and answers == self.config("ragas").get("answers_sha")
+
+
+def required_kinds(slot: str) -> frozenset[str]:
+    """자리마다 받아야 하는 평가 종류. `ranking` 은 세 평가 모두, 다른 자리는 점수 요약 파일."""
+    return RANKING_KINDS if slot == "ranking" else frozenset({SCORES})
 
 
 class Check(NamedTuple):
@@ -98,9 +104,9 @@ def _total(*values):
     return None if None in values else sum(values)
 
 
-def scores_of(side: Side) -> dict[str, float | None]:
+def scores_of(side: Side, slot: str = "ranking") -> dict[str, float | None]:
     """자리 표의 이름 → 값. 재지 않은 것은 None."""
-    if SCORES in side.results:
+    if slot != "ranking" and set(side.results) == {SCORES}:
         return side.results[SCORES][SCORES]
     found, answered, judged = (side.results.get(kind, {}) for kind in ("retrieval", "qa", "ragas"))
     outdated = [q.get("non_current") for q in answered.get("questions", [])]
@@ -119,9 +125,11 @@ def scores_of(side: Side) -> dict[str, float | None]:
     }
 
 
-def same_conditions(now: Side, candidate: Side) -> bool:
+def same_conditions(now: Side, candidate: Side, slot: str | None = None) -> bool:
     """같은 종류의 평가를 같은 코드 · 자료 · 문항 · 설정으로 쟀는지."""
     if now.results.keys() != candidate.results.keys():
+        return False
+    if slot is not None and set(now.results) != required_kinds(slot):
         return False
     fixed = lambda side, kind: {k: v for k, v in side.config(kind).items() if k not in MAY_DIFFER}
     asked = lambda side, kind: sorted(q["id"] for q in side.results[kind].get("questions", []))
@@ -130,7 +138,7 @@ def same_conditions(now: Side, candidate: Side) -> bool:
 
 def judge(slot: str, now: Side, candidate: Side, policy: ModelGate) -> list[Check]:
     """점수의 판정. 값이 하나라도 없으면 그 줄은 막음."""
-    gate, before, after = SLOTS[slot].gate, scores_of(now), scores_of(candidate)
+    gate, before, after = SLOTS[slot].gate, scores_of(now, slot), scores_of(candidate, slot)
     checks = [Check(name, after.get(name) == 0, before.get(name), after.get(name), 0) for name in gate.zero]
     for name in gate.not_lower:
         allowed = getattr(policy.may_drop, name, 0.0)
@@ -181,12 +189,14 @@ async def pass_gate(conn, server: Server, args: argparse.Namespace) -> dict:
     text, sha, manifest = read_model(args.slot, args.model), file_sha256(args.model), json.loads(args.data.read_text(encoding="utf-8"))
     now, candidate, policy = read_side(args.now), read_side(args.candidate), await read_policy(conn, "model_gate")
     run = server.run_info(args.run)
+    want, need_ragas = required_kinds(args.slot), args.slot == "ranking"
     checks = [
         Check("run_is_this_model", run["tags"].get("model_sha256") == sha and run["tags"].get("data_sha256") == manifest.get("sha256")),
+        Check("required_evaluations", set(now.results) == want and set(candidate.results) == want),
         Check("measured_this_model", candidate.models() == {sha}),
         Check("compared_with_the_one_in_use", now.models() == {await _in_use(conn, args.slot)}),
-        Check("same_conditions", same_conditions(now, candidate)),
-        Check("judged_these_answers", now.judged() and candidate.judged()),
+        Check("same_conditions", same_conditions(now, candidate, args.slot)),
+        Check("judged_these_answers", now.judged(require_ragas=need_ragas) and candidate.judged(require_ragas=need_ragas)),
         Check("grade_a_in_training", manifest.get("grade_a") == 0, None, manifest.get("grade_a"), 0),
         *judge(args.slot, now, candidate, policy),
     ]

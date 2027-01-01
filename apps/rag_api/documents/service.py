@@ -16,6 +16,7 @@ from rag_api.contracts.documents import DocumentResponse, Location, VersionItem,
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs, denied_predicate, render
 from rag_api.knowledge_engine.conflict_priority import card
 from rag_api.knowledge_engine.engine import KnowledgeEngine
+from rag_api.knowledge_engine.types import GraphQuery
 from rag_api.laws.references import references_of
 from rag_api.settings.display import DisplaySettings
 from rag_api.shared.access_audit import audit_later, denial_detail
@@ -218,8 +219,8 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, doc_id:
         location = Location(chunk_id=chunk_id, found=kept, section_path=body_row["section_path"],
                             text=locate(body, body_row["content"]) if kept else None)
 
-    # 지난 판을 열어도 지금 승인된 관계로 그림(22차 137줄)
-    graph = await engine.procedure_graph([doc_id], who, today=visit.today, gate=Gate.READ, hops=settings.tuning.graph.hops)
+    # 지난 판을 열어도 지금 승인된 관계로 그림
+    graph = await engine.procedure_graph(GraphQuery([doc_id], gate=Gate.READ, hops=settings.tuning.graph.hops), who, today=visit.today)
     workflow = None
     if graph:
         meta = graph[0].meta

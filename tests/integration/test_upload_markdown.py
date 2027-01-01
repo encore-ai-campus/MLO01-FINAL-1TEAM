@@ -156,6 +156,7 @@ def test_only_the_uploader_and_reviewers_who_may_read_it_now(on_site):
         s.contexts["emp"] = s.contexts["emp"].model_copy(update={"dept_code": "HR"})
         assert (await markdown(s, doc_id, version, "emp")).status_code == 404
         # 소속 밖 A급: 관리자도
+        s.contexts["admin"] = s.contexts["admin"].model_copy(update={"dept_code": "HR"})
         await s.owner.execute("UPDATE document SET security_level = 'A' WHERE doc_id = $1", doc_id)
         assert [(await markdown(s, doc_id, version, who)).status_code for who in ("admin", "fin", "emp")] == [404, 200, 404]
         denied = (await audited(s, "acl_denied"))[1:]

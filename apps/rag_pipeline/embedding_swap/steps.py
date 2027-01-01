@@ -85,7 +85,11 @@ class Desk:
 
     async def server(self, model: Model, which: str) -> Server:
         """이 명령의 설정과 임베딩 서버가 모두 `model` 인지 보고 연결을 돌려줌."""
-        if not Model.of(self.cfg).is_same(model) or self.cfg.embed_max_tokens != model.max_tokens:
+        try:
+            configured = Model.of(self.cfg)
+        except (OSError, ValueError) as e:
+            raise SwapRefused(str(e)) from None
+        if not configured.is_same(model) or self.cfg.embed_max_tokens != model.max_tokens:
             raise SwapRefused(f"EMBED_REFERENCE_PATH · EMBED_TOKENIZER_SHA256 · EMBED_MAX_TOKENS 가 {which} 모델({model.name})의 것이 아닙니다")
         try:
             _, client = embed_client(self.cfg)
@@ -103,8 +107,11 @@ async def begin(desk: Desk, new_model: NewModel, *, channel_off: bool) -> None:
         raise SwapRefused(CHANNEL)
     await check_database(desk.conn)
     new, reference, tokenizer = new_model.load()
-    refuse_same_or_wrong(load_reference(desk.cfg.embed_reference_path), reference)
-    old = desk.record.stored_model if desk.record else Model.of(desk.cfg)
+    try:
+        refuse_same_or_wrong(load_reference(desk.cfg.embed_reference_path), reference)
+        old = desk.record.stored_model if desk.record else Model.of(desk.cfg)
+    except (OSError, ValueError) as e:
+        raise SwapRefused(str(e)) from None
     server = await desk.server(old, "지금")
     chunks = await desk.conn.fetchval(COUNT_SQL)
     await refuse_unusable_store(desk.store, chunks)

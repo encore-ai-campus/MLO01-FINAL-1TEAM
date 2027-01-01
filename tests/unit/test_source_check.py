@@ -130,6 +130,11 @@ def test_security_level_is_given_or_inferred(depts, level, expected):
     assert security_level({"allowed_depts": depts, "security_level": level}) == expected
 
 
+@pytest.mark.parametrize("level, expected", [(None, "A"), ("", "A"), ("B", "B")])
+def test_a_version_without_a_level_keeps_the_level_of_the_document(level, expected):
+    assert security_level({"allowed_depts": ["FIN"], "security_level": level}, "A") == expected
+
+
 ALL_KEYS = sorted(KNOWN_KEYS)
 # parse_source 가 낼 수 있는 모양(문자열·정수·목록)과 짝이 안 맞는 값
 RAW_VALUES = ["x", "7", "[a, b]", "[a]", "[]", "[PUBLIC, HR]", "[1, 2]", "http://[::1", "http://[", "2026-13-45", "٢٠٢٦-١٢-٠١", "A",

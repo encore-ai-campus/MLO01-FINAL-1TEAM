@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Protocol
 from uuid import UUID
 
-from personnel import Directory, bind_profile
+from personnel import Directory, ReviewPacket, bind_profile, require_review
 from candidate import (Refused, TestApproval, _deliver, check_lab, department, issue,
                        require_successor)
 
@@ -31,6 +31,7 @@ class Authority(Protocol):
     The adapter is intentionally absent from APP and WEB.
     """
     def verified(self, reference: UUID) -> Decision: ...
+    def reviewed_packet(self, reference: UUID) -> ReviewPacket: ...
     def identify(self) -> UUID: ...
     def deliver_once(self, recipient: UUID, credential: str) -> None: ...
 
@@ -77,6 +78,13 @@ async def lock(conn, decision):
         raise Refused("Expired or consumed decision")
 
 
+def confirm_approval(authority, decision, packet):
+    if validate(authority, decision.reference, decision.operation) != decision:
+        raise Refused("Decision changed")
+    if packet is not None and require_review(authority, decision.reference, packet.snapshot) != packet:
+        raise Refused("Enrollment review changed")
+
+
 class Supply:
     def __init__(self, authority: Authority, *, directory: Directory | None = None):
         self._directory = directory
@@ -93,9 +101,14 @@ class Supply:
         if (d.profile_ref is None) != (self._directory is None):
             raise Refused("Missing profile or directory")
         profile = self._directory.resolve(d) if self._directory is not None else None
+        # Never gate revocation on the availability of a credential delivery policy.
+        packet = (require_review(self._authority, ref, profile)
+                  if profile is not None and operation != "suspend" else None)
         approval = TestApproval(d.department, ref, d.role, d.mode)
 
         def deliver(value):
+            # Re-check after commit. Delivery failure leaves a disabled reservation.
+            confirm_approval(self._authority, d, packet)
             self._authority.deliver_once(d.recipient, value)
 
         if operation == "reserve":
@@ -103,10 +116,9 @@ class Supply:
                 raise Refused("Unexpected subject")
 
             async def register(tx, uid):
-                if validate(self._authority, ref, operation) != d:
-                    raise Refused("Decision changed")
                 if profile is not None:
                     await bind_profile(tx, uid, profile, reserve=True)
+                confirm_approval(self._authority, d, packet)
                 await record(tx, uid, d)
 
             pending = await issue(conn, approval, d.department, deliver, record=register)
@@ -147,26 +159,24 @@ class Supply:
                         AND password_hash IS NULL AND role=$3)
                 """, d.subject, d.department, "admin" if operation == "recover" else "employee"):
                     raise Refused("Not awaiting enrollment")
-                if validate(self._authority, ref, operation) != d:
-                    raise Refused("Decision changed during update")
+                confirm_approval(self._authority, d, packet)
                 await record(conn, d.subject, d, actor)
             self._pending.pop(d.previous, None)
             if operation == "suspend":
                 return d.subject
             pending = await _deliver(conn, d.subject, approval, deliver)
-        self._pending[ref] = d, pending
+        self._pending[ref] = d, pending, packet
         return pending.user
 
     async def complete(self, conn, ref, credential, replacement):
         if ref not in self._pending:
             raise Refused("No outstanding enrollment")
-        d, pending = self._pending[ref]
+        d, pending, packet = self._pending[ref]
 
         async def confirm():
             if self._directory is not None:
                 await bind_profile(conn, pending.user, self._directory.resolve(d))
-            if validate(self._authority, ref, d.operation) != d:
-                raise Refused("Decision changed during activation")
+            confirm_approval(self._authority, d, packet)
 
         await pending.change_before_login(conn, credential, replacement, confirm=confirm)
         self._pending.pop(ref, None)

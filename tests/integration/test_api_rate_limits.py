@@ -16,6 +16,7 @@ import asyncpg
 import httpx
 import pytest
 import yaml
+from fakes import records_saved
 from fastapi import Request
 from integration_accounts import ISOLATED_LOGIN
 from integration_common import apply_increment, keep_process_dictionary
@@ -236,6 +237,7 @@ def test_http_routes_share_admission_and_keep_upload_order(monkeypatch, caplog):
             document = AsyncMock(side_effect=ApiError(404, "NOT_FOUND", "없는 문서입니다."))
             monkeypatch.setattr(search_service, "search_documents", search)
             monkeypatch.setattr(qa_service, "answer", qa)
+            records_saved(monkeypatch)
             monkeypatch.setattr(routes.documents, "view", document)
 
             def api(limiter):

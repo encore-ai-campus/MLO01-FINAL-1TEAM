@@ -9,9 +9,10 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 import asyncpg
 import httpx
 import pytest
-from integration_common import apply_increment
+from company_rules import MANAGER_PUBLISHES
+from integration_common import apply_increment, intake_basis
 from openapi_check import check
-from test_api_rate_limits import FIN, isolated_db, role_pool, user
+from test_api_rate_limits import FIN, HR, isolated_db, role_pool, user
 from test_ingest_reservation_recovery import rustfs
 from test_pipeline_worker import REPLACES_WAITING, CountingEmbedder, doc, imported
 from fakes import real_tokenizer_path
@@ -68,6 +69,8 @@ async def buckets(s3, raw):
 async def prepare(owner):
     await owner.execute(GRANTS)
     await apply_increment(owner, "20261208_02_document_archive_pin")
+    await owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('upload_review_permissions', $1::jsonb)"
+                        " ON CONFLICT (setting_key) DO NOTHING", MANAGER_PUBLISHES.model_dump_json())
 
 
 async def one(worker_instance, pool):
@@ -76,16 +79,17 @@ async def one(worker_instance, pool):
         assert await worker_instance.run_once(conn)
 
 
-async def upload(pool, s3, raw, text, doc_id=DOC, *, is_batch=False):
+async def upload(pool, s3, raw, text, doc_id=DOC, uploader=FIN, *, is_batch=False):
     intake = PgIntake(pool)
     data = text.encode()
-    j = Job(str(uuid4()), str(FIN), doc_id, f"s3://{raw}/{doc_id}.md", None,
+    j = Job(str(uuid4()), str(uploader), doc_id, f"s3://{raw}/{doc_id}.md", None,
             hashlib.sha256(data).hexdigest(), str(uuid4()), trace_id="adm-fixture", requires_review=is_batch)
     if is_batch:
         j.intake_id = str(uuid5(NAMESPACE_URL, j.job_id))
+    basis = await intake_basis(pool, uploader, doc_id)
     async with intake.upload_session(j.job_id) as session:
         await session.reserve(j.job_id, doc_id, uploader=j.uploader, new_doc=False, trace_id=j.trace_id,
-                              reservation=Reservation(j.intake_id, "official_policy", [], requires_review=is_batch))
+                              reservation=Reservation(j.intake_id, "official_policy", [], requires_review=is_batch, **basis))
         await session.prepare_put(j.job_id, j.sha256, len(data))
         result = await asyncio.to_thread(s3.put_object, Bucket=raw, Key=f"{doc_id}.md", Body=data)
         j.object_version = result["VersionId"]
@@ -156,6 +160,11 @@ async def hidden_restore(pool, job_id):
 
 async def archived_fixture(owner, pool, s3, raw, bucket, tok):
     """7개 판(v1.0~v1.6)을 게시하고 v1.0만 3년 경과·최근 5판 밖으로 만들어 S3 보관 고정한다."""
+    await owner.execute(
+        "INSERT INTO system_setting (setting_key, setting_value) VALUES ('upload_review_permissions', $1::jsonb)"
+        " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value",
+        MANAGER_PUBLISHES.model_dump_json(),
+    )
     archive_store = ArchiveStore(S3Storage(s3, bucket))
     task = worker.Worker(pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tok, archive_store=archive_store)
     originals = {}
@@ -506,7 +515,7 @@ def test_an_imported_version_waits_with_its_proposal_and_without_edges(tokenizer
                 assert await history_chunks(owner, vid)
 
             manual = await upload(pool, s3, raw, doc(DOC, dept=current["dept_owner"], start="2022-01-01",
-                                                    body="## 제1조\n수동 검토 종결"))
+                                                    body="## 제1조\n수동 검토 종결"), uploader=FIN if existing else HR)
             await one(task, pool)
             published = await outcome(owner, UUID(manual.job_id))
             assert (published["outcome"], published["result_code"]) == ("done", None)

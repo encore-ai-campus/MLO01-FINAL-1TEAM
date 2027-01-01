@@ -96,7 +96,7 @@ OPEN = {
     "hr": {"V-PUB", "V-ALL", "V-NARROW", "V-HR2", "V-FUT", "V-BENCH", "V-BENCH-HR", "V-PEND"},
     "fin": {"V-PUB", "V-ALL", "V-FUT", "V-BENCH", "V-PEND"},
     "pln_sls": {"V-PUB", "V-ALL", "V-SLS", "V-FUT", "V-BENCH", "V-PEND"},
-    "admin": {"V-PUB", "V-ALL", "V-NARROW", "V-HR2", "V-SLS", "V-FUT", "V-BENCH", "V-BENCH-HR", "V-PEND"},
+    "admin": {"V-PUB", "V-ALL", "V-FUT", "V-BENCH", "V-PEND"},
 }
 for _open in OPEN.values():
     _open.add("V-MERGE")
@@ -324,8 +324,8 @@ VERSIONS = {  # (문서, 요청자) → 판 선택기에 있어야 하는 판
     ("V-ALL", "hr"): ["v3.0", "v2.0", "v1.0"],          # v0.9: 머리말 없음 → 닫힘(ADMIN 도)
     ("V-ALL", "fin"): ["v3.0", "v1.0"],                 # v2.0: 머리말이 HR 만
     ("V-ALL", "pln_sls"): ["v3.0", "v1.0"],
-    ("V-ALL", "admin"): ["v3.0", "v2.0", "v1.0"],       # ADMIN 도 머리말 없는 v0.9 는 못 엶(등급을 모름, 계약 4.14)
-    ("V-NARROW", "hr"): ["v2.0", "v1.0"], ("V-NARROW", "admin"): ["v2.0", "v1.0"],
+    ("V-ALL", "admin"): ["v3.0", "v1.0"],       # 기본값에서 COMMON ADMIN 도 HR 전용 v2.0 · 머리말 없는 v0.9 는 못 엶(12-31 사용자)
+    ("V-NARROW", "hr"): ["v2.0", "v1.0"],
     ("V-PEND", "anonymous"): ["v1.0"], ("V-PEND", "admin"): ["v1.0"],  # 검수 대기 v2.0 은 ADMIN 에게도 안 나옴(관리 화면 몫)
 }
 
@@ -460,7 +460,7 @@ def test_workflow_hides_unviewable_targets_per_requester(api):
         expected = {  # 요청자 → (단계 문서와 is_active, 서식 있는 단계, 충돌 상대)
             "fin": ([("V-ALL", True)], [], ["V-ALL"]),  # V-HR2 를 못 보므로 그 너머의 V-RETIRED 도 안 나옴
             "hr": ([("V-ALL", True), ("V-HR2", True), ("V-RETIRED", False)], ["V-ALL"], ["V-ALL", "V-NARROW"]),
-            "admin": ([("V-ALL", True), ("V-HR2", True), ("V-RETIRED", False)], ["V-ALL"], ["V-ALL", "V-NARROW"]),
+            "admin": ([("V-ALL", True)], [], ["V-ALL"]),
         }
         for who in ("anonymous", "pending"):  # 다음 단계(V-ALL)를 못 봄: 흐름도가 없는 문서와 같음
             assert (await open_doc(client, who, "V-PUB")).json()["workflow"] is None

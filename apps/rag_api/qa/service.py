@@ -7,6 +7,7 @@ LLM 이 없거나(LLM_BASE_URL 빈 값) 실패하면 근거 상위 청크를 그
 """
 import dataclasses
 import logging
+import os
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import date
@@ -17,7 +18,8 @@ from rag_api.contracts.qa import (Answered, ConflictClause, ConversationTurn, Ev
                                   InsufficientEvidence, QARequest, ScheduledNotice, Sentence)
 from rag_api.knowledge_engine import conflict_priority, ranking, term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
-from rag_api.knowledge_engine.types import RetrievalQuery, RetrievalResult, RetrievedChunk
+from rag_api.knowledge_engine.types import GraphQuery, RetrievalQuery, RetrievalResult, RetrievedChunk
+from rag_api.qa.cited_values import ground
 from rag_api.qa.evidence import Judged, Question, check_documents, judge
 from rag_api.qa.generate import generate
 from rag_api.qa.prompt import (MULTITURN_SYSTEM_APPENDIX, PRIMARY, SECONDARY, SECTION, SYSTEM_PROMPT,
@@ -70,12 +72,12 @@ class QASettings:
 
 async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, settings: QASettings, req: QARequest,
                  who: Reader, trace_id: str, today: date | None = None, *,
-                 pool, ip: str | None, purpose: Literal["qa", "evaluation"] = "qa", trail: AnswerTrail | None = None) -> Answered | InsufficientEvidence | FallbackExcerpts:
+                 trail: AnswerTrail, purpose: Literal["qa", "evaluation"] = "qa") -> Answered | InsufficientEvidence | FallbackExcerpts:
     """ACTIVE 확인은 라우트의 의존성이 함(auth.require_active). `llm` 이 None 이면(LLM_BASE_URL 빈 값) LLM 을 부르지
-    않고 대체 응답(LLM_UNAVAILABLE). `pool`·`ip` 는 감사 로그 ACL_DENIED 를 쓰는 데만이고 기본값이 없는 키워드 인수:
-    부르는 쪽이 빠뜨려 감사가 조용히 빠지지 않게(재검토 N1). `pool=None` 이면 감사를 남기지 않음(평가 스크립트: 개발 DB 에
-    감사 로그를 쓰지 않게, 검토 K2)를 부르는 쪽이 명시적으로 고름. `trail`(답변 기록)에는 지나온 값을 넣기만 하고 읽지 않음."""
-    ctx, trail, texts = who.ctx, trail or AnswerTrail(), settings.texts
+    않고 대체 응답(LLM_UNAVAILABLE). `trail`(답변 기록)에는 지나온 값을 넣기만 하고 읽지 않음. 볼 수 없는 문서를 고른
+    거부 감사도 `trail.denied` 에 모으기만 하고 쓰는 것은 부르는 쪽(`run_qa`)이라, 빠뜨리지 않게 기본값이 없음(재검토 N1).
+    평가 스크립트는 쓰지 않음(개발 DB 에 감사 로그를 남기지 않게, 검토 K2)."""
+    ctx, texts = who.ctx, settings.texts
     today = today or today_kst()  # 현행 판 조건·배지가 같은 "오늘"을 씀(요청마다 한 번)
     cfg = engine.cfg
     orig_analysis = analyze(req.question, rules, settings.qa_departments.name_parts)
@@ -116,11 +118,11 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         denied = [d for d in dict.fromkeys(req.doc_ids) if d not in visible]
         # 뺀 문서 중 현행·활성 팩인데 볼 수 없는 문서만 감사 로그 ACL_DENIED 한 줄씩(없는 ID·옛 문서는 거짓 기록이라 안 남김).
         # from_ojt 로 빠진 A급은 권한 거부가 아니므로 hidden_doc_ids(실제 거부만)에 들지 않아 acl_denied 를 남기지 않음.
-        # 원문 보기 거부와 같은 모양(via qa_doc_ids). 응답에는 알리지 않음. 원문 보기와 같이 응답 경로 밖에서 씀(audit_later):
-        # 근거 부족으로 LLM 없이 끝나는 응답이 감사 INSERT 를 기다리면 그 시간으로 볼 수 없는 문서가 있는지 드러남. 쓰지 못해도 답변은 그대로
-        hidden = await engine.hidden_doc_ids(denied, who, today=today) if denied and pool is not None else {}
+        # 원문 보기 거부와 같은 모양(via qa_doc_ids). 응답에는 알리지 않음. 여기서는 모으기만 하고, 쓰는 것은
+        # 답변 기록을 저장한 뒤 응답 밖에서(`run_qa`): 응답이 감사 INSERT 를 기다리거나 저장이 그것과 겹치면 그 시간으로 볼 수 없는 문서가 있는지 드러남
+        hidden = await engine.hidden_doc_ids(denied, who, today=today) if denied else {}
         for doc_id, level in hidden.items():
-            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "qa_doc_ids", denial_reason(level), trace_id), ip)
+            trail.denied.append(denial_detail(ctx, doc_id, "qa_doc_ids", denial_reason(level), trace_id))
         if not visible:  # 찾지 않고 근거 부족(03B 3.4 "볼 수 있는 문서가 없어서 근거가 없을 때도 같은 문구")
             return await insufficient(Status())
         doc_ids = tuple(visible)
@@ -237,7 +239,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
 
     # R2: 충돌은 근거 문서의 그래프 메타 conflicts 만(임시 규칙은 7차 회신 3절로 폐기). LLM 앞에서 한 번 읽어
     # <CONFLICT_RULES> 와 (인용 검증 뒤 남은 근거 문서의) 카드에 같이 씀
-    related = await engine.procedure_graph(sent_docs, who, today=today, gate=gate, hops=settings.tuning.graph.hops)
+    related = await engine.procedure_graph(GraphQuery(sent_docs, gate=gate, hops=settings.tuning.graph.hops), who, today=today)
     status.is_fallback |= related is None  # 충돌이 있는지 확인하지 못한 답이라 정상으로 내지 않음
     graph = {g.source_doc_id: g.meta.get("conflicts", []) for g in related or []}
     base = {d for d in (ctx.dept_code, *ctx.extra_depts, *analysis.depts) if d}  # 기준 부서(qa.md §3 R2)
@@ -255,7 +257,11 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     # P2-1: LLM Rewrite가 주제 전환(is_followup=False)을 확정한 경우 구 주제 이력을 프롬프트에서 제거
     topic_shifted = rewrite_res.source == "llm" and not rewrite_res.is_followup
     history_for_prompt = () if topic_shifted else (clean_history if llm_is_local else rewrite_history)
-    prompt_history = history_for_prompt[-settings.history.prompt_turns :] if settings.history.prompt_turns > 0 else ()
+    prompt_history = (
+        history_for_prompt[-settings.history.prompt_turns :]
+        if (history_for_prompt and settings.history.prompt_turns > 0) else ()
+    )
+    cited_values = llm_is_local and os.getenv("QA_CITED_VALUES") == "1"
     fields = BASE_FIELDS | {"conflicts"} if conflicts else BASE_FIELDS
     grades = tuple(c.doc.security_level for c in evidence)
     if prompt_history:
@@ -286,8 +292,13 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
                     extra={"event": "qa.fallback", "trace_id": trace_id, "code": e.code})
         return await fallback(e.code)
     answered = out.status == "answered"
-    kept = validate(out.answer, sent) if answered else []
-    metrics.citations_dropped(len(out.answer) - len(kept) if answered else 0)
+    validated = validate(out.answer, sent) if answered else []
+    kept = validated
+    if cited_values:
+        checked_question = search_query if rewrite_res.is_followup else req.question
+        kept = ground(checked_question, validated, evidence, conflicts=bool(conflicts))
+    dropped = (len(out.answer) - len(validated)) + max(0, len(validated) - len(kept)) if answered else 0
+    metrics.citations_dropped(dropped)
     trail.sentences = {"written": len(out.answer), "kept": len(kept)}
     if not kept:  # 근거로 답할 수 없다고 했거나 인용이 있는 문장이 없음
         return await insufficient(status)

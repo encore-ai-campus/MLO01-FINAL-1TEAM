@@ -92,10 +92,13 @@ def test_any_times_keep_the_same_dags_and_give_each_job_exactly_one_timed_place(
 
 def test_every_dag_is_registered_paused():
     """Airflow 의 전역 기본값(`dags_are_paused_at_creation`)에 기대지 않음: 켜는 것은 DB 증분과 앱 배포가 끝난 뒤 사람이 함."""
-    tree = ast.parse(Path(schedule.__file__).with_name("rag_jobs.py").read_text(encoding="utf-8"))
+    source = Path(schedule.__file__).with_name("rag_jobs.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
     dags = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "DAG"]
     paused = [{k.arg: ast.unparse(k.value) for k in dag.keywords}.get("is_paused_upon_creation") for dag in dags]
     assert paused == ["True"]
+    # ensure_partitions 와 archive_quarters 가 나란히 돌아 교착하지 않도록 순서 간선이 있어야 함
+    assert 'calls["ensure_partitions"] >> calls["archive_quarters"]' in source
 
 
 @pytest.mark.parametrize("raw,count", [("", 0), ("{}", 0), ("03:00", 1), ("[1]", 1), ('{"retag": "25:00"}', 1), ('{"retag": "3:00"}', 1),

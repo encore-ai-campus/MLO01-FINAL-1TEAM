@@ -14,7 +14,7 @@ from integration_common import drop_setting_checks
 from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 from test_api_policy_settings import POLICIES_URL, UI_URL, _memory_store, _policy_audits, _put_setting, _resolver
 from test_api_rate_limits import http, isolated_db, role_pool
-from test_api_settings import ADMIN_ID, SYNC_TOKEN, _base_app_env, _base_pipe_env, _seed_base
+from test_api_settings import ADMIN_ID, CHIEF_ID, SYNC_TOKEN, _base_app_env, _base_pipe_env, _seed_base
 
 from rag_api import main as api_main
 from rag_api.settings.pipe_sync import PipeSyncClient
@@ -24,6 +24,7 @@ from rag_shared.policy_settings import DEFAULTS, reject_unknown_permissions
 
 KEY, OLD_KEY = "upload_review_permissions", "document_workflow_policy"
 ADMIN = {"x-actor": "admin"}
+CHIEF = {"x-actor": "company_admin"}
 UPLOAD = "/admin/v1/ingestion/uploads"
 
 
@@ -65,7 +66,7 @@ async def screen(client, actor: str) -> dict:
 
 
 async def item(client) -> dict:
-    listed = (await client.get(POLICIES_URL, headers=ADMIN)).json()["items"]
+    listed = (await client.get(POLICIES_URL, headers=CHIEF)).json()["items"]
     assert OLD_KEY not in [i["key"] for i in listed] and len(listed) == len(DEFAULTS)
     return next(i for i in listed if i["key"] == KEY)
 
@@ -95,16 +96,16 @@ def test_a_company_with_only_the_old_row_keeps_its_rules_until_it_saves_the_new_
                 assert await item(client) == {"key": KEY, "value": converted.model_dump(mode="json"), "version": 0, "is_default": False, "is_valid": True, "applied_version": 0}
 
                 # 옛 키는 얼림: 새 이름을 알려 주고 아무것도 안 바꿈
-                r = await client.put(f"{POLICIES_URL}/{OLD_KEY}", headers=ADMIN, json={"version": 1, "value": company(), "reason": "옛 이름으로"})
+                r = await client.put(f"{POLICIES_URL}/{OLD_KEY}", headers=CHIEF, json={"version": 1, "value": company(), "reason": "옛 이름으로"})
                 assert (r.status_code, r.json()["error"]["code"], r.json()["error"]["detail"]) == (409, "CONFLICT", {"reason": "SETTING_MOVED", "moved_to": KEY})
                 assert await _policy_audits(db.owner) == []
 
                 # 첫 저장: 감사의 앞 값은 그때까지 쓰던 규칙이고, 셋 다 새 행을 봄
                 new = DEFAULTS[KEY].model_dump(mode="json")
-                r = await client.put(f"{POLICIES_URL}/{KEY}", headers=ADMIN, json={"version": 0, "value": new, "reason": "새 규칙"})
+                r = await client.put(f"{POLICIES_URL}/{KEY}", headers=CHIEF, json={"version": 0, "value": new, "reason": "새 규칙"})
                 assert (r.status_code, r.json()["version"], r.json()["sync_details"]) == (200, 1, {"app": "synced", "pipe": "synced"}), r.text
                 [saved] = await _policy_audits(db.owner)
-                assert (saved["actor"], saved["key"], saved["before_version"], saved["before"], saved["after"]) == (ADMIN_ID, KEY, 0, converted.model_dump(mode="json"), new)
+                assert (saved["actor"], saved["key"], saved["before_version"], saved["before"], saved["after"]) == (CHIEF_ID, KEY, 0, converted.model_dump(mode="json"), new)
                 assert await worker_policy(db) == pipe.state.settings_snapshot.upload_review_permissions == DEFAULTS[KEY]
                 assert await uploaded("employee_fin", "IT-ENG-953", "ENG") == 403
                 assert (await item(client))["version"] == (await item(client))["applied_version"] == 1
@@ -172,7 +173,7 @@ def test_the_first_save_repairs_an_old_row_that_turned_wrong_while_running(monke
                 await asyncio.sleep(0.35)
                 seen = await item(client)
                 assert (seen["is_valid"], seen["version"], seen["is_default"], seen["value"]) == (False, 0, False, read_old(company()).model_dump(mode="json"))
-                r = await client.put(f"{POLICIES_URL}/{KEY}", headers=ADMIN, json={"version": 0, "value": DEFAULTS[KEY].model_dump(mode="json"), "reason": "고침"})
+                r = await client.put(f"{POLICIES_URL}/{KEY}", headers=CHIEF, json={"version": 0, "value": DEFAULTS[KEY].model_dump(mode="json"), "reason": "고침"})
                 assert (r.status_code, r.json()["version"]) == (200, 1), r.text
                 [saved] = await _policy_audits(db.owner)
                 assert (saved["before_version"], saved["before"]) == (0, wrong)

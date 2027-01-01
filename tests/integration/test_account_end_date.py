@@ -230,3 +230,111 @@ def test_both_apps_take_their_own_time_limit_and_do_not_start_before_the_increme
                 monkeypatch.setenv("DATABASE_URL", pipe_dsn)
                 await refuses(pipe_main.create_app())
     asyncio.run(run())
+
+
+def test_local_cookie_blocks_expired_accounts_across_login_session_me_and_applications(monkeypatch):
+    """격리 LOCAL 쿠키(실제 rag_auth 권한): 당일 정상, 다음 날 배치 전 로그인 거부(신규 세션 0건),
+    기존 세션 갱신 금지·회수, /auth/me · 신청 조회·등록·승인 403 ACCOUNT_EXPIRED(업무 변경 0건), 로그아웃 가능."""
+    from pathlib import Path
+    from unittest.mock import AsyncMock
+    import httpx
+    from rag_api.auth import account_operations
+    from rag_api.auth.login import COOKIE, LoginService, digest
+
+    origin = "https://work.example"
+    local_auth_sql = (Path(__file__).parents[2] / "infra/database/migrations/v2.1/20261223_04_local_auth.sql").read_text(encoding="utf-8")
+
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            # 20261223_04_local_auth 와 20261231_02 의 rag_auth 읽기 권한을 격리 DB 에 준비
+            await owner.execute("""
+                CREATE EXTENSION IF NOT EXISTS pgcrypto;
+                GRANT USAGE ON SCHEMA public, upmutok_auth TO rag_auth;
+                GRANT SELECT (user_id, login_id, password_hash, status, auth_provider, name, dept_code, extra_depts, role, access_end_date)
+                    ON public.user_account TO rag_auth;
+            """)
+            if not await owner.fetchval("SELECT to_regclass('upmutok_auth.session') IS NOT NULL"):
+                await owner.execute("CREATE SCHEMA IF NOT EXISTS upmutok_auth; GRANT USAGE, CREATE ON SCHEMA upmutok_auth TO rag_db_migrator;"
+                                    " GRANT INSERT (action, actor_user_id, target_user_id, detail_json, ip_address) ON public.auth_audit_log TO rag_db_migrator;")
+                await owner.execute(f"SET ROLE rag_db_migrator; {local_auth_sql}; RESET ROLE;")
+                await owner.execute("REVOKE CREATE ON SCHEMA upmutok_auth FROM rag_db_migrator")
+            await owner.execute("""
+                INSERT INTO user_account (user_id, login_id, name, dept_code, role, status, auth_provider, password_hash, access_end_date) VALUES
+                  ($1, 'locadmin', '로컬관리', 'COMMON', 'admin', 'active', 'local', crypt('pw-admin', gen_salt('bf', 4)), (now() AT TIME ZONE 'Asia/Seoul')::date),
+                  ($2, 'locmgr', '로컬팀장', 'FIN', 'dept_manager', 'active', 'local', crypt('pw-mgr', gen_salt('bf', 4)), (now() AT TIME ZONE 'Asia/Seoul')::date)
+            """, uid("locadmin"), uid("locmgr"))
+
+            monkeypatch.setenv("AUTH_MODE", "local")
+            monkeypatch.setenv("AUTH_PUBLIC_ORIGIN", origin)
+            monkeypatch.setenv("AUTH_HMAC_KEY", "k" * 32)
+            monkeypatch.setenv("AUTH_DATABASE_URL", db.dsn("rag_auth"))
+            monkeypatch.setenv("AUTH_ACCOUNT_DATABASE_URL", db.dsn("rag_auth").replace("rag_auth", "rag_account_ops"))
+            monkeypatch.setenv("AUTH_ACCOUNT_WRITES_ENABLED", "true")
+            execute = AsyncMock(return_value={"ok": True})
+            monkeypatch.setattr(account_operations, "execute", execute)
+
+            app = api_main.create_app()
+            app.state.active_pack = "it_service"
+            app.state.departments = {"COMMON": True, "FIN": True}
+            auth_pool = await asyncpg.create_pool(db.dsn("rag_auth"), min_size=1, max_size=3)
+            app_pool = await asyncpg.create_pool(db.dsn("rag_app"), min_size=1, max_size=3)
+            app.state.pool = app_pool
+            app.state.login_service = LoginService(auth_pool, b"k" * 32)
+            try:
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin) as client:
+                    async def sign_in(identifier: str, password: str) -> str:
+                        res = await client.post("/api/v1/auth/login", json={"identifier": identifier, "password": password}, headers={"Origin": origin})
+                        assert res.status_code == 200, res.text
+                        return res.cookies[COOKIE]
+
+                    # 1. 당일 정상
+                    tok = await sign_in("locadmin", "pw-admin")
+                    assert (await client.get("/api/v1/auth/me", cookies={COOKIE: tok})).status_code == 200
+                    assert (await client.get("/api/v1/auth/me", cookies={COOKIE: tok}, headers={"X-Upmutok-Session": "observe"})).status_code == 200
+                    ui_ok = await client.get("/api/v1/ui/context", cookies={COOKIE: tok})
+                    assert ui_ok.status_code == 200 and ui_ok.json()["authenticated"] is True
+
+                    # 2. 다음 날 배치 전(status='active', access_end_date=어제): 신규 로그인 403 + 신규 세션 0건
+                    await ends(owner, "locadmin", -1)
+                    before_sessions = await owner.fetchval("SELECT count(*) FROM upmutok_auth.session WHERE user_id = $1", uid("locadmin"))
+                    denied = await client.post("/api/v1/auth/login", json={"identifier": "locadmin", "password": "pw-admin"}, headers={"Origin": origin})
+                    assert answer(denied) == (403, "ACCOUNT_EXPIRED") and COOKIE not in denied.cookies
+                    assert await owner.fetchval("SELECT count(*) FROM upmutok_auth.session WHERE user_id = $1", uid("locadmin")) == before_sessions
+
+                    # 3. 기존 세션 갱신 금지 + 회수(/auth/me · observe · /ui/context · 신청 조회·승인 · 신청 등록)
+                    async def issue_then_expire(name: str, login_id: str, pw: str) -> tuple[str, dict]:
+                        await ends(owner, name, 0)
+                        token = await sign_in(login_id, pw)
+                        row = dict(await owner.fetchrow("SELECT session_id, last_seen, expires_at FROM upmutok_auth.session WHERE token_hash = $1", digest(token)))
+                        await ends(owner, name, -1)
+                        return token, row
+
+                    async def assert_revoked_unextended(row: dict) -> None:
+                        after = await owner.fetchrow("SELECT token_hash, revoked_at, last_seen, expires_at FROM upmutok_auth.session WHERE session_id = $1", row["session_id"])
+                        assert after["token_hash"] is None and after["revoked_at"] is not None
+                        assert (after["last_seen"], after["expires_at"]) == (row["last_seen"], row["expires_at"])
+
+                    for method, path, headers, body, who in (
+                        ("GET", "/api/v1/auth/me", {}, None, ("locadmin", "locadmin", "pw-admin")),
+                        ("GET", "/api/v1/auth/me", {"X-Upmutok-Session": "observe"}, None, ("locadmin", "locadmin", "pw-admin")),
+                        ("GET", "/api/v1/ui/context", {}, None, ("locadmin", "locadmin", "pw-admin")),
+                        ("GET", "/api/v1/auth/applications", {}, None, ("locadmin", "locadmin", "pw-admin")),
+                        ("POST", f"/api/v1/auth/applications/{UUID(int=99)}/approve", {"Origin": origin}, {"dept_code": "FIN", "role": "employee"}, ("locadmin", "locadmin", "pw-admin")),
+                        ("POST", "/api/v1/auth/applications", {"Origin": origin}, {"identifier": "newuser01", "name": "신입"}, ("locmgr", "locmgr", "pw-mgr")),
+                    ):
+                        token, row = await issue_then_expire(*who)
+                        res = await client.request(method, path, headers=headers, json=body, cookies={COOKIE: token})
+                        assert answer(res) == (403, "ACCOUNT_EXPIRED"), (method, path, res.status_code, res.text)
+                        await assert_revoked_unextended(row)
+                    assert execute.await_count == 0
+
+                    # 4. 만료 계정도 로그아웃은 정상
+                    token, row = await issue_then_expire("locadmin", "locadmin", "pw-admin")
+                    out = await client.post("/api/v1/auth/logout", headers={"Origin": origin}, cookies={COOKIE: token})
+                    assert out.status_code == 204
+                    await assert_revoked_unextended(row)
+            finally:
+                await auth_pool.close()
+                await app_pool.close()
+    asyncio.run(run())

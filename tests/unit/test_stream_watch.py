@@ -134,3 +134,36 @@ def test_a_result_during_the_extra_wait_stops_the_alarm():
     job.line("pipeline_job_result", RESULT, job.now)
     job.beat(120)
     assert job.found == []
+
+
+def test_repeated_bursts_do_not_accumulate_stale_timers():
+    """연속 버스트 뒤에도 이전 버스트의 낡은 타이머가 재등록되지 않아 키당 타이머가 1개로 수렴함."""
+    job = Job(now=START)
+    n = 0
+    for _ in range(3):
+        for _ in range(PROBE["count"]):
+            job.line("auth_audit_log", denied(n), job.now)
+            n += 1
+        job.wait(10 * SEC)
+    job.line("auth_audit_log", denied(n), job.now)
+    # 이전 버스트 타이머들이 모두 지난 뒤에도 현재 활성 타이머 1개만 남음
+    job.beat(PROBE["minutes"] * 60 + 20)
+    assert len(job.found) == 3 and len(job.alarms["real"]) <= 1
+
+
+def test_ops_db_close_does_not_reconnect_when_connection_is_already_closed(monkeypatch):
+    """이미 끊긴 연결에서 `OpsDb.close()`가 재접속을 시도하지 않고 이벤트 루프를 정지함."""
+    from types import SimpleNamespace
+    from rag_stream import ops_db
+
+    connects = []
+
+    async def fail_connect(*_a, **_kw):
+        connects.append(1)
+        raise AssertionError("close() must not reconnect")
+
+    monkeypatch.setattr(ops_db.asyncpg, "connect", fail_connect)
+    db = ops_db.OpsDb()
+    db._conn = SimpleNamespace(is_closed=lambda: True, close=fail_connect)
+    db.close()
+    assert connects == [] and db._conn is None

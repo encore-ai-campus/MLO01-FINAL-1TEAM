@@ -23,10 +23,21 @@ def concept_in_view(v: Viewer, level: str, allowed_depts: Collection[str], sourc
     return can_view(v if source_doc_type else v.any_type(), {"security_level": level, "allowed_depts": allowed_depts, "doc_type": source_doc_type})
 
 
-def concept_view_sql(v: Viewer, level: Sql, allowed_depts: Sql, source_doc_type: Sql) -> Sql:
-    """`concept_in_view` 와 같은 조건. 세 값은 열이나 식. 값이 없으면 NULL 이라 부르는 쪽이 거짓으로 닫음."""
-    own = Sql(" FROM (SELECT ") + level + Sql(" AS security_level, ") + allowed_depts + Sql(" AS allowed_depts, ") + source_doc_type + Sql(" AS doc_type) AS own)")
-    return Sql("(SELECT CASE WHEN own.doc_type IS NULL THEN ") + view_sql(v.any_type(), "own") + Sql(" ELSE ") + view_sql(v, "own") + Sql(" END") + own
+def _expr(value: str | Sql) -> Sql:
+    return value if isinstance(value, Sql) else Sql(value)
+
+
+def concept_view_sql(v: Viewer, level: str | Sql, allowed_depts: str | Sql, doc_type: str | Sql | None = None) -> Sql:
+    """`concept_in_view` 와 같은 SQL 조건. `doc_type` 이 없으면 부서 · 등급만(`v.any_type()`)."""
+    if v.everything:
+        return Sql("TRUE")
+    no_type = view_sql(v.any_type(), "_cv")
+    head = (Sql("EXISTS (SELECT 1 FROM (SELECT (") + _expr(level) + Sql(")::text AS security_level, (")
+            + _expr(allowed_depts) + Sql(")::text[] AS allowed_depts"))
+    if doc_type is None:
+        return head + Sql(") AS _cv WHERE ") + no_type + Sql(")")
+    return (head + Sql(", (") + _expr(doc_type) + Sql(")::text AS doc_type) AS _cv WHERE CASE WHEN _cv.doc_type IS NOT NULL THEN ")
+            + view_sql(v, "_cv") + Sql(" ELSE ") + no_type + Sql(" END)"))
 
 
 def usable_concept(c: ConceptAccess, v: Viewer) -> bool:
