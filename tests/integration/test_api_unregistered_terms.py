@@ -17,10 +17,14 @@ def terms(*words) -> dict:
 def test_terms_of_the_documents_one_may_see_that_the_dictionary_lacks():
     async def run():
         async with world() as w:
-            for concept_id, term, synonyms, status in (("K-1", "품의 번호", ["품의서번호"], "approved"), ("K-2", "옛말", [], "revoked")):
+            for concept_id, term, synonyms, status, level, depts in (
+                ("K-1", "품의 번호", ["품의서번호"], "approved", "C", ["ALL_EMP"]),
+                ("K-2", "옛말", [], "revoked", "C", ["ALL_EMP"]),
+                ("K-3", "인사비공개용어", [], "approved", "B", ["HR"]),
+            ):
                 await w.owner.execute("INSERT INTO ontology_concept (concept_id, canonical_term, synonyms, description, term_type, security_level, allowed_depts, status)"
-                                      " VALUES ($1, $2, $3, '', 'jargon', 'C', '{ALL_EMP}', $4)", concept_id, term, synonyms, status)
-            await w.publish("D-1", **terms("안심번호", "품의번호", "품의서 번호", "옛 말", "SKU"))
+                                      " VALUES ($1, $2, $3, '', 'jargon', $4, $5::text[], $6)", concept_id, term, synonyms, level, depts, status)
+            await w.publish("D-1", **terms("안심번호", "품의번호", "품의서 번호", "옛 말", "SKU", "인사비공개용어"))
             await w.publish("D-2", **terms("안심번호", "sku", "안심 번호"))
             await w.publish("D-3", dept="HR", allowed=["HR"], **terms("안심번호", "징계위"))
             await w.publish("D-4", dept="HR", allowed=["HR"], **terms("감봉안"))
@@ -36,12 +40,14 @@ def test_terms_of_the_documents_one_may_see_that_the_dictionary_lacks():
                 status, out = await w.call(actor, "GET", TERMS, **params)
                 assert status == 200, out
                 return [(t["term"], t["documents"], t["doc_ids"]) for t in out["terms"]]
-            assert await found("admin") == [("안심번호", 3, ["D-1", "D-2", "D-3"]), ("SKU", 2, ["D-1", "D-2"]), ("징계위", 1, ["D-3"])]
-            assert await found("company_admin") == await found("admin") and await found("admin", limit=1) == [("안심번호", 3, ["D-1", "D-2", "D-3"])]
+            assert await found("company_admin") == [("안심번호", 3, ["D-1", "D-2", "D-3"]), ("SKU", 2, ["D-1", "D-2"]), ("징계위", 1, ["D-3"])]
+            assert await found("company_admin", limit=1) == [("안심번호", 3, ["D-1", "D-2", "D-3"])]
+            # 기본 ADMIN(COMMON) 은 타 부서 B급 문서(D-3) · 타 부서 B급 개념(K-3) 을 보지 않음
+            assert await found("admin") == [("SKU", 2, ["D-1", "D-2"]), ("안심번호", 2, ["D-1", "D-2"]), ("인사비공개용어", 1, ["D-1"])]
             for actor in ("fin", "emp"):
                 assert await w.refused(actor, "GET", TERMS) == (403, "ROLE_REQUIRED")
             w.set(feature_permissions=feature_rules(("DEPT_MANAGER", "all", ["edit_dictionary"])))
-            assert await found("fin") == [("SKU", 2, ["D-1", "D-2"]), ("안심번호", 2, ["D-1", "D-2"])]  # 볼 수 없는 문서는 수에도 없음
+            assert await found("fin") == [("SKU", 2, ["D-1", "D-2"]), ("안심번호", 2, ["D-1", "D-2"]), ("인사비공개용어", 1, ["D-1"])]  # 볼 수 없는 문서는 수에도 없고, 못 보는 개념은 제외하지 않음
             for limit in (0, 201):
                 assert (await w.call("fin", "GET", TERMS, limit=limit))[0] == 422
     asyncio.run(run())

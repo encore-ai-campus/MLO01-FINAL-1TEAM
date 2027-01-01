@@ -6,6 +6,7 @@ from typing import Any
 from rag_api.contracts.documents_admin import AdminDocument, CurrentVersionSummary, DocumentFlags, PendingVersionSummary
 from rag_api.documents.admin.access import Access, _review_access, allowed_actions, pending_version
 from rag_api.documents.admin.common import _classify_reason, _find_current, _find_pending, _to_kst
+from rag_shared.policy.document_view import can_view
 from rag_shared.policy.permission import Action
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.review_cycle import review_due_on
@@ -98,7 +99,7 @@ def build_document(
 
     return AdminDocument(
         doc_id=doc_row["doc_id"],
-        title=doc_row["title"],
+        title=doc_row["title"] if who is None or can_view(who.reader.view, doc_row) else None,
         doc_type=doc_row["doc_type"],
         dept_owner=doc_row["dept_owner"],
         security_level=doc_row["security_level"],

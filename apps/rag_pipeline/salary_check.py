@@ -16,7 +16,7 @@ from rag_shared.person_names import Staff
 from rag_shared.policy_settings import read_policy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.salary import SALARY_NOTICES
-from rag_shared.version_header import body_of
+from rag_shared.version_header import body_of, own_header
 
 PAGE = 200
 NEXT_SQL = """
@@ -36,7 +36,8 @@ async def versions_with_pay(conn) -> AsyncIterator[tuple[str, str, str, str]]:
 
 
 def _found(row, policy: InputPiiPolicy, staff: Staff) -> str | None:
-    told = {warning.split(":")[1] for warning in look({"title": row["title"]}, body_of(row["raw_markdown"] or ""), policy, staff).warnings}
+    title = own_header(row["raw_markdown"], row["doc_id"]).get("title") or row["title"]
+    told = {warning.split(":")[1] for warning in look({"title": title}, body_of(row["raw_markdown"] or ""), policy, staff).warnings}
     return next((what for name, what in zip(SALARY_NOTICES, ("급여가 남음", "확인 필요")) if name in told), None)
 
 

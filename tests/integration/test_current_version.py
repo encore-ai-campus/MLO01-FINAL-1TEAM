@@ -14,6 +14,7 @@ from readers import default_reader
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.acl import access_filter, active_packs
 from rag_api.knowledge_engine.pg_backend import build_pg_search
+from rag_api.knowledge_engine.types import GraphQuery
 from rag_shared.current_version import KST
 from rag_shared.policy.protection import Gate
 
@@ -72,7 +73,7 @@ def test_ended_current_version_drops_out_of_every_engine_path(with_pool):
         s = bundle(pool)
         flt = access_filter(default_reader(HR), active_packs(HR, False), today, gate=Gate.READ)
         rep = await s.keyword.representative(flt, ["T-ALL", "T-FIN"], "출장비")
-        graph = await s.engine.procedure_graph(["T-PUB", "T-ALL"], default_reader(HR), today=today, gate=Gate.READ, hops=5)  # T-PUB 의 다음 단계 T-ALL·T-ALL 자신이 출처
+        graph = await s.engine.procedure_graph(GraphQuery(["T-PUB", "T-ALL"], gate=Gate.READ, hops=5), default_reader(HR), today=today)  # T-PUB 의 다음 단계 T-ALL·T-ALL 자신이 출처
         await term_stats.refresh(s.keyword, today)
         return {"rep": sorted(r.doc_id for r in rep),
                 "steps": [(i.source_doc_id, st["doc_id"], st["is_active"]) for i in graph for st in i.meta["next_steps"] if st["doc_id"] in ("T-ALL", "T-FIN")],

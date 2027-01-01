@@ -336,7 +336,7 @@ def load_law_meta(data: Path) -> dict[str, list[dict]] | None:
     if not path.is_file():
         return None
     by_code: dict[str, list[dict]] = defaultdict(list)
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").split("\n"):
         if not line.strip():
             continue
         raw = json.loads(line)
@@ -529,7 +529,7 @@ def recompute_file(
     law_meta = load_law_meta(data_dir) if data_dir is not None else None
     related_laws: dict[str, list[dict]] | None = None
     if trace_path is not None:
-        traced = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
+        traced = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").split("\n") if line.strip()]
         today = today or date.fromisoformat(traced[0]["today"])
         related_laws = {q["id"]: q["related_laws"] for q in traced}
     return compute_deterministic_metrics(
@@ -797,7 +797,7 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
                         for case in cases:
                             t = time.perf_counter()
                             await engine.retrieve(
-                                RetrievalQuery(case["query"], strategy=strategy, law_min=evidence.similarity_min if bench_with_laws else None, gate=Gate.READ, tuning=tuning),
+                                RetrievalQuery(case["query"], strategy=strategy, law_min=evidence.similarity_min if bench_with_laws else None, gate=Gate.READ, tuning=tuning, ranker=trial.ranker),
                                 asker(case, company), today=today,
                             )
                             cached.check_error()
@@ -809,7 +809,7 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
                         async with sem:
                             t = time.perf_counter()
                             await engine.retrieve(
-                                RetrievalQuery(case["query"], strategy=strategy, law_min=evidence.similarity_min if bench_with_laws else None, gate=Gate.READ, tuning=tuning),
+                                RetrievalQuery(case["query"], strategy=strategy, law_min=evidence.similarity_min if bench_with_laws else None, gate=Gate.READ, tuning=tuning, ranker=trial.ranker),
                                 asker(case, company), today=today,
                             )
                             cached.check_error()

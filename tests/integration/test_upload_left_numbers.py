@@ -3,7 +3,7 @@ import pytest
 from company_rules import COMPANIES
 from convert_files import docx, hwpx, lines, pdf
 from fakes import settings_snapshot
-from test_upload_convert import MD, on_site, tokenizer  # noqa: F401 — 같은 자리에서 돎
+from test_upload_convert import MD, on_site, store, tokenizer  # noqa: F401 — 같은 자리에서 돎
 
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 
@@ -17,8 +17,9 @@ def every_format(*texts) -> dict[str, bytes]:
     return {"md": "\n\n".join(("## 제1조(정산)", *texts, "")).encode(), "docx": docx(*texts), "hwpx": hwpx(*texts), "pdf": pdf(lines(*texts))}
 
 
-def review_off(s) -> None:
-    """부서 관리자의 검수를 끈 회사."""
+async def review_off(s) -> None:
+    """부서 관리자의 검수를 끈 회사. 워커는 게시 직전에 DB 의 값을 다시 봄."""
+    await store(s, "upload_review_permissions", UNREAD.model_dump(mode="json"))
     s.apps[0].state.settings_snapshot = settings_snapshot(
         departments={"FIN": True, "HR": True, "COMMON": True}, upload_review_permissions=UNREAD)
 
@@ -28,7 +29,7 @@ def review_off(s) -> None:
     (RRN, "pending_review", "WARN:CONVERT_PII_RESIDENT_REGISTRATION_NUMBER:1")])
 def test_a_number_keeps_the_version_for_a_reader(on_site, text, status, warning):  # noqa: F811
     async def go(s):
-        review_off(s)
+        await review_off(s)
         got = await s.accepted("a.pdf", pdf(lines(RULE, text)), "fin", **WHERE)
         assert await s.owner.fetchval("SELECT requires_review FROM document_intake") is False  # 접수 때는 아직 모름
         await s.run()
@@ -58,7 +59,7 @@ TABLE = "## 제1조(담당)\n\n| 성명 | 앞 | 뒤 |\n|---|---|---|\n| 홍길�
     ids=["md_table", "md_phone_only", "md_title", "pdf_title"])
 def test_the_format_and_the_place_of_the_number_do_not_matter(on_site, name, data, title, status, warning):  # noqa: F811
     async def go(s):
-        review_off(s)
+        await review_off(s)
         got = await s.accepted(name, data, "fin", title=title, **WHERE)
         await s.run()
         v = await s.version(got["doc_id"])
@@ -70,7 +71,7 @@ def test_the_format_and_the_place_of_the_number_do_not_matter(on_site, name, dat
 def test_the_text_taken_back_and_sent_as_markdown_is_still_held(on_site):  # noqa: F811
     """번호가 남아 검수로 간 PDF 의 바뀐 글을 받아, 번호는 두고 다른 낱말만 고쳐 올림."""
     async def go(s):
-        review_off(s)
+        await review_off(s)
         got = await s.accepted("a.pdf", pdf(lines(RULE, RRN)), "fin", **WHERE)
         await s.run()
         first = await s.version(got["doc_id"])
@@ -97,7 +98,7 @@ def test_the_text_taken_back_and_sent_as_markdown_is_still_held(on_site):  # noq
 def test_it_does_not_push_out_a_version_that_already_waits(on_site):  # noqa: F811
     """접수에서는 바로 게시라 막히지 않으므로, 워커가 접수와 같은 규칙으로 막음. 먼저 온 판과 현행 판은 그대로."""
     async def go(s):
-        review_off(s)
+        await review_off(s)
         got = await s.accepted("a.md", MD.format("첫").encode(), "fin", **WHERE)
         await s.run()
         now = (await s.version(got["doc_id"]))["version_id"]

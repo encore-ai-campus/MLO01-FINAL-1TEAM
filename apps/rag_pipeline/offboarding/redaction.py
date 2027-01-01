@@ -14,6 +14,7 @@ from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, vers
 from rag_pipeline.offboarding.items import Item
 from rag_pipeline.offboarding.values import Finder, redacted_hash
 from rag_pipeline.retag_sql import doc_update
+from rag_shared.account_state import lock_accounts
 from rag_shared.embedding import embed_text
 from rag_shared.policy_settings import read_policy
 from rag_shared.source_check import TITLE_MAX
@@ -56,6 +57,7 @@ class Redactor:
     finder: Finder
     embed: Embed
     reason: str
+    before_writing: Callable[[], Awaitable[None]] | None = None
 
 
 @dataclass(frozen=True)
@@ -94,6 +96,7 @@ class _Plan:
     source_org: str | None
     source_url: str | None
     chunks: tuple[_Chunk, ...]  # 고칠 조각만
+    before_writing: Callable[[], Awaitable[None]] | None = None
     vectors: dict[str, list[float]] = field(default_factory=dict)  # 임베딩에 넣은 글 → 벡터
 
 
@@ -114,7 +117,7 @@ def _plan(text: VersionText, how: Redactor) -> _Plan:
         chunk = _Chunk(chunk_id, section, content, section != old_section, embedded, embedded != _embed_input(old, old_section, old_content))
         if chunk.new_text or retitled:
             chunks.append(chunk)
-    return _Plan(how.reason, raw, title, source_org[:SOURCE_ORG_MAX] or None, source_url or None, tuple(chunks))
+    return _Plan(how.reason, raw, title, source_org[:SOURCE_ORG_MAX] or None, source_url or None, tuple(chunks), how.before_writing)
 
 
 async def _write_chunks(conn, text: VersionText, plan: _Plan) -> None:
@@ -133,7 +136,10 @@ async def _write_chunks(conn, text: VersionText, plan: _Plan) -> None:
 
 
 async def _write(conn, item: Item, text: VersionText, plan: _Plan) -> None:
-    """부르는 쪽 트랜잭션 안에서. 잠그는 차례는 게시 · 복원과 같음(사전 → 문서)."""
+    """부르는 쪽 트랜잭션 안에서. 잠그는 차례는 계정 → 사전 → 문서."""
+    if plan.before_writing is not None:
+        await lock_accounts(conn)
+        await plan.before_writing()
     await lock_dictionary(conn)
     await conn.execute(LOCK_SQL, item.doc_id)
     if await VersionText.read(conn, item.version_id) != text:

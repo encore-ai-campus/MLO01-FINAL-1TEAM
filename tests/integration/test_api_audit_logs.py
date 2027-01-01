@@ -232,7 +232,11 @@ def test_audit_logs_scope_period_filters_pages_and_csv(clock, monkeypatch):
                 assert lines[2] == (f'2026-12-02T16:20:11.123456+09:00,doc_view,{FIN},{ISOLATED_LOGIN["d1_fin"]},FIN,,192.0.2.9,'
                                     '"{""doc_id"": ""IT-FIN-008"", ""trace_id"": ""api-old"", ""other_dept"": null}"')
                 assert lines[3] == (f'2026-10-02T00:00:00+09:00,doc_reject,{FORMULA},\'=HYPERLINK(1),FIN,,,'
-                                    '"{""doc_id"": ""=1+2"", ""reason"": ""근거 빠짐""}"') and len(lines) == 4
+                                    '"{""doc_id"": ""=1+2"", ""reason"": null}"') and len(lines) == 4
+                ctx = user(role="COMPANY_ADMIN")
+                chief_csv, _ = await ok(EXPORT, to="2026-12-02", action="doc_reject,doc_view")
+                assert '"{""doc_id"": ""=1+2"", ""reason"": ""근거 빠짐""}"' in chief_csv.content.decode("utf-8-sig")
+                ctx = user(role="ADMIN")
 
                 # 상한: 기본 100,000, 작은 상한에서 상한 행은 받고 상한 + 1 은 감사까지 되돌림
                 limits = DEFAULTS["request_limits"]
@@ -265,5 +269,115 @@ def test_audit_logs_scope_period_filters_pages_and_csv(clock, monkeypatch):
                     assert (response.status_code, response.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE")
                     assert "logs" not in response.json() and "content-disposition" not in response.headers
                 assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == before
+
+    asyncio.run(run())
+
+
+def test_audit_logs_and_export_redact_unseen_content_fields(clock):
+    """12-31 사용자(#237 검토 4): 감사 조회 · CSV 에서 열람 불가 주인의 내용 글(dict_update 내용 칸·reason,
+    문서 자유 입력 사유)만 읽을 때 null 로 가리고 처리 정보 · 저장 원본 · doc_upload 사유 · 전사 관리자는 유지."""
+    from rag_shared.policy_settings import parse_setting
+
+    async def run():
+        async with isolated_db() as db, role_pool(db, "rag_app") as pool:
+            owner = db.owner
+            # 1) 개념 2건(FIN B급, HR B급) + 삭제된 개념(DB 없음)
+            await owner.execute("""
+                INSERT INTO ontology_concept (concept_id, canonical_term, synonyms, description, dept_owner, related_doc_ids,
+                                              security_level, allowed_depts, source_type, source_doc_id, is_active) VALUES
+                  ('CON-AUD-FIN', '재무기밀어', ARRAY['재기'], '재무 기밀 설명', 'FIN', ARRAY['DOC-AUD-FIN'], 'B', ARRAY['FIN'], 'manual', NULL, TRUE),
+                  ('CON-AUD-HR', '인사전용어', ARRAY['인전'], '인사 전용 설명', 'HR', '{}', 'B', ARRAY['HR'], 'manual', NULL, TRUE)
+            """)
+            # 2) 문서 3건: FIN B급, HR B급, FIN 판 반려 후 HR 로 이관된 문서
+            await owner.execute("""
+                INSERT INTO document (doc_id, title, doc_type, knowledge_pack, dept_owner, security_level, allowed_depts) VALUES
+                  ('DOC-AUD-FIN', '재무 문서', 'official_policy', 'base', 'FIN', 'B', ARRAY['FIN']),
+                  ('DOC-AUD-HR', '인사 문서', 'official_policy', 'base', 'HR', 'B', ARRAY['HR']),
+                  ('DOC-AUD-MOVED', '이관 문서', 'official_policy', 'base', 'HR', 'B', ARRAY['HR'])
+            """)
+            v_fin_moved = await owner.fetchval(
+                "INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status)"
+                " VALUES ('DOC-AUD-MOVED', 'v1.0', $1, $2, 'rejected') RETURNING version_id",
+                "---\ndoc_id: DOC-AUD-MOVED\nsecurity_level: B\nallowed_depts: [FIN]\n---\n# 본문\n",
+                "0" * 64,
+            )
+            at = datetime(2026, 12, 5, 3, tzinfo=UTC)
+            entries = [
+                (101, "dict_update", {"concept_id": "CON-AUD-FIN", "op": "update",
+                                      "before": {"canonical_term": "옛재무어", "synonyms": ["구재"], "description": "옛 재무 설명", "status": "approved"},
+                                      "after": {"canonical_term": "재무기밀어", "synonyms": ["재기"], "description": "재무 기밀 설명", "status": "approved"},
+                                      "reason": "재무 개념 회수 사유"}),
+                (102, "dict_update", {"concept_id": "CON-AUD-HR", "op": "update",
+                                      "before": {"description": "옛 인사 설명"}, "after": {"description": "인사 전용 설명"}}),
+                (103, "dict_update", {"concept_id": "CON-AUD-GONE", "op": "update",
+                                      "before": {"description": "삭제된 개념 설명"}, "after": {"description": "삭제된 개념 새 설명"}}),
+                (104, "doc_reject", {"doc_id": "DOC-AUD-MOVED", "version_id": str(v_fin_moved), "reason": "재무 판 반려 본문 발췌"}),
+                (105, "doc_unpublish", {"doc_id": "DOC-AUD-FIN", "reason": "재무 비공개 기밀 사유"}),
+                (106, "doc_acl_update", {"doc_id": "DOC-AUD-FIN", "before": {"allowed_depts": ["FIN"]},
+                                         "after": {"allowed_depts": ["FIN", "LGL"]}, "reason": "재무 ACL 변경 메모"}),
+                (107, "doc_unpublish", {"doc_id": "DOC-AUD-HR", "reason": "인사 비공개 사유"}),
+                (108, "doc_upload", {"doc_id": "DOC-AUD-FIN", "reason": "업로드 메모는 유지"}),
+            ]
+            await owner.executemany(
+                "INSERT INTO auth_audit_log (log_id, action, created_at, actor_user_id, detail_json)"
+                " VALUES ($1, $2, $3, $4, $5::jsonb)",
+                [(UUID(int=n), act, at, FIN, json.dumps(d, ensure_ascii=False)) for n, act, d in entries],
+            )
+
+            ctx = user(role="ADMIN", dept="HR")
+            app = main.create_app()
+            app.state.pool, app.state.active_pack = pool, "it_service"
+
+            async def auth():
+                return ctx
+
+            app.dependency_overrides[get_auth_context] = auth
+            params = {"from": "2026-12-01", "to": "2026-12-10"}
+
+            async with http(app) as api:
+                # HR ADMIN: 목록 · CSV 모두 FIN/삭제/이관 판 내용 글 가림, HR · doc_upload 유지
+                res_list = await api.get(LIST, params=params)
+                assert res_list.status_code == 200, res_list.text
+                by_id = {x["log_id"]: x["detail"] for x in res_list.json()["logs"]}
+                d101 = by_id[log_id(101)]
+                assert d101["concept_id"] == "CON-AUD-FIN" and d101["op"] == "update" and d101["reason"] is None
+                assert d101["before"] == {"canonical_term": None, "synonyms": None, "description": None, "status": "approved"}
+                assert d101["after"] == {"canonical_term": None, "synonyms": None, "description": None, "status": "approved"}
+                assert by_id[log_id(102)]["after"]["description"] == "인사 전용 설명"
+                assert by_id[log_id(103)]["after"]["description"] is None
+                assert by_id[log_id(104)]["reason"] is None and by_id[log_id(104)]["doc_id"] == "DOC-AUD-MOVED"
+                assert by_id[log_id(105)]["reason"] is None
+                assert by_id[log_id(106)]["reason"] is None and by_id[log_id(106)]["after"] == {"allowed_depts": ["FIN", "LGL"]}
+                assert by_id[log_id(107)]["reason"] == "인사 비공개 사유"
+                assert by_id[log_id(108)]["reason"] == "업로드 메모는 유지"
+
+                res_csv = await api.get(EXPORT, params=params)
+                assert res_csv.status_code == 200
+                csv_text = res_csv.content.decode("utf-8-sig")
+                for secret in ("재무기밀어", "옛재무어", "재무 기밀 설명", "재무 개념 회수 사유", "삭제된 개념 설명",
+                               "재무 판 반려 본문 발췌", "재무 비공개 기밀 사유", "재무 ACL 변경 메모"):
+                    assert secret not in csv_text
+                assert "인사 전용 설명" in csv_text and "인사 비공개 사유" in csv_text and "업로드 메모는 유지" in csv_text
+
+                # 회사가 ADMIN 에 all 부여 → FIN 개념 · FIN 문서 사유 다시 보임(삭제된 개념은 여전히 가림)
+                app.state.settings_snapshot = settings_snapshot(document_view_permissions=parse_setting(
+                    "document_view_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": "all"}], "hide_answers_citing_levels": []}))
+                all_by_id = {x["log_id"]: x["detail"] for x in (await api.get(LIST, params=params)).json()["logs"]}
+                assert all_by_id[log_id(101)]["after"]["description"] == "재무 기밀 설명"
+                assert all_by_id[log_id(105)]["reason"] == "재무 비공개 기밀 사유"
+                assert all_by_id[log_id(103)]["after"]["description"] is None
+                del app.state.settings_snapshot
+
+                # 전사 관리자: 삭제된 개념 포함 모두 원문 유지
+                ctx = user(role="COMPANY_ADMIN", dept="EXEC")
+                chief_by_id = {x["log_id"]: x["detail"] for x in (await api.get(LIST, params=params)).json()["logs"]}
+                assert chief_by_id[log_id(101)]["after"]["description"] == "재무 기밀 설명"
+                assert chief_by_id[log_id(103)]["after"]["description"] == "삭제된 개념 새 설명"
+                assert chief_by_id[log_id(104)]["reason"] == "재무 판 반려 본문 발췌"
+                assert chief_by_id[log_id(105)]["reason"] == "재무 비공개 기밀 사유"
+
+                # 저장된 DB 원본은 그대로
+                stored_101 = json.loads(await owner.fetchval("SELECT detail_json::text FROM auth_audit_log WHERE log_id = $1", UUID(int=101)))
+                assert stored_101["after"]["description"] == "재무 기밀 설명"
 
     asyncio.run(run())

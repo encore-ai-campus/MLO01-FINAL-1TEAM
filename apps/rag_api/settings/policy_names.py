@@ -4,6 +4,7 @@ from typing import Any
 
 from rag_api.contracts.common import ApiError
 from rag_api.documents.admin.common import _conflict
+from rag_shared.account_state import kept_grant
 from rag_shared.policy.who import ANY
 from rag_shared.policy_settings import KEYS, read_policy
 from rag_shared.policy_settings.document_view_permissions import VIEW_WORDS
@@ -17,8 +18,11 @@ _IN_USE_SQL = """
 SELECT upper(role) AS role, count(*) AS accounts FROM user_account
 WHERE status <> 'inactive' AND upper(role) <> ALL($1::text[]) GROUP BY role
 """
-# 보류한 문서를 볼 수 있게 되는 사람: 소속이나 겸직이 그 부서인, 퇴사하지 않은 계정
-_HOLDS_PEOPLE_SQL = "SELECT EXISTS (SELECT FROM user_account WHERE status <> 'inactive' AND (dept_code = $1 OR $1 = ANY(extra_depts)))"
+# 보류한 문서를 볼 수 있게 되는 사람: 소속 · 겸직 · 살아 있는 한시 열람이 그 부서인 계정
+_HOLDS_PEOPLE_SQL = f"""
+SELECT EXISTS (SELECT FROM user_account WHERE status <> 'inactive' AND (dept_code = $1 OR $1 = ANY(extra_depts)))
+    OR EXISTS (SELECT FROM user_dept_grant g WHERE g.dept_code = $1 AND {kept_grant('g')})
+"""
 Named = Iterator[tuple[str, str]]  # (적은 이름, 그 칸)
 
 
@@ -67,7 +71,7 @@ async def check_depts(conn, key: str, value: Mapping[str, Any]) -> None:
     for code, field in named:
         if code not in known:
             raise _refused(field, f"'{code}' 은(는) 없는 부서 코드입니다.")
-    if key == "auto_classify" and not await conn.fetchval("SELECT is_active FROM department WHERE dept_code = $1", value["hold_dept"]):
+    if key == "auto_classify" and not await conn.fetchval("SELECT is_active FROM department WHERE dept_code = $1 FOR SHARE", value["hold_dept"]):
         raise _refused("value.hold_dept", "끈 부서입니다. 이관이 멈추므로 켜져 있는 부서를 고릅니다.")
     if key == "auto_classify" and await conn.fetchval(_HOLDS_PEOPLE_SQL, value["hold_dept"]):
         raise _refused("value.hold_dept", "직원이 있는 부서입니다. 보류한 문서가 그 직원들에게 보이므로 직원이 없는 부서를 고릅니다.")

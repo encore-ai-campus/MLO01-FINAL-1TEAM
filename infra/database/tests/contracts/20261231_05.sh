@@ -19,7 +19,7 @@ test "$(columns ontology_relation_type rag_app UPDATE)" = description,is_active,
 test "$(columns department rag_app INSERT)" = ad_group_name,default_name,dept_code,focus_concept_ids,layer_group,mission_profile
 test "$(columns department rag_app UPDATE)" = ad_group_name,default_name,focus_concept_ids,is_active,mission_profile,ojt_questions_json,pack_labels_json
 test "$(psql_fixture -c "SELECT count(*) FROM unnest(ARRAY['rag_app', 'rag_pipeline', 'rag_batch']) AS r, unnest(ARRAY['knowledge_assertion', 'ontology_relation_type', 'department']) AS t WHERE has_table_privilege(r, 'public.' || t, 'DELETE')")" = 0
-test "$(columns user_account rag_pipeline SELECT)" = access_end_date,email,employee_no,login_id,status,user_id
+test "$(columns user_account rag_pipeline SELECT)" = access_end_date,dept_code,email,employee_no,extra_depts,login_id,role,status,user_id
 test "$(psql_fixture -c "SELECT has_any_column_privilege('rag_pipeline', 'public.ontology_relation_type', 'INSERT, UPDATE') OR has_any_column_privilege('rag_pipeline', 'public.department', 'INSERT, UPDATE')")" = f
 
 # 2. Constraints, the unique pair, the trigger and the guard, seen by the service roles.
@@ -97,6 +97,13 @@ BEGIN
     -- A pair taken back leaves room for a new one.
     UPDATE public.knowledge_assertion SET status = 'revoked' WHERE subject_key = 'k-a';
     INSERT INTO public.knowledge_assertion (relation_type, subject_key, subject_name, object_key, object_name, source_doc_id, source_type, status) VALUES ('conflictsWith', 'k-a', 'k-a', 'k-b', 'k-b', 'k-a', 'manual', 'approved');
+    -- feature_permissions keeps edit_settings (all scope only) and view_uploads (including dept scopes).
+    IF NOT public.fn_check_setting_feature_permissions('{"rules": [{"who": {"roles": ["ADMIN"]}, "scope": "all", "actions": ["edit_settings", "view_uploads", "review_knowledge", "manage_departments"]}]}'::jsonb)
+       OR NOT public.fn_check_setting_feature_permissions('{"rules": [{"who": {"roles": ["DEPT_ADMIN"]}, "scope": "own_dept", "actions": ["view_uploads", "review_knowledge"]}]}'::jsonb)
+       OR NOT public.fn_check_setting_feature_permissions('{"rules": [{"who": {"roles": ["DEPT_ADMIN"]}, "scope": ["HR"], "actions": ["view_uploads"]}]}'::jsonb)
+       OR public.fn_check_setting_feature_permissions('{"rules": [{"who": {"roles": ["DEPT_ADMIN"]}, "scope": "own_dept", "actions": ["edit_settings"]}]}'::jsonb) THEN
+        RAISE EXCEPTION 'contract 20261231_05: feature_permissions check mismatch';
+    END IF;
 END;
 $contract$;
 ROLLBACK;

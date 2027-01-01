@@ -15,6 +15,7 @@ from rag_shared.policy_settings import DEFAULTS, PIPE_KEYS, read_policies, rejec
 from rag_shared.policy_settings.builder_limits import BuilderLimits
 from rag_shared.policy_settings.document_permissions import DocumentPermissions
 from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
+from rag_shared.policy_settings.feature_permissions import FeaturePermissions
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.policy_settings.roles import RolesPolicy
@@ -61,6 +62,7 @@ class PipeSettingsSnapshot:
     document_permissions: DocumentPermissions = DEFAULTS["document_permissions"]
     roles: RolesPolicy = DEFAULTS["roles"]
     builder_limits: BuilderLimits = DEFAULTS["builder_limits"]
+    feature_permissions: FeaturePermissions = DEFAULTS["feature_permissions"]
 
 
 async def load_pipe_snapshot(conn, *, current: PipeSettingsSnapshot | None = None) -> PipeSettingsSnapshot:

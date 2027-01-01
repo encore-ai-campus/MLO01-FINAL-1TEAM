@@ -18,17 +18,8 @@ from urllib.parse import quote, unquote
 
 from rag_pipeline.storage.folder_files import File, copy, entries, file_hash, look, look_twice
 from rag_pipeline.storage.ports import (
-    NO_VERSION,
-    Feature,
-    OpenedVersion,
-    Storage,
-    StorageAccessError,
-    StorageDamagedError,
-    StorageError,
-    StorageNotFoundError,
-    StorageRequestError,
-    StorageTransientError,
-    StoredVersion,
+    NO_VERSION, Feature, OpenedVersion, Storage, StorageAccessError, StorageDamagedError,
+    StorageError, StorageNotFoundError, StorageRequestError, StorageTransientError, StoredVersion,
 )
 
 MARKER = ".rag-store"
@@ -317,7 +308,9 @@ class FolderStorage(Storage):
         folder, _, name = version.key.rpartition("/")  # `scan` 이 알려 준 이름. 쓰다 만 것은 점으로 시작함
         if name in ("", ".", ".."):
             raise StorageRequestError(f"Not a storage key: {version.key!r}", cause_name="ValueError")
-        return (self._path(folder) if folder else self.root) / name
+        parent = self._path(folder) if folder else self.root
+        self._look_again(parent)
+        return parent / name
 
     # --- 이름과 오류 ------------------------------------------------------------------------------------------
     def _path(self, key: str) -> Path:

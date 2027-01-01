@@ -67,7 +67,7 @@ WHERE status = 'rejected' AND task_type = $1 AND (target_id = $2 OR starts_with(
 """
 # 같은 대상으로 대기 중인 LLM 후보와 그 출처 문서의 지금 열람 값(A급이거나 현행 판이 없으면 비어 있음)
 PENDING_SQL = """
-SELECT t.target_id, t.payload_json::text, d.security_level, d.allowed_depts
+SELECT t.target_id, t.payload_json::text, d.security_level, d.allowed_depts, d.doc_type
 FROM review_task t LEFT JOIN document d ON d.doc_id = t.payload_json ->> 'source_doc_id' AND d.current_version_id IS NOT NULL AND {derivable}
 WHERE t.status = 'pending' AND t.target_type = {target_type} AND t.task_type = {task_type} AND (t.target_id = {target} OR starts_with(t.target_id, {target} || ' #'))
 """
@@ -174,7 +174,8 @@ class Judge:
                           "knowledge_pack": doc["knowledge_pack"], "security_level": level, "allowed_depts": depts}, self.rules.limits)
         ConceptCreateRequest.model_validate(values)
         self.taken |= {term_key(t) for t in _terms(values)}
-        scope = CandidateScope(status=None, security_level=level, allowed_depts=depts, source_doc_id=doc["doc_id"], source_security_level=level, source_allowed_depts=depts)
+        scope = CandidateScope(status=None, security_level=level, allowed_depts=depts, source_doc_id=doc["doc_id"],
+                               source_security_level=level, source_allowed_depts=depts, source_doc_type=doc["doc_type"])
         key = candidate_key(term, dept_key(depts) if department_only(level) else None)
         return Candidate(TASK_TYPES[0], key, self._payload("create", values, scope))
 

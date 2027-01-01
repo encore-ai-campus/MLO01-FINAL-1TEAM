@@ -4,12 +4,13 @@
 어디까지 봤는지는 `offboarding_purge` 에 적고, 끊기거나 시간이 다 되면 다음 실행이 그 자리에서 이어서 함.
 출력과 로그에는 건수와 문서 번호만. 계정 번호 · 이메일 · 사번은 없음.
 """
+import asyncio
 import logging
 import time
 from argparse import ArgumentParser, ArgumentTypeError
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from datetime import time as clock_time
 from uuid import UUID
 
@@ -17,16 +18,16 @@ from rag_pipeline.convert.errors import Limits
 from rag_pipeline.convert.process import Reading
 from rag_pipeline.jobs import JobConfigError, check_or_config_error, job_config, job_setting
 from rag_pipeline.offboarding import accounts
-from rag_pipeline.offboarding.account_values import Targets, Values, count_documents, read_values
+from rag_pipeline.offboarding.account_values import Targets, Values, count_documents, read_values, still_eligible
 from rag_pipeline.offboarding.accounts import Chosen, Rule, account_number, choose
 from rag_pipeline.offboarding.embedding import Embedding
 from rag_pipeline.offboarding.items import items_again
-from rag_pipeline.offboarding.places import Places
+from rag_pipeline.offboarding.places import UNMARK_SQL, UNREMOVE_SQL, Places
 from rag_pipeline.offboarding.values import Finder
 from rag_pipeline.offboarding.walk import Person, Run, Stop
 from rag_pipeline.storage import build_archive_store, build_original_remover, build_original_store
 from rag_shared import audit
-from rag_shared.account_state import is_usable
+from rag_shared.account_state import is_usable, lock_accounts, lock_offboarding_users
 from rag_shared.audit import last_account_events
 from rag_shared.current_version import KST
 from rag_shared.offboarding import Leave
@@ -36,6 +37,7 @@ from rag_shared.text_reading.client import scan_reader
 log = logging.getLogger(__name__)
 
 LONGEST_S = 6600.0  # 새벽 묶음의 나머지가 이만큼까지 기다림(batch_dags/schedule.py 의 FIRST)
+STOP_BEFORE, START_AFTER = timedelta(minutes=10), timedelta(minutes=30)
 NIGHTLY, BY_HAND = "offboarding", "offboarding: account picked by hand"  # 감사의 사유 글
 READY_SQL = """
 SELECT to_regclass('public.offboarding_purge') IS NOT NULL
@@ -76,6 +78,16 @@ class _Order:
         return Targets(leaves, self.policy.reasons, self.policy.min_digits)
 
 
+def time_left(now: datetime, nightly_at: clock_time) -> float:
+    """이번 실행이 쓸 수 있는 초."""
+    local = now.astimezone(KST)
+    bundles = [datetime.combine(local + timedelta(days=day), nightly_at, KST) for day in (-1, 0, 1)]
+    if any(at - STOP_BEFORE <= local < at + START_AFTER for at in bundles):
+        raise JobConfigError(f"새벽 묶음({nightly_at:%H:%M})의 10분 앞부터 30분 뒤까지는 시작하지 않습니다")
+    return min(LONGEST_S, *((at - STOP_BEFORE - local).total_seconds() for at in bundles if at > local))
+
+
+
 async def _enabled_since(conn, order: _Order) -> datetime:
     """설정이 켜진 것을 처음 본 때. 꺼져 있으면 비움."""
     started = await conn.fetchval(accounts.STARTED_SQL, accounts.CHECKPOINT)
@@ -101,10 +113,9 @@ async def _pick(conn, order: _Order) -> Chosen:
     return Chosen(dict.fromkeys(order.picked, Leave(order.now, by_hand=True)))
 
 
-async def _choose(conn, order: _Order, enabled_since: datetime) -> Chosen:
+async def _choose(conn, order: _Order, rule: Rule) -> Chosen:
     if order.picked or order.by:
         return await _pick(conn, order)
-    rule = Rule.of(order.policy, order.since or enabled_since, order.now)
     records = {row["user_id"]: row for row in await conn.fetch(accounts.RECORDS_SQL)}
     events = await last_account_events(conn, min([rule.since, *(row["deactivated_at"] for row in records.values())]))
     return choose(records, events, await _statuses(conn, {*records, *(event.user_id for event in events)}), rule)
@@ -166,12 +177,80 @@ async def _open_places(conn, order: _Order, targets: Targets, values: Values) ->
     limits = Limits(formats.max_pages, formats.timeout_seconds, memory_bytes=cfg.convert_memory_mb << 20)
 
     async def unchanged() -> None:
-        if await read_values(conn, targets) != values:
+        if not await still_eligible(conn, targets, values):
             log.warning("대상 계정이나 그 값을 쓰는 사람이 바뀌어 멈춤", extra={"event": "offboarding.accounts_changed"})
             raise Stop
 
     return Places(conn, Finder(values.all), build_original_store(cfg), build_archive_store(cfg), build_original_remover(cfg), limits, order.reading,
                   Embedding(conn, cfg), unchanged, BY_HAND if order.picked else NIGHTLY, order.dry_run)
+
+
+_REACTIVATED_REMOVALS_SQL = """
+SELECT p.user_id, i.intake_id, i.doc_lineage_key, i.object_version_id
+FROM offboarding_purge p, unnest(p.removed_originals) AS r(intake_id)
+JOIN document_intake i ON i.intake_id = r.intake_id
+WHERE p.user_id = ANY($1::uuid[]) AND i.object_version_id IS NOT NULL
+"""
+
+
+async def _has_original(store, row, timeout_s: float) -> bool:
+    async with asyncio.timeout(timeout_s):
+        return await asyncio.to_thread(store.has_version, row["doc_lineage_key"], row["object_version_id"])
+
+
+async def _present_intakes(store, rows, timeout_s: float) -> list[UUID]:
+    return [row["intake_id"] for row in rows if await _has_original(store, row, timeout_s)]
+
+
+async def _no_originals(_user: UUID) -> list[UUID]:
+    return []
+
+
+async def _reconcile_user(conn, user: UUID, present_intakes: Collection[UUID], rule: Rule) -> None:
+    async with conn.transaction():
+        await lock_accounts(conn)
+        status = await conn.fetchval("SELECT status FROM user_account WHERE user_id = $1", user)
+        record = await conn.fetchrow(accounts.RECORDS_SQL + " WHERE user_id = $1", user)
+        since = min(rule.since, record["deactivated_at"]) if record else rule.since
+        events = await last_account_events(conn, since, [user])
+        fresh_rule = Rule(await job_setting(conn, "offboarding_purge"), rule.since, rule.today)
+        if accounts.is_target(record, events[0] if events else None, status, fresh_rule):
+            return
+        for intake_id in present_intakes:
+            await conn.execute(UNREMOVE_SQL, [user], intake_id)
+            await conn.execute(UNMARK_SQL, intake_id)
+        await conn.execute(accounts.STATE_SQL, [user], accounts.REACTIVATED)
+
+
+async def _reconcile_locked(conn, user: UUID, rule: Rule, check_present) -> None:
+    async with lock_offboarding_users(conn, [user]):
+        present = await check_present(user)
+        await _reconcile_user(conn, user, present, rule)
+
+
+async def _reconcile_with_store(conn, users: Collection[UUID], rows, rule: Rule) -> None:
+    by_user: dict[UUID, list] = {}
+    for row in rows:
+        by_user.setdefault(row["user_id"], []).append(row)
+    cfg = job_config()
+    store = build_original_store(cfg)
+    try:
+        for user in users:
+            await _reconcile_locked(conn, user, rule, lambda u: _present_intakes(store, by_user.get(u, ()), cfg.s3_io_timeout_s))
+    finally:
+        store.close()
+
+
+async def _reconcile_reactivated(conn, users: Collection[UUID], rule: Rule) -> None:
+    """중단 뒤 대상에서 빠진 계정의 원본 삭제 표시가 실제 저장소와 어긋나면 되돌리고 상태를 갱신함."""
+    if not users:
+        return
+    rows = await conn.fetch(_REACTIVATED_REMOVALS_SQL, list(users))
+    if not rows:
+        for user in users:
+            await _reconcile_locked(conn, user, rule, _no_originals)
+        return
+    await _reconcile_with_store(conn, users, rows, rule)
 
 
 async def purge_offboarded(conn, tally, **asked) -> None:
@@ -180,9 +259,11 @@ async def purge_offboarded(conn, tally, **asked) -> None:
         raise JobConfigError("증분 20261227_11 · 20261229_01 과 user_account 의 칸 읽기 권한(rag-v2.4.31.prepare.sql)이 있어야 합니다")
     policy, now = await job_setting(conn, "offboarding_purge"), await conn.fetchval("SELECT now()")
     order = _Order(policy, now, asked["since"], asked["account"] or (), asked["by"], asked["dry_run"])
-    chosen = await _choose(conn, order, await _enabled_since(conn, order))
+    enabled_since = await _enabled_since(conn, order)
+    rule = Rule.of(order.policy, order.since or enabled_since, order.now)
+    chosen = await _choose(conn, order, rule)
     if not order.dry_run:  # 꺼 둔 동안에도: 되살아난 것을 놓치면 감사가 떼어진 뒤에 다시 고르게 됨
-        await conn.execute(accounts.STATE_SQL, chosen.back, accounts.REACTIVATED)
+        await _reconcile_reactivated(conn, chosen.back, rule)
     if not policy.enabled and not order.dry_run:
         if order.picked:
             raise JobConfigError("퇴사자 폐기(offboarding_purge)가 꺼져 있습니다")
@@ -246,9 +327,8 @@ async def _walk(run: Run, values: Values) -> None:
     _notice(run.places.partly_read, "partly_read", "메모 · 머리글처럼 글로 바꾸지 못했거나 그림에서 읽어 틀릴 수 있는 부분이 있는 원본 %d개. 그 부분은 찾지 못함")
     _notice(run.gone, "gone", "저장소에 없다고 적혀 있어 읽지 못한 원본 %d개. 옛 저장소나 백업에 남아 있으면 사람이 지워야 함")
     _notice(run.unsure, "unsure_total", "줄이 나뉘어 남의 이메일일 수도 있어 지우지 않은 판과 접수 %d개. 사람이 확인해야 함(offboarding/README.md)")
-    if run.places.dry_run:
+    if run.places.dry_run or not ended:
         return
-    whole = values.whole if ended else ()
-    done = [user for user, person in run.people.items() if user in whole and not person.left]
+    done = [user for user, person in run.people.items() if user in values.whole and not person.left]
     await run.conn.execute(accounts.FINISH_SQL, done, accounts.DONE)
     await run.conn.execute(accounts.FINISH_SQL, [user for user in run.people if user not in done], accounts.OPEN)

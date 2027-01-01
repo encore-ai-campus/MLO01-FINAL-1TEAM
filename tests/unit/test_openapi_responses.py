@@ -526,6 +526,10 @@ def test_job_view_fields_are_in_the_order_job_view_sends():
     assert list(JobView.model_fields) == list(Job("j", "u", "D", None, None, None).view())
 
 
+def test_the_answer_503_says_the_record_could_not_be_kept():
+    assert "답변 기록을 남기지 못함" in API["paths"]["/api/v1/qa/answers"]["post"]["responses"]["503"]["description"]
+
+
 def test_unit_requests_fail_when_a_response_is_not_in_openapi():
     """검사 고리가 꺼지면 이 시험이 실패: 문서에서 401 을 지우고 401 을 받으면 요청 도우미가 AssertionError."""
     app = create_api_app()

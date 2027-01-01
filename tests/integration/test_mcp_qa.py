@@ -35,7 +35,7 @@ QA = "/api/v1/qa/answers"
 QUESTION = {"question": "출장비 정산 기준을 알려 주세요"}
 
 
-def test_sdk_qa_matches_rest_acl_laws_citations_and_egress(test_dsn, app_settings, monkeypatch):
+def test_sdk_qa_matches_rest_acl_laws_citations_and_egress(test_dsn, app_settings, monkeypatch, caplog):
     monkeypatch.setenv("LLM_BASE_URL", "http://provider.invalid/v1")
     monkeypatch.setenv("LLM_MODEL", "synthetic-qa")
     monkeypatch.setenv("LLM_TRANSFER_POLICY_FILE", "")
@@ -154,6 +154,13 @@ def test_sdk_qa_matches_rest_acl_laws_citations_and_egress(test_dsn, app_setting
                 failed, local = await parity(args, "fallback_excerpts")
                 assert await recorded((failed, local)) == ("remote", {"T-FIN": (True, True)})  # 나간 뒤 거절됨
                 assert failed["status"]["reason_codes"] == ["LLM_UNAVAILABLE"] and len(generated) == 4
+
+                with monkeypatch.context() as patch:  # 기록을 못 쓰면 두 접점 모두 답변 대신 같은 오류
+                    patch.setattr("rag_api.qa.trail.AnswerTrail.run", lambda self, versions: {})
+                    error(await client.call_tool(QA_TOOL, args), "SERVICE_UNAVAILABLE")
+                    lost = await rest.post(QA, json=args, headers=auth_headers("fin"))
+                    assert lost.status_code == 503 and set(lost.json()) == {"error"}
+                    assert [r.code for r in caplog.records if getattr(r, "event", None) == "audit.write_failed"] == ["CheckViolationError"] * 2
 
                 with monkeypatch.context() as patch:
                     patch.setattr(service, "answer", AsyncMock(side_effect=asyncpg.PostgresConnectionError("synthetic diagnostic")))

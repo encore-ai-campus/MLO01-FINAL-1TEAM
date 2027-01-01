@@ -139,7 +139,7 @@ def test_omitted_page_size_follows_the_running_setting(app, monkeypatch, path, n
     seen = []
 
     async def listed(*args, **_):
-        seen.append(next(arg.limit for arg in args if hasattr(arg, "limit")))
+        seen.append(next(getattr(arg, "body", arg).limit for arg in args if hasattr(getattr(arg, "body", arg), "limit")))
         raise RuntimeError("여기까지만")
     for module, attr in ((review, "list_feedback"), (ontology_candidates, "list_candidates"), (requests, "mine"), (view, "list_logs"),
                          (public, "run_search")):

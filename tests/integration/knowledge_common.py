@@ -24,7 +24,7 @@ from rag_shared.auth_context import get_auth_context
 from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.tokenize import load_dictionary
 from readers import default_reader
-from integration_common import apply_increment
+from integration_common import apply_increment, intake_basis
 
 # 이름 → (역할, 주 부서, 겸직)
 PEOPLE = {"company_admin": ("COMPANY_ADMIN", "COMMON", ()), "admin": ("ADMIN", "COMMON", ()), "hr": ("DEPT_MANAGER", "HR", ()), "fin": ("DEPT_MANAGER", "FIN", ()),
@@ -73,14 +73,15 @@ class World:
         ctx = _ctx(uid(name), role, dept, extra=extra).model_copy(update={"granted_depts": list(self.lent.get(name, ()))})
         return default_reader(ctx).reads
 
-    async def queue(self, doc_id, *, uploader="admin", review=False, **changes) -> str:
+    async def queue(self, doc_id, *, uploader="company_admin", review=False, **changes) -> str:
         self.used[doc_id] = values = self.used.get(doc_id, {}) | changes
         data = text_of(doc_id, **values).encode()
         job = Job(str(uuid4()), str(uid(uploader)), doc_id, f"s3://raw/{doc_id}.md", None, hashlib.sha256(data).hexdigest(), str(uuid4()), trace_id="adm-" + "0" * 32,
                   requires_review=review)
+        basis = await intake_basis(self.owner, job.uploader, doc_id)
         async with PgIntake(self.pipe).upload_session(job.job_id) as session:
             await session.reserve(job.job_id, doc_id, uploader=job.uploader, new_doc=False, trace_id=job.trace_id,
-                                  reservation=Reservation(job.intake_id, "official_policy", job.warnings, requires_review=review, uploader_view=self.view_of(uploader)))
+                                  reservation=Reservation(job.intake_id, "official_policy", job.warnings, requires_review=review, uploader_view=self.view_of(uploader), **basis))
             await session.prepare_put(job.job_id, job.sha256, len(data))
             ref = self.files.put(doc_id, data, intake_id=job.intake_id, uploaded_by=job.uploader)
             job.object_uri, job.object_version = ref.uri, ref.version_id
@@ -129,7 +130,7 @@ class World:
         """재시작 없이 바뀐 설정."""
         self.app.state.settings_snapshot = settings_snapshot(departments=self.app.state.settings_snapshot.departments, qa_departments=self.app.state.settings_snapshot.qa_departments, **policies)
 
-    async def register(self, *doc_ids, actor="admin", **body) -> str:
+    async def register(self, *doc_ids, actor="company_admin", **body) -> str:
         status, out = await self.call(actor, "POST", CONFLICTS, {"doc_ids": list(doc_ids), **body})
         assert status == 201, out
         return out["conflict_id"]

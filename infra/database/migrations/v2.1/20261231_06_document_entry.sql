@@ -37,8 +37,10 @@ BEGIN
         SELECT FROM pg_catalog.pg_class WHERE oid = 'public.system_setting'::regclass AND relowner = current_user::regrole
     ) OR NOT EXISTS (
         SELECT FROM pg_catalog.pg_class WHERE oid = 'public.document_version'::regclass AND relowner = current_user::regrole
+    ) OR NOT EXISTS (
+        SELECT FROM pg_catalog.pg_class WHERE oid = 'public.department'::regclass AND relowner = current_user::regrole
     ) THEN
-        RAISE EXCEPTION 'The document entry checks require public.system_setting and public.document_version to be owned by the migration role';
+        RAISE EXCEPTION 'The document entry checks require public.system_setting, public.document_version and public.department to be owned by the migration role';
     END IF;
 END;
 $document_entry_contract$;

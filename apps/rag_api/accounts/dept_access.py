@@ -3,18 +3,19 @@
 한시 열람은 그 부서의 B급까지만 연다(판정은 `rag_shared.policy.document_view`). 줄은 지우지 않고 거둔 때와 거둔 사람을 적는다.
 겸직은 역할에 따라 A급까지 연다. 그런 바꾸기를 누가 하는지는 틀이 본다. 일반 직원과 인사팀장의 겸직은 막지 않는다(12-27 사용자, 25차 39 · 40줄과 다름).
 """
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
+from dataclasses import replace
 from datetime import date
 from typing import Any
 from uuid import UUID, uuid4
 
 from rag_api.accounts.contracts import AccountItem, DeptGrantRequest, ExtraDeptsRequest
-from rag_api.accounts.frame import Asked, Edit, Locked, change, check_active, check_may, check_other, invalid
+from rag_api.accounts.frame import Asked, Edit, Locked, change, check_active, check_may, check_other, invalid, maybe_managed
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.documents_admin import OptionalReasonRequest
 from rag_api.documents.admin.common import _conflict
 from rag_api.settings.departments import active_codes
-from rag_shared.account_state import kept_grant
+from rag_shared.account_state import kept_grant, lock_auto_classify
 from rag_shared.current_version import today_kst
 from rag_shared.policy import ADMIN
 from rag_shared.policy_settings import read_policy
@@ -42,16 +43,29 @@ def _not_for_the_administrator(locked: Locked) -> None:
 
 async def _check_real(conn, field: str, codes: list[str]) -> None:
     """있고 폐지되지 않은 업무 부서만. 전사 공통은 부서가 아님(서비스 기획서 v2.0 106줄)."""
+    if not codes:
+        return
+    await lock_auto_classify(conn)
     active = await active_codes(conn, codes)
     for code in codes:
         if code not in active or code == COMMON_DEPT:
             raise invalid(field, f"'{code}' 은(는) 열 수 있는 부서가 아닙니다.")
 
 
+async def _check_not_hold_dept(conn, depts: Collection[str]) -> None:
+    if not depts:
+        return
+    await lock_auto_classify(conn)
+    hold = (await read_policy(conn, "auto_classify")).hold_dept
+    if hold and hold in depts:
+        raise _conflict("HOLD_DEPT", "자동 분류 보류 부서에는 권한을 부여할 수 없습니다.")
+
+
 # --- 한시 열람 ---------------------------------------------------------------------------------------------------
 async def _days(conn, body: DeptGrantRequest) -> tuple[date, date]:
-    first, last = body.valid_from or today_kst(), body.valid_until
-    if first < today_kst():  # 열려 있지 않던 날을 열렸던 것으로 남기지 않게
+    today = today_kst()
+    first, last = body.valid_from or today, body.valid_until
+    if first < today:  # 열려 있지 않던 날을 열렸던 것으로 남기지 않게
         raise invalid("valid_from", "오늘이나 그 뒤여야 합니다.")
     if last < first:
         raise invalid("valid_until", "시작하는 날보다 앞설 수 없습니다.")
@@ -72,6 +86,7 @@ async def _granting(locked: Locked, body: DeptGrantRequest) -> Edit:
     check_other(locked)
     _not_for_the_administrator(locked)
     await _check_real(locked.conn, "dept_code", [body.dept_code])
+    await _check_not_hold_dept(locked.conn, [body.dept_code])
     first, last = await _days(locked.conn, body)
     own = body.dept_code in (locked.row["dept_code"], *locked.row["extra_depts"])
     if own or await locked.conn.fetchval(OVERLAPS_SQL, locked.row["user_id"], body.dept_code, first, last):
@@ -98,8 +113,9 @@ async def _revoking(locked: Locked, grant_id: UUID) -> Edit | None:
     return Edit(REVOKE_SQL, (grant_id, locked.actor), "role_dept_change", _audited("revoke", grant_id, grant))
 
 
-async def revoke_dept(asked: Asked, grant_id: UUID, body: OptionalReasonRequest) -> AccountItem:
-    return await change(asked, body.reason, {"op": "revoke", "grant_id": str(grant_id)}, lambda locked: _revoking(locked, grant_id))
+async def revoke_dept(asked: Asked, grant_id: UUID, body: OptionalReasonRequest, managed_pool: Any = None) -> AccountItem:
+    async with maybe_managed(managed_pool) as mconn:
+        return await change(replace(asked, managed_conn=mconn), body.reason, {"op": "revoke", "grant_id": str(grant_id)}, lambda locked: _revoking(locked, grant_id))
 
 
 # --- 겸직 -------------------------------------------------------------------------------------------------------
@@ -118,6 +134,7 @@ async def _extra_depts(locked: Locked, body: ExtraDeptsRequest) -> Edit | None:
     if new and not locked.row["usable"]:  # 남이 종료일을 늦출 때 모르고 함께 열지 않게
         raise _conflict("ACCOUNT_EXPIRED", "이용 종료일이 지난 계정에는 겸직을 더할 수 없습니다. 종료일을 먼저 늦춰 주세요.")
     await _check_real(locked.conn, "add", new)
+    await _check_not_hold_dept(locked.conn, new)
     after = [code for code in before if code not in body.remove] + new
     if after == before:
         return None
@@ -127,5 +144,6 @@ async def _extra_depts(locked: Locked, body: ExtraDeptsRequest) -> Edit | None:
     return Edit(EXTRA_SQL, (after, locked.actor, lent), "role_dept_change", detail)
 
 
-async def set_extra_depts(asked: Asked, body: ExtraDeptsRequest) -> AccountItem:
-    return await change(asked, body.reason, {"add": body.add, "remove": body.remove}, lambda locked: _extra_depts(locked, body))
+async def set_extra_depts(asked: Asked, body: ExtraDeptsRequest, managed_pool: Any = None) -> AccountItem:
+    async with maybe_managed(managed_pool) as mconn:
+        return await change(replace(asked, managed_conn=mconn), body.reason, {"add": body.add, "remove": body.remove}, lambda locked: _extra_depts(locked, body))

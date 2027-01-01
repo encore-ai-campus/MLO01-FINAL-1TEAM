@@ -9,6 +9,7 @@
   잠금을 놓음(10초 · 30초 · 1분 · 5분 뒤, 넘으면 `TEMP:RETRY_EXHAUSTED:<코드>`). 정책 값이 틀리면 마지막으로 통과한 값으로 처리하고,
   그 값도 없으면 `TEMP:SETTING_INVALID` 로 횟수를 쓰지 않고 마지막 간격마다 다시 봄(설정을 고치면 처리됨). 쓸 서버가 죽은 것을
   알면(`server_check`) 보내지 않고 `TEMP:*_DOWN` 으로 기다림. 횟수는 처음 한 번만 오르고, 서버가 살아나면 바로(늦어도 마지막 간격 뒤) 다시 함.
+- 검수: 접수할 때나 게시 트랜잭션에서 한 번이라도 검수 대상이면 검수 대기(`review_again`). 올린 사람을 보고 정하고 형식은 가리지 않음.
 
 실행: `python -m rag_pipeline.worker`(상주 프로세스 하나, 동시 수는 `WORKER_CONCURRENCY`). `ingest` · `restore` · `delete` 를 맡습니다.
 """
@@ -20,7 +21,7 @@ import re
 import socket
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -55,6 +56,7 @@ from rag_pipeline.reservation_locks import JOB_LOCK, LOCK_SESSION, advisory_lock
 from rag_pipeline.embedding_slots import batches, embedding_slot, load_embedder
 from rag_pipeline.index_dictionary import lock_dictionary
 from rag_pipeline.index_profile import settle
+from rag_pipeline.review_again import review_is_on
 from rag_pipeline.storage import (
     ArchiveStore,
     OriginalStore,
@@ -121,7 +123,8 @@ FOR UPDATE OF j SKIP LOCKED LIMIT 1"""
 JOB_SQL = """
 SELECT j.job_id, j.doc_lineage_key, j.attempt_count, j.trace_id, i.intake_id, i.object_uri, i.object_version_id, i.file_hash, i.uploaded_by, i.created_at AS accepted_at,
        coalesce(i.requires_review, FALSE) AS requires_review, i.source_format, i.source_type, i.via, i.warnings,
-       j.job_type, j.doc_id, j.target_version_id, j.restore_payload, j.accepted_security_level, j.accepted_allowed_depts
+       j.job_type, j.doc_id, j.target_version_id, j.restore_payload, j.accepted_security_level, j.accepted_allowed_depts,
+       j.accepted_role, j.accepted_doc_type
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id WHERE j.job_id = $1"""  # 접수 기록이 없으면 OPS:INTAKE_MISSING
 
 class PlanChanged(Exception):
@@ -144,7 +147,7 @@ class Claimed:
     doc_id: str | None = None
     target_version_id: uuid.UUID | None = None
     restore_payload: str | None = None  # 되돌리기의 요청. 올린 작업이면 올린 사람이 볼 수 있던 범위(`uploader_view`)
-    requires_review: bool = False
+    requires_review: bool = False  # 접수할 때의 판정. 게시 직전에 검수가 켜져 있으면 참으로 바꿈
     from_builder: bool = False  # 사규 빌더의 발행
     from_batch: bool = False  # 이관 명령
     import_notices: tuple[str, ...] = ()  # 이관 명령이 접수에 적은, 검수하는 사람이 볼 까닭
@@ -156,6 +159,8 @@ class Claimed:
     outcome: str | None = None  # 끝냈으면 그 결과(지표). 다시 시도로 돌리면 비움
     published: bool = False
     accepted_scope: dict[str, Any] | None = None  # 접수 때 확정한 열람 범위(작업 행, 20261220_01). 배포 전에 예약된 작업은 None
+    accepted_role: str | None = None  # 접수 때 올린 사람의 역할과, 새 판이면 그때 문서의 종류(작업 행, 20261227_06)
+    accepted_doc_type: str | None = None
 
     def uploader_view(self) -> Viewer | None:
         """접수한 때 올린 사람이 볼 수 있던 범위. 적지 않은 옛 접수면 None."""
@@ -237,6 +242,7 @@ class Worker:
     poll_s: float | None = None
     plan_retries: int | None = None
     retry_delays_s: tuple[int | float, ...] | None = None
+    s3_io_timeout_s: float | None = None
     archive_io_timeout_s: float | None = None
     convert_memory_bytes: int | None = None
     servers: JobServers = field(default_factory=JobServers)  # 기대는 서버의 상태. main 이 한 프로세스의 워커들에 같은 것을 넘김
@@ -284,7 +290,8 @@ class Worker:
                                        accepted_at=r["accepted_at"],
                                        accepted_scope=None if r["accepted_security_level"] is None else {
                                            "security_level": r["accepted_security_level"],
-                                           "allowed_depts": list(r["accepted_allowed_depts"])})
+                                           "allowed_depts": list(r["accepted_allowed_depts"])},
+                                       accepted_role=r["accepted_role"], accepted_doc_type=r["accepted_doc_type"])
             except BaseException:
                 await self._unlock(conn, held)
                 raise
@@ -478,6 +485,8 @@ class Worker:
     # --- ⑤ 게시 ----------------------------------------------------------------------------------------------
     async def _publish(self, conn, job: Claimed, p: Processed, planned: State | None, vectors, order: Sequence[str]) -> None:
         await lock_dictionary(conn)
+        if p.branch.kind in ("new_doc", "version_up") and await review_is_on(conn, job, p.meta, planned and asdict(planned)):
+            job.requires_review, p = True, _for_review(p)
         meta, doc_id = p.meta, p.meta["doc_id"]
         pending = p.branch.kind == "stage_pending"
         review = _review(job, p)
@@ -490,7 +499,6 @@ class Worker:
             raise PlanChanged
         if planned is not None and meta["dept_owner"] != doc["dept_owner"]:  # 경계 계약 1.2: 소관 부서는 관리 화면만
             return await self._finish(conn, job, "failed", "DATA:DEPT_OWNER_CHANGED", None)
-        # shortcut: 검수 없이 게시할 판도 문서의 종류 · 등급이 접수 뒤에 바뀌었는지는 다시 보지 않음, 문서 보기 규칙을 옮길 때(2c) 접수 때의 종류를 작업에 적어 견줌
         if _widened_since_intake(doc, job.accepted_scope):  # 접수 뒤 열람 범위가 넓어짐: 기존 판 그대로, 문서 ACL 도 되돌리지 않음
             return await self._finish(conn, job, "failed", "DATA:ACL_CHANGED", None)
         if await self._superseded(conn, job, order):
@@ -522,7 +530,7 @@ class Worker:
             return
         await refresh_flags(conn, doc_id)
         await point_to_version(conn, vid, head, this_quarter)
-        await link_replaced(conn, head, job.trace_id)
+        await link_replaced(conn, head, doc, job.trace_id)
         await self._edges(conn, head, vid, doc)
         await self._finish(conn, job, "done", None, vid)
         job.published = True
@@ -699,6 +707,7 @@ async def main() -> None:
                                               archive_store=archive_store, graph_sync=graph_sync,
                                               poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
                                               retry_delays_s=cfg.worker_retry_delays_s,
+                                              s3_io_timeout_s=cfg.s3_io_timeout_s,
                                               archive_io_timeout_s=cfg.archive_io_timeout_s,
                                               convert_memory_bytes=cfg.convert_memory_mb << 20, text_reader=text_reader, servers=servers, model=Model.of(cfg), closed_gate=closed_gate,
                                               conflict_weights=conflict_weights, last_policy=last_policy).loop(cfg.database_url, stop)

@@ -1,6 +1,7 @@
 -- Undo 20261226_04. First store system_setting answer_record with mode off and keep that row: without it the API goes back to
--- recording every answer. Then run this, then remove the calls from the API. Do not remove the action from AUDIT_ACTIONS or the
--- digest from db_contract_v24.py: qa_answer audits already written stay in the audit log for its whole retention.
+-- recording every answer and refuses each one (503), because the record cannot be written. Then run this, then remove
+-- the calls from the API. Do not remove the action from AUDIT_ACTIONS or the digest from db_contract_v24.py: qa_answer
+-- audits already written stay in the audit log for its whole retention.
 -- The records in answer_run and answer_pending are deleted. answer_feedback.trace_id stays and is simply not filled any more.
 -- Stops while 20261231_07 or 20261231_11 is in place: applying 20261226_04 again would bring its older checks back while the history still has them, and
 -- every record and audit of a newer application would be refused.

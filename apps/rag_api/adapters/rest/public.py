@@ -3,6 +3,7 @@ from typing import Annotated, Any, get_args
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
+from rag_api.accounts.people import can_change_roles
 from rag_api.adapters.qa import run_qa
 from rag_api.adapters.rest.deps import (
     Active,
@@ -29,6 +30,7 @@ from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse
 from rag_api.documents import service as documents
 from rag_api.documents.compare import compare
 from rag_api.feedback import service as feedback
+from rag_api.knowledge_engine.ports import ArchiveQuery
 from rag_api.settings import ojt
 from rag_api.settings.display import request_display
 from rag_api.settings.snapshot import request_departments
@@ -41,7 +43,6 @@ from rag_shared.errors import ACCOUNT_403, CLOSED_403, AccountClosed, error_resp
 from rag_shared.policy.features import FEATURES
 from rag_shared.policy.permission import Action, granted, permitted
 from rag_shared.policy_settings import request_policy, request_reader, role_policy
-from rag_shared.policy_settings.account_permissions import changes_any
 from rag_shared.policy_settings.document_permissions import ManageAction
 from rag_shared.source_check import CHUNK_ID_MAX, DOC_VERSION_MAX
 from rag_shared.workflow_policy import capabilities_for
@@ -65,6 +66,9 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
     manage = granted(who, request_policy(request, "document_permissions").rules)
     mine = request_features(request, ctx)
     roles = role_policy(request)
+    can_change = active and await can_change_roles(
+        getattr(request.app.state, "pool", None), ctx, roles, request_policy(request, "account_permissions")
+    )
     return {
         "departments": dict(request_departments(request) or {}),
         "account_dept": ctx.dept_code if active else None,
@@ -78,7 +82,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
             name for name in get_args(ManageAction) if permitted(manage, Action(name))],  # 한 문서라도 할 수 있는 관리 행위(메뉴)
             "features": [name for name in FEATURES if mine.may(name)],  # 관리 화면의 메뉴. 경로의 문(`require_feature`)과 같은 판정
             "can_open_review_tasks": any(job.rules for job in inbox_jobs(request, ctx)),  # 할 일 목록 메뉴
-            "can_change_roles": active and changes_any(ctx, roles, request_policy(request, "account_permissions"))},  # 역할 바꾸기 메뉴
+            "can_change_roles": can_change},  # 역할 바꾸기 메뉴
         "request_limits": request_policy(request, "request_limits").model_dump(include=UI_LIMITS),
         "upload_formats": request_policy(request, "upload_formats").model_dump(include={"allowed"}),
         "capture": {"available": active and capture_open(request), "max_bytes": request_policy(request, "capture").max_bytes},
@@ -104,8 +108,10 @@ async def search_archive(body: ArchiveSearchRequest, request: Request,
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "archive", tid)
     body = body.model_copy(update={"query": without_pii(body.query, pii_policy(request), tid)})
-    return await request.app.state.archive.search(body, request_reader(request, ctx), tid,
-                                                   tuning=request_policy(request, "search_tuning"))
+    return await request.app.state.archive.search(
+        ArchiveQuery(body, tid, tuning=request_policy(request, "search_tuning")),
+        request_reader(request, ctx),
+    )
 
 
 @router.get("/ojt/questions", summary="OJT 추천 질문 보기",
@@ -128,7 +134,8 @@ async def get_ojt_questions(request: Request, response: Response, ctx: Ctx) -> O
 @router.post("/qa/answers", summary="AI OJT 답변 받기",
              responses=error_responses({401: None, 403: ACCOUNT_403,
                                         413: None, 422: "VALIDATION_FAILED: 질문 입력 형식 또는 요청 스키마의 제한을 위반함",
-                                        429: None, 500: None, 503: None}))
+                                        429: None, 500: None,
+                                        503: "SERVICE_UNAVAILABLE: DB 장애 등으로 답할 수 없거나 답변 기록을 남기지 못함(답변 본문은 오지 않음)"}))
 async def qa_answers(body: QARequest, request: Request, ctx: Active) -> QAResponse:
     """승인된 계정(ACTIVE)만(약속서 03B 1절)."""
     return await run_qa(request, ctx, body, trace_id(request))
@@ -138,7 +145,8 @@ async def qa_answers(body: QARequest, request: Request, ctx: Active) -> QARespon
              responses=error_responses({
                  400: ("VALIDATION_FAILED: 신고 입력에 저장할 수 없는 개인정보가 있음(회사가 신고 입력을 보기로 했을 때만. 기본은 보지 않음)", FeedbackValidationError),
                  401: None, 403: ACCOUNT_403,
-                 413: None, 422: None, 429: None, 500: None, 503: None}))
+                 413: None, 422: None, 429: None, 500: None,
+                 503: "SERVICE_UNAVAILABLE: DB 장애 또는 답변 기록과 잇지 못함(신고는 남지 않음, 다시 보내면 됨)"}))
 async def post_feedback(body: FeedbackRequest, request: Request,
                         ctx: Annotated[AuthContext, Depends(require_feedback_user)]) -> FeedbackAccepted:
     tid = trace_id(request)
@@ -173,7 +181,12 @@ async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: D
                                 request_reader(request, ctx), tid, ip=client_ip(request))
 
 
+def _no_store(response: Response) -> None:
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+
+
 @router.get("/documents/{doc_id}/compare", summary="지난 판과 현행 판 비교",
+            dependencies=[Depends(_no_store)],
             responses={
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                 **error_responses({
@@ -183,10 +196,9 @@ async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: D
                     422: "VALIDATION_FAILED: doc_version 이 없거나 지금 현행인 판임",
                     429: None, 500: None, 503: None}),
             })
-async def compare_document(request: Request, response: Response, ctx: Ctx, doc_id: DocIdPath,
+async def compare_document(request: Request, ctx: Ctx, doc_id: DocIdPath,
                            doc_version: Annotated[PgText, Query(min_length=1, max_length=DOC_VERSION_MAX)]) -> DocumentComparison:
     """고른 지난 판이 지금 현행 판과 달라진 줄. 원문 보기로 열 수 있는 판만 견줍니다."""
-    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "document", tid)
     visit = documents.Visit(request.app.state.pool, request_reader(request, ctx), request_display(request), tid, client_ip(request), today_kst())

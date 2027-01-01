@@ -33,5 +33,5 @@ admin_router.include_router(ontology_requests_router)  # 1.0 밖 부서 관리�
 admin_router.include_router(knowledge_router)  # 1.0 밖 지식 관계와 규정 충돌 쌍
 admin_router.include_router(departments_router)  # 1.0 밖 부서 관리
 admin_router.include_router(tasks_router)  # 1.0 밖 할 일의 답
-admin_router.include_router(accounts_router)  # 1.0 밖 계정 찾기와 바꾸기 4경로(빼기 쉽게 이 두 줄)
+admin_router.include_router(accounts_router)  # 1.0 밖 계정 찾기와 바꾸기 8경로(빼기 쉽게 이 두 줄)
 admin_router.include_router(admin_review_tasks.router)  # 1.0 밖 할 일 목록 1경로

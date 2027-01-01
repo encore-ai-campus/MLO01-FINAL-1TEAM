@@ -27,7 +27,7 @@ def test_only_what_nobody_can_answer_any_more_is_closed():
                 await w.publish(f"F-{n}", dept="FIN", body=body.replace("평일", ["평일", "주말", "야간"][n]), allowed=allowed)
                 await w.publish(f"H-{n}", dept="HR", body=TEN.replace("평일", ["평일", "주말", "야간"][n]), allowed=("HR",) if n == 2 else ("ALL_EMP",))
             opened = await w.tasks("version_pair")
-            assert opened and await night(w) == 0 and len(await listed(w)) == len(opened)  # 답할 수 있는 것은 그대로
+            assert opened and await night(w) == 0 and len(await listed(w, "company_admin")) == len(opened)  # 답할 수 있는 것은 그대로
             before = set(await pending(w))
             await w.publish("H-0", body=meal("12,000원"))  # 적힌 판이 지난 판이 됨
             gone = {t for t in before if "H-0" in t or await w.owner.fetchval("SELECT payload_json::text LIKE '%H-0%' FROM review_task WHERE target_id = $1", t)}

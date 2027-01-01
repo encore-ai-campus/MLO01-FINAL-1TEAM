@@ -6,6 +6,7 @@
 바뀐 것은 그 사람의 다음 요청부터 듣고, 로그인을 끊는 것은 계정이 꺼질 때 로그인 모듈의 트리거가 한다.
 """
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -20,7 +21,7 @@ from rag_api.documents.admin.common import _conflict
 from rag_api.settings.account_lock import current_actor, lock_accounts
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
-from rag_shared.account_state import staying
+from rag_shared.account_state import LockCheck, check_temporarily_locked, lock_login_user, staying
 from rag_shared.audit import last_account_events
 from rag_shared.policy_settings import read_policy
 from rag_shared.policy_settings.account_permissions import ACTIONS, CHANGE_ROLE, DEACTIVATE, GRANT_DEPT, NOBODY, REACTIVATE, SET_END_DATE, SET_EXTRA_DEPTS, SOLE_HOLDERS, AccountAction, Reach, reach
@@ -52,6 +53,17 @@ class Asked:
     target: UUID
     action: AccountAction
     caller: Caller
+    managed_conn: Any = None
+
+
+@asynccontextmanager
+async def maybe_managed(managed_pool: Any):
+    """관리 풀 연결은 `lock_accounts` 보다 먼저 확보해 `managed_accounts` 와 획득 순서를 통일."""
+    if managed_pool is not None:
+        async with managed_pool.acquire() as mconn:
+            yield mconn
+        return
+    yield None
 
 
 @dataclass(frozen=True)
@@ -115,6 +127,7 @@ async def _reach_now(conn, ctx: AuthContext, roles: RolesPolicy) -> Reach:
 
 async def _lock_and_read(conn, asked: Asked, reason: str | None) -> Locked:
     await lock_accounts(conn)
+    await lock_login_user(conn, asked.target)
     roles = await read_policy(conn, "roles")
     may = await _reach_now(conn, asked.caller.ctx, roles)
     if not may.take(asked.action):
@@ -166,7 +179,8 @@ async def _change_locked(conn, asked: Asked, judge: Judge, reason: str | None) -
     edit, row = await judge(locked), locked.row
     if edit is not None:
         row = await _write(locked, asked, edit)
-    [item] = await Display(locked.actor, locked.may, locked.roles).items(conn, [row])
+    lock_check = await check_temporarily_locked(conn, [row["user_id"]], asked.managed_conn) if row["status"] == "inactive" else LockCheck()
+    [item] = await Display(locked.actor, locked.may, locked.roles, lock_check).items(conn, [row])
     return item
 
 

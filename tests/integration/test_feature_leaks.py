@@ -228,9 +228,10 @@ def test_a_candidate_is_shown_only_to_who_may_see_it_now_and_when_it_was_asked(m
             values = {"concept_id": "CON-LLM", "canonical_term": "법무말", "description": "법무팀만 볼 뜻", "security_level": "B"}
             tasks = [await owner.fetchval("INSERT INTO review_task (task_type, target_type, target_id, payload_json) VALUES ('ontology_candidate', 'concept', $1, $2::jsonb) RETURNING task_id::text", f"말{n}",
                                           json.dumps({"op": "create", "origin": "llm", "source_doc_id": "V-LGL-B", "values": values} | more, ensure_ascii=False)) for n, more in enumerate(({"scope": scope}, {}))]
-            await send("admin", "PATCH", "/admin/v1/documents/V-LGL-B/acl", security_level="C", allowed_depts=["ALL_EMP"])
-            assert [(await seen(task), await seen(task, "admin")) for task in tasks] == [(False, True)] * 2
-            r = await client.post(f"{candidates}/{tasks[1]}/approve", headers={"x-actor": "admin"}, json={})
+            await send("company_admin", "PATCH", "/admin/v1/documents/V-LGL-B/acl", security_level="C", allowed_depts=["ALL_EMP"])
+            assert [(await seen(task), await seen(task, "company_admin")) for task in tasks] == [(False, True)] * 2
+            assert not await seen(tasks[0], "admin")
+            r = await client.post(f"{candidates}/{tasks[1]}/approve", headers={"x-actor": "company_admin"}, json={})
             assert (r.status_code, r.json()["error"]["detail"]["reason"]) == (409, "CANDIDATE_INVALID")  # 계약에 맞지 않는 줄은 반려로 닫음
             await later.drain()
     asyncio.run(run())

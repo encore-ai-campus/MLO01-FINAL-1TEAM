@@ -31,7 +31,7 @@ from test_embed_egress import (EMBED_URL, HISTORY_SCOPE, PREV_MARK, QUESTION_SCO
 from test_engine import FakePorts, row
 from test_external_llm import config as ext_config, response as ext_response, with_transport
 from test_qa import (
-    FIN, REAL_TAGS, RULES, SETTINGS, TODAY, AuditPool, FakeEngine, assert_inert, chunk, conflict, result, user,
+    FIN, REAL_TAGS, RULES, SETTINGS, TODAY, FakeEngine, assert_inert, chunk, conflict, result, user,
 )
 
 REAL_TAGS_MULTITURN = [
@@ -55,18 +55,10 @@ def _stats(monkeypatch):
 HISTORY, PII = DEFAULTS["qa_history"], DEFAULTS["input_pii_policy"].model_copy(update={"questions": "mask"})  # 질문을 가리는 회사
 
 
-def _ask(engine, llm=None, ctx=FIN, *, pool=None, pii_policy=PII, history_policy=HISTORY, trail=None, **req):
-    async def go():
-        try:
-            return await service.answer(
-                engine, llm, RULES, dataclasses.replace(SETTINGS, pii_policy=pii_policy, history=history_policy),
-                QARequest(**req), default_reader(ctx), "qa-mt-test", TODAY,
-                pool=pool or AuditPool(), ip="127.0.0.1", trail=trail,
-            )
-        finally:
-            from rag_api.audit.later import drain
-            await drain()
-    return asyncio.run(go())
+def _ask(engine, llm=None, ctx=FIN, *, trail=None, pii_policy=PII, history_policy=HISTORY, **req):
+    return asyncio.run(service.answer(
+        engine, llm, RULES, dataclasses.replace(SETTINGS, pii_policy=pii_policy, history=history_policy),
+        QARequest(**req), default_reader(ctx), "qa-mt-test", TODAY, trail=trail or AnswerTrail()))
 
 
 def _turn(role: str, content: str) -> ConversationTurn:
@@ -266,16 +258,16 @@ def test_08_turn2_unauthorized_and_grade_a_zero_leak():
     """시나리오 8: Turn 2 비권한/A급 doc_ids 요청 시 즉시 차단 + Rewrite 0회 호출 + 감사 기록."""
     engine = FakeEngine(result([chunk("A")]), visible=set(), hidden={"HR-SECRET": "A"})
     llm = FakeLLM(rewrite_reply={"standalone_query": "should-not-run", "is_followup": True})
-    pool = AuditPool()
+    trail = AnswerTrail()
     r = _ask(
-        engine, llm, pool=pool,
+        engine, llm, trail=trail,
         question="그럼 급여 기준은?",
         doc_ids=["HR-SECRET"],
         history=[_turn("user", "연차 규정은?")],
     )
     assert r.result == "insufficient_evidence"
     assert len(llm.rewrite_calls) == 0 and len(llm.calls) == 0 and len(engine.queries) == 0
-    assert len(pool.rows) == 1 and "grade_a_denied" in str(pool.rows[0])
+    assert [d["reason"] for d in trail.denied] == ["grade_a_denied"]
 
 
 def test_09_external_rewrite_strips_assistant_turns():

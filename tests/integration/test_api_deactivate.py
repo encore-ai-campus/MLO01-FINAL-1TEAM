@@ -12,7 +12,7 @@ from jobs_common import caller
 from roles_common import add, audits, put, two_apps, uid
 from test_account_end_date import every_way
 from test_api_account_ends import back, day, end, found, people
-from test_api_accounts import MADE, RULES, code, only
+from test_api_accounts import GIVEN_BACK, MADE, RULES, code, only
 from test_company_view_rules import PEOPLE, both_apps
 from test_jobs_accounts import _Of, chosen, night
 
@@ -35,12 +35,12 @@ def test_the_next_request_is_stopped_everywhere_and_the_login_ends(monkeypatch):
             who = PEOPLE["emp_fin"].user_id
             await owner.execute("INSERT INTO upmutok_auth.session (user_id, token_hash, expires_at) VALUES ($1, decode(repeat('ab', 32), 'hex'), now() + interval '1 hour')", who)
             assert (403, "ACCOUNT_INACTIVE") not in await every_way(client, intake, "emp_fin")
-            status, body = await close(client, "admin", who, reason="메일로 비밀번호가 새었음")
+            status, body = await close(client, "company_admin", who, reason="메일로 비밀번호가 새었음")
             assert (status, body["status"], body["access_end_date"], body["personal_data_removal_on"]) == (200, "INACTIVE", None, None)
             assert await every_way(client, intake, "emp_fin") == {(403, "ACCOUNT_INACTIVE")}
             assert await owner.fetchval("SELECT revoked_at IS NOT NULL AND token_hash IS NULL FROM upmutok_auth.session")
             [line] = await audits(owner, "deactivate")
-            assert line == {"actor": PEOPLE["admin"].user_id, "target": who, "reason": "security", "note": "메일로 비밀번호가 새었음", "trace_id": line["trace_id"]}
+            assert line == {"actor": PEOPLE["company_admin"].user_id, "target": who, "reason": "security", "note": "메일로 비밀번호가 새었음", "trace_id": line["trace_id"]}
     asyncio.run(run())
 
 
@@ -76,7 +76,7 @@ def test_who_closes_whom_follows_the_sentences(monkeypatch, rules):
 def test_what_is_refused_and_why(monkeypatch):
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await only(owner, client)
+            await only(owner, client, account_permissions=GIVEN_BACK)
             await people(owner, ("company_admin", "company_admin"), ("admin", "admin"), ("staff", "employee"))
             await add(owner, "waits", "employee", status="pending")
             assert code(*await close(client, "company_admin", "company_admin")) == code(*await close(client, "admin", "admin")) == "OWN_ACCOUNT"
@@ -142,17 +142,17 @@ def test_from_closing_through_a_corrected_cause_to_the_purge(monkeypatch, capsys
             await people(owner, ("company_admin", "company_admin"), ("admin", "admin"), *((name, "employee") for name in names))
             for name, cause in zip(names, ("security", "on_leave", "resigned", "resigned", "on_leave", None, "resigned"), strict=True):
                 if cause:
-                    assert (await close(client, "admin", name, cause))[0] == 200
-            assert (await end(client, "admin", "expired-then-leave", day(-1)))[0] == 200
+                    assert (await close(client, "company_admin", name, cause))[0] == 200
+            assert (await end(client, "company_admin", "expired-then-leave", day(-1)))[0] == 200
             await night(owner, caller(db, monkeypatch, capsys), done=1)  # 실제 rag_batch. 이미 꺼진 계정은 건드리지 않음
             await owner.execute("UPDATE auth_audit_log SET created_at = created_at - interval '10 days' WHERE action = 'deactivate'")
             for name, cause in (("quit-then-leave", "on_leave"), ("leave-then-quit", "resigned"), ("expired-then-leave", "on_leave")):
                 for _ in range(2):  # 같은 까닭을 다시 보내면 200 이고 감사는 없음
-                    status, body = await close(client, "admin", name, cause, reason="까닭을 고침")
+                    status, body = await close(client, "company_admin", name, cause, reason="까닭을 고침")
                     assert (status, body["status"]) == (200, "INACTIVE")
-            assert (await back(client, "admin", "back"))[0] == 200
+            assert (await back(client, "company_admin", "back"))[0] == 200
             assert len(await audits(owner, "deactivate")) == len(names) + 3
-            shown = {name: item["personal_data_removal_on"] for name, item in (await found(client, "admin", status="INACTIVE")).items()}
+            shown = {name: item["personal_data_removal_on"] for name, item in (await found(client, "company_admin", status="INACTIVE")).items()}
             assert shown == {**dict.fromkeys(names[:-1]), "quit": day(21), "leave-then-quit": day(31)}
 
             def at(days: int) -> datetime:

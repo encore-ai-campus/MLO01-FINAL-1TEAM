@@ -6,7 +6,7 @@ import uuid
 import asyncpg
 import pytest
 from fakes_pack import add_vectors, concept, document, write_pack
-from integration_common import keep_process_dictionary
+from integration_common import intake_basis, keep_process_dictionary
 from jobs_common import caller
 from storage_fakes import MemoryOriginalStore, prepare_folder
 from swap_common import NEW, OLD, EmbedServer, Swap, add_version, fill, vector_of
@@ -56,9 +56,10 @@ class Bench:
     async def upload(self, text: str, doc_id: str = DOC) -> Job:
         data, intake = text.encode(), PgIntake(self.pool)
         job = Job(str(uuid.uuid4()), str(FIN), doc_id, "", None, hashlib.sha256(data).hexdigest(), str(uuid.uuid4()), trace_id="adm-swap")
+        basis = await intake_basis(self.pool, job.uploader, doc_id)
         async with intake.upload_session(job.job_id) as session:
             await session.reserve(job.job_id, doc_id, uploader=job.uploader, new_doc=False, trace_id=job.trace_id,
-                                  reservation=Reservation(job.intake_id, "official_policy", []))
+                                  reservation=Reservation(job.intake_id, "official_policy", [], **basis))
             await session.prepare_put(job.job_id, job.sha256, len(data))
             ref = self.store.put(doc_id, data, intake_id=job.intake_id, uploaded_by=job.uploader)
             job.object_uri, job.object_version = ref.uri, ref.version_id
@@ -96,8 +97,9 @@ def test_uploads_and_rollbacks_wait_and_then_get_the_vectors_of_the_model_in_use
     async def go(bench):
         swap = bench.swap
         await bench.upload(article("첫째 판"))
+        assert await bench.drain(OLD) == 1
         await bench.upload(article("둘째 판"))
-        assert await bench.drain(OLD) == 2
+        assert await bench.drain(OLD) == 1
         await swap.begin()
         waiting = await bench.upload(article("교체 중에 올린 판"))  # 접수는 계속 받음
         assert await bench.drain(OLD) == 0

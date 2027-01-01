@@ -22,6 +22,7 @@ from rag_api.knowledge.candidate_lines import documents_of
 from rag_api.knowledge.tasks import read_tasks, seen_sql
 from rag_api.settings.ontology_candidates import find_candidates, shown_candidate
 from rag_shared.knowledge_tasks import CONFLICT_PAIR, VERSION_PAIR
+from rag_shared.policy.document_view import can_view
 from rag_shared.policy.features import Features
 from rag_shared.policy.permission import Action, decide
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy, FeedbackState
@@ -33,7 +34,7 @@ from rag_shared.version_header import HEAD_CHARS, split_header
 class ReviewTask(BaseModel):
     kind: str  # `SOURCES` 의 이름
     task_id: UUID  # 신고면 신고 번호, 할 일 줄이 없는 옛 대기 판이면 판 번호
-    title: str
+    title: str | None
     dept_owner: str | None  # 신고와, 소관이 서로 다른 두 문서의 할 일은 없음
     reason: str | None  # 문서는 검수 사유, 신고는 신고 종류, 나머지는 그 할 일이 생긴 까닭
     doc_id: str | None = None
@@ -63,8 +64,9 @@ class Inbox:
 Reader = Callable[[Any, Inbox, str], Awaitable[list[ReviewTask]]]
 
 
-def _document_task(kind: str, row: Mapping[str, Any]) -> ReviewTask:
-    return ReviewTask(kind=kind, task_id=row["task_id"], title=row["title"], dept_owner=row["dept_owner"], reason=row["reason"],
+def _document_task(kind: str, row: Mapping[str, Any], inbox: Inbox) -> ReviewTask:
+    title = row["title"] if can_view(inbox.who.reader.view, row) else None
+    return ReviewTask(kind=kind, task_id=row["task_id"], title=title, dept_owner=row["dept_owner"], reason=row["reason"],
                       doc_id=row["doc_id"], version_id=row["version_id"], via=row.get("via"), created_at=_to_kst(row["created_at"]))
 
 
@@ -72,14 +74,14 @@ async def waiting_versions(conn, inbox: Inbox, kind: str) -> list[ReviewTask]:
     """문서 관리의 검수 목록(`view=review`)에 나오는 것과 같은 문서."""
     sql, args = render(WAITING_VERSIONS_SQL, scope=manageable_docs(inbox.who, review=True), head=HEAD_CHARS)
     rows = await conn.fetch(sql, *args)
-    return [_document_task(kind, row) for row in rows if reviewable(inbox.who, row, row, split_header(row["head"])[0])]
+    return [_document_task(kind, row, inbox) for row in rows if reviewable(inbox.who, row, row, split_header(row["head"])[0])]
 
 
 async def overdue_documents(conn, inbox: Inbox, kind: str) -> list[ReviewTask]:
     """점검을 끝낼 수 있는 사람(확인하거나 내릴 수 있는 사람)에게."""
     sql, args = render(OVERDUE_DOCS_SQL, scope=manageable_docs(inbox.who, review=False))
     rows = await conn.fetch(sql, *args)
-    return [_document_task(kind, row) for row in rows if any(decide(inbox.who.manage, action, row).allowed for action in (Action.VERIFY, Action.UNPUBLISH))]
+    return [_document_task(kind, row, inbox) for row in rows if any(decide(inbox.who.manage, action, row).allowed for action in (Action.VERIFY, Action.UNPUBLISH))]
 
 
 def _term(payload: Mapping[str, Any], target_id: str) -> str:
@@ -92,7 +94,7 @@ async def candidates(conn, inbox: Inbox, kind: str) -> list[ReviewTask]:
         return []
     rows = await find_candidates(conn, inbox.who.reader, Sql("AND t.status = 'pending' AND t.task_type = $?", (kind,)), Sql(""))
     return [ReviewTask(kind=kind, task_id=row["task_id"], title=_term(row["payload"], row["target_id"]), dept_owner=row["target_dept_owner"],
-                       reason=row["reason"], created_at=row["created_at"]) for row in map(shown_candidate, rows)]
+                       reason=row["reason"], created_at=row["created_at"]) for row in (shown_candidate(r, inbox.who.reader) for r in rows)]
 
 
 async def reports(conn, inbox: Inbox, kind: str) -> list[ReviewTask]:

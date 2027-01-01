@@ -143,7 +143,7 @@ class DocumentFlags(BaseModel):
 
 class AdminDocument(BaseModel):
     doc_id: str
-    title: str
+    title: str | None
     doc_type: DocTypeOut
     dept_owner: str
     security_level: SecurityLevel

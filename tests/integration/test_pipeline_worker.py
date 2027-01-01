@@ -12,9 +12,9 @@ import asyncpg
 import httpx
 import openai
 import pytest
-from company_rules import ADMIN_PUBLISHES
+from company_rules import ADMIN_PUBLISHES, MANAGER_PUBLISHES
 from integration_accounts import LOGIN
-from integration_common import FakeEmbedder
+from integration_common import FakeEmbedder, intake_basis
 from fakes import real_tokenizer_path
 from openapi_check import check, sse_items
 from requester import headers, install, requester
@@ -87,8 +87,20 @@ def _own_rows(test_dsn):
         finally:
             await conn.close()
     asyncio.run(sql("DELETE FROM pipeline_job"))
+    async def set_policy():
+        conn = await asyncpg.connect(test_dsn)
+        try:
+            await conn.execute(
+                "INSERT INTO system_setting (setting_key, setting_value) VALUES ('upload_review_permissions', $1::jsonb)"
+                " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value",
+                MANAGER_PUBLISHES.model_dump_json(),
+            )
+        finally:
+            await conn.close()
+    asyncio.run(set_policy())
     yield
-    asyncio.run(sql("DELETE FROM pipeline_job", "DELETE FROM knowledge_assertion WHERE source_doc_id LIKE $1",
+    asyncio.run(sql("DELETE FROM system_setting WHERE setting_key = 'upload_review_permissions'",
+                    "DELETE FROM pipeline_job", "DELETE FROM knowledge_assertion WHERE source_doc_id LIKE $1",
                     "DELETE FROM pipeline_job_result WHERE doc_lineage_key LIKE $1", "DELETE FROM document WHERE doc_id LIKE $1",
                     "DELETE FROM document_intake WHERE doc_lineage_key LIKE $1"))
 
@@ -101,9 +113,10 @@ async def upload(pool, store: MemoryOriginalStore, text: str, doc_id: str, *, is
               trace_id="adm-w", requires_review=is_batch)
     if is_batch:
         job.intake_id = str(uuid.uuid5(uuid.NAMESPACE_URL, job.job_id))
+    basis = await intake_basis(pool, uploader, doc_id)
     async with intake.upload_session(job.job_id) as session:
         await session.reserve(job.job_id, doc_id, uploader=uploader, new_doc=False, trace_id="adm-w",
-                              reservation=Reservation(job.intake_id, "official_policy", job.warnings, requires_review=is_batch))
+                              reservation=Reservation(job.intake_id, "official_policy", job.warnings, requires_review=is_batch, **basis))
         await session.prepare_put(job.job_id, job.sha256, len(data))
         ref = store.put(doc_id, data, intake_id=job.intake_id, uploaded_by=uploader)
         job.object_uri, job.object_version = ref.uri, ref.version_id

@@ -20,6 +20,8 @@ AUDITS = "SELECT count(*) FROM auth_audit_log"
 async def labeled(conn, client, *candidates, kind="error_report"):
     """재무 사람이 받은 답변에 온 신고. 후보를 정해 둠."""
     await apply_increment(conn, "20261221_01_rag_app_feedback_ontology_update")
+    await conn.execute("INSERT INTO user_account (login_id, name, email, requested_dept_code, dept_code, extra_depts, role, status)"
+                       " VALUES ('chief', '전사관리', 'chief@example.invalid', 'COMMON', 'COMMON', '{}', 'company_admin', 'active') ON CONFLICT (login_id) DO NOTHING")
     trace_id = (await ask(client))["trace_id"]
     await drain()
     await conn.execute("UPDATE answer_run SET run = jsonb_set(run, '{attempts,0,candidates}', $2::jsonb) WHERE trace_id = $1", trace_id,
@@ -28,7 +30,7 @@ async def labeled(conn, client, *candidates, kind="error_report"):
 
 
 def reviewer(client, feedback_id, who="fin"):
-    path, sent = f"/admin/v1/feedback/{feedback_id}", headers(LOGIN[who])
+    path, sent = f"/admin/v1/feedback/{feedback_id}", headers(LOGIN.get(who, who))
 
     async def patch(status=200, **body):
         response = await client.patch(path, headers=sent, json=body)
@@ -86,7 +88,7 @@ def test_a_chunk_the_reviewer_cannot_open_is_never_told(app_account):
     async def run(client, conn):
         feedback_id = await labeled(conn, client, HR, FIN, GONE)
         patch, get = reviewer(client, feedback_id)
-        wide, see_all = reviewer(client, feedback_id, "admin")
+        wide, see_all = reviewer(client, feedback_id, "chief")
         assert [c["chunk_id"] for c in (await get())["candidates"]] == [FIN] and [c["chunk_id"] for c in (await see_all())["candidates"]] == [HR, FIN]
         answers = [await patch(422, evidence_label="partial", useful_chunk_ids=[FIN, other]) for other in (HR, GONE, "T-ALL::v1.0::c001", "없는 번호")]
         assert len({json.dumps(a["error"] | {"trace_id": None}, sort_keys=True) for a in answers}) == 1 and HR not in json.dumps(answers)
@@ -141,7 +143,7 @@ def test_none_of_them_speaks_only_of_what_was_shown(app_account, other, prepare)
             assert (await patch(evidence_label="insufficient", useful_chunk_ids=[]))["useful_chunk_ids"] == [] == (await get())["useful_chunk_ids"]
             assert json.loads(await taught()) == [None, None]
             if prepare is None:  # 모두 본 검수자의 같은 말
-                wide, _ = reviewer(client, feedback_id, "admin")
+                wide, _ = reviewer(client, feedback_id, "chief")
                 await wide(useful_chunk_ids=[])
                 assert json.loads(await taught()) == [False, False]
             await patch(useful_chunk_ids=None)

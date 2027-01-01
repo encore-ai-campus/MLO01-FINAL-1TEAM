@@ -90,3 +90,13 @@ def test_the_time_stays_when_only_other_columns_of_a_version_change(status):
     before = [version("v", "pending_review", 1), version("v", status, 9, op="u")]
     after = state(before + [version("v", status, 20, op="u", pinned="sha")])
     assert after == state(before) | {"archive_pinned": True}
+
+
+def test_exact_second_timestamp_orders_before_fractional_seconds():
+    """Debezium 정각 초(`...Z`)와 소수점 시각(`....200000Z`)을 올바른 시간 순으로 비교함."""
+    inc = ("document_intake", "c", 1, 0, {"intake_id": "i-1", "via": "upload", "kind": "ingest",
+                                          "created_at": "2026-12-27T00:01:00Z", "trace_id": "t-1"})
+    res = ("pipeline_job_result", "c", 2, 0, {"job_id": "j-1", "outcome": "failed", "result_code": "DATA:X",
+                                              "finished_at": "2026-12-27T00:01:00.200000Z", "trace_id": "t-1"})
+    now = state([inc, res])
+    assert now["latest_stage"] == "finished" and now["updated_at"] == "2026-12-27T00:01:00.200000Z"

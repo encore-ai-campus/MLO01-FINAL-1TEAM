@@ -8,6 +8,7 @@ import httpcore
 import httpx
 import pytest
 from asgi_client import post
+from fakes import records_saved
 
 from rag_api.auth.context import get_auth_context
 from rag_api.main import create_app
@@ -202,6 +203,7 @@ def test_real_http_qa_preserves_acl_and_applies_full_egress_scope(provider, monk
         content = LLMAnswer(status="answered", answer=[{"text": "합성 답변", "citations": [a.chunk_id]}, *wrong])
         return response(provider, content.model_dump_json())
 
+    records_saved(monkeypatch)
     app = create_app(llm_approval=approve)
     client, seen = with_transport(config(provider), handler, app.state.llm_approval)
     app.state.active_pack, app.state.engine, app.state.llm, app.state.pool = "it_service", engine, client, None

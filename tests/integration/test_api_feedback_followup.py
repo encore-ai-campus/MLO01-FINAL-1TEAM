@@ -179,16 +179,16 @@ def test_detail_scope_evidence_and_denial_audit(clock):
                 evidence = {e["chunk_id"]: e for e in shown["evidence"]}
                 assert evidence[c_cur[0]] == {"chunk_id": c_cur[0], "visible": True, "doc_id": "FB-C", "doc_version": "v1.0",
                                               "is_current": True, "section_path": "fixture", "text": "synthetic evidence"}
-                assert evidence[b_hr[0]]["visible"] is True  # ADMIN 은 B급을 봄
+                assert evidence[b_hr[0]] == {"chunk_id": b_hr[0], "visible": False, "dept_owner": "HR", "dept_name": "인사·노무"}  # 기본값에서 FIN ADMIN 은 HR B급 못 봄(12-31 사용자)
                 assert evidence[gone[0]] | {"text": "?"} == {
                     "chunk_id": gone[0], "visible": True, "doc_id": "FB-C", "doc_version": "v0.8", "is_current": False,
                     "section_path": None, "text": "?"} and evidence[gone[0]]["text"] is None
                 for hidden in (a_hr[0], off[0], unreadable[0], "FB-C::v1.0::bad"):
                     assert evidence[hidden] == {"chunk_id": hidden, "visible": False}
                 await later.drain()
-                # 못 보는 문서마다 한 줄(A급 · 머리말 손상), 활성 팩 밖 · 모양 불일치는 감사 없음
-                assert [tuple(r) for r in await owner.fetch(DENIALS)] == [
-                    ("FB-A", "grade_a_denied", None), ("FB-C", "header_unreadable", "v0.9")]
+                # 못 보는 문서마다 한 줄(B급 · A급 · 머리말 손상), 활성 팩 밖 · 모양 불일치는 감사 없음
+                assert set(tuple(r) for r in await owner.fetch(DENIALS)) == {
+                    ("FB-B", "dept_forbidden", None), ("FB-A", "grade_a_denied", None), ("FB-C", "header_unreadable", "v0.9")}
 
                 api.ctx = user()  # FIN 부서 관리자
                 manager = await get(b_only)
@@ -202,12 +202,12 @@ def test_detail_scope_evidence_and_denial_audit(clock):
                     body = await get(missing, 404)
                     assert body["error"]["code"] == "NOT_FOUND"
                 api.ctx = user(role="ADMIN")
-                assert (await get(hr_only))["cited"][0]["doc_id"] == "FB-B"
+                assert (await get(hr_only))["cited"][0]["doc_id"] is None  # FIN ADMIN 은 HR 전용 FB-B 를 못 봄(12-31 사용자)
                 assert (await get(old, 404))["error"]["code"] == "NOT_FOUND"  # 붙은 분기 밖
                 await later.drain()
-                assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == before + 1  # 404 는 없고, 글을 본 인사 문서만
+                assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == before + 1  # FIN ADMIN 이 HR 전용 FB-B 를 열며 dept_forbidden 1건
                 views = await owner.fetch("SELECT detail_json->>'doc_id', detail_json->>'doc_version', detail_json->>'feedback_id' FROM auth_audit_log WHERE action = 'doc_view' AND detail_json->>'via' = 'feedback'")
-                assert sorted(tuple(r) for r in views) == sorted([("FB-B", "v1.0", mixed), ("FB-C", "v1.0", mixed), ("FB-C", "v1.0", b_only), ("FB-B", "v1.0", hr_only)])  # 글이 null 인 v0.8 은 없음
+                assert sorted(tuple(r) for r in views) == sorted([("FB-C", "v1.0", mixed), ("FB-C", "v1.0", b_only)])  # 글이 null 인 v0.8 · 거부된 FB-B 는 없음
                 assert (await client.get(BASE + "not-a-uuid")).status_code == 422
                 api.ctx = user(role="EMPLOYEE")
                 assert (await client.get(BASE + mixed)).json()["error"]["code"] == "ROLE_REQUIRED"
@@ -486,16 +486,16 @@ def test_a_report_after_moving_to_another_department(clock):
                             sent.json()["feedback_id"] in listed, denied)
 
                 b, a = [(*b_fin, "B")], [(*a_fin, "A")]
-                assert await seen(admin, [b_fin[0]], b) == ("답변 글", [True], [], True, [])
+                assert await seen(admin, [b_fin[0]], b) == ("답변 글", [False], ["FIN"], True, ["dept_forbidden"])  # HR ADMIN 도 FIN B급 인용은 가림, 답변은 B급 유지(결정 19)
                 assert await seen(fin, [b_fin[0]], b) == ("답변 글", [True], [], True, [])  # 소관 부서의 신고로 뜸
                 assert await seen(hr, [b_fin[0]], b) == ("없음", False)
                 assert await seen(hr, [hr_doc[0], b_fin[0]], b) == ("답변 글", [True, False], ["FIN"], True, ["dept_forbidden"])
                 assert await seen(admin, [a_fin[0]], a) == (None, [False], [None], True, ["grade_a_denied"])
                 assert (await seen(fin, [a_fin[0]], a))[:2] == ("답변 글", [True])
-                assert await seen(admin, [b_old[0]], [(*b_old, "B")]) == ("답변 글", [True], [], True, [])  # 답변이 보인 지난 판
-                assert await seen(admin, [b_old[0]], b) == (None, [], [], True, [])  # 답변이 보인 판과 다른 판을 적음
+                assert await seen(admin, [b_old[0]], [(*b_old, "B")]) == ("답변 글", [False], ["FIN"], True, ["dept_forbidden"])  # FIN B급 지난 판도 가림
+                assert await seen(admin, [b_old[0]], b) == (None, [], [], True, ["dept_forbidden"])  # 답변이 보인 판과 다른 판을 적음
                 assert await seen(admin, [hr_old[0]], [(*hr_doc, "B")]) == ("답변 글", [True], [], True, [])  # 답변이 보인 판이 빠졌지만 검수자는 읽을 수 있음
-                assert await seen(admin, [hr_doc[0]], [(*hr_doc, "B"), *b]) == ("답변 글", [True], [], True, [])
+                assert await seen(admin, [hr_doc[0]], [(*hr_doc, "B"), *b]) == ("답변 글", [True], [], True, ["dept_forbidden"])
                 assert await seen(hr, [hr_doc[0]], [(*hr_doc, "B"), *b]) == ("답변 글", [True], [], True, ["dept_forbidden"])  # 빠진 B급은 응답에 없고 감사에만
                 assert await seen(admin, [hr_doc[0]], [(*hr_doc, "B"), *a]) == (None, [True], [], True, ["grade_a_denied"])
                 assert await seen(admin, [hr_old[0]]) == ("답변 글", [True], [], True, [])

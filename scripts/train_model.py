@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from eval_versions import REPO, file_sha256, sha256
-from log_eval_to_mlflow import numbers, refuse_text
+from log_eval_to_mlflow import ADDRESS_KEY, REFERENCE_NOTE, TEXT_KEYS, Refused, is_text, numbers, snake
 from mlflow_rest import Run, Server, connect
 
 from rag_shared.current_version import KST
@@ -51,6 +51,20 @@ class Data(NamedTuple):
     sha256: str
 
 
+def refuse_text(value, where: str = "") -> None:
+    """글이나 주소 · 비밀 키가 들 수 있는 칸이나 값이 있으면 멈춤. 오류에는 자리만 적고 값은 적지 않음."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str) or snake(key) in TEXT_KEYS or ADDRESS_KEY.fullmatch(snake(key)) or is_text(key):
+                raise Refused(f"글이나 주소가 들 수 있는 칸이 있습니다({where or '맨 위'})")
+            refuse_text(item, f"{where}.{key}")
+    elif isinstance(value, list):
+        for item in value:
+            refuse_text(item, f"{where}[]")
+    elif isinstance(value, str) and value != REFERENCE_NOTE and is_text(value):
+        raise Refused(f"글이나 주소로 보이는 값이 있습니다({where})")
+
+
 def read_data(path: Path) -> Data:
     manifest = json.loads(path.read_text(encoding="utf-8"))
     missing = sorted({"slot", "file", "sha256", "grade_a", "trained_with", "versions"} - manifest.keys())
@@ -63,7 +77,11 @@ def read_data(path: Path) -> Data:
     file = path.with_name(Path(manifest["file"]).name)
     if file_sha256(file) != manifest["sha256"]:
         raise SystemExit(f"{file}: 설명서의 해시와 다릅니다")
-    refuse_text(manifest)
+    try:
+        refuse_text({k: v for k, v in manifest.items() if k != "file"})
+        refuse_text(manifest["file"], ".file")
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
     rows = _rows(file)
     if any(not isinstance(row.get("group"), int) for row in rows):
         raise SystemExit(f"{file}: 묶음 번호(group)가 없는 줄이 있습니다")

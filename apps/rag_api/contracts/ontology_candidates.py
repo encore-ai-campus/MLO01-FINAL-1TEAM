@@ -11,7 +11,6 @@ from rag_api.contracts.ontology import Concept
 from rag_shared.request_limits import page_size
 
 CandidateStatus = Literal["pending", "approved", "rejected"]
-
 CandidateLimit = page_size("concept_candidate_limit")
 
 

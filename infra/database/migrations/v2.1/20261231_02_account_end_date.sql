@@ -5,7 +5,7 @@
 -- 2. fn_deactivate_expired_accounts(): closes every approved account whose last day has passed and writes one audit row per account, both
 --    in one statement. Only rag_batch may call it; it still has no right to change an account by itself. The trigger of the login module
 --    ends the sessions of a closed account.
--- 3. rag_app reads and changes the column, rag_pipeline reads it: both refuse the requests of an account whose last day has passed.
+-- 3. rag_app reads and changes the column, rag_auth and rag_pipeline read it: all three refuse the requests of an account whose last day has passed.
 --    Nobody gains another column.
 --    rag_app also reads five columns of offboarding_purge (20261229_01): the screen names the day a person's data leaves the documents, and
 --    for an account picked by hand, or one whose audit row has left the database, only that table knows it. No other column, no write.
@@ -30,6 +30,7 @@ $account_end_contract$;
 ALTER TABLE public.user_account ADD COLUMN IF NOT EXISTS access_end_date DATE;
 COMMENT ON COLUMN public.user_account.access_end_date IS 'Last day the account may be used, until 23:59:59 in Asia/Seoul. NULL: no end.';
 GRANT SELECT (access_end_date), UPDATE (access_end_date) ON public.user_account TO rag_app;
+GRANT SELECT (access_end_date) ON public.user_account TO rag_auth;
 GRANT SELECT (access_end_date) ON public.user_account TO rag_pipeline;
 GRANT SELECT (user_id, deactivated_at, reason, by_hand, state) ON public.offboarding_purge TO rag_app;
 

@@ -28,9 +28,10 @@ def test_opening_a_pending_version_is_always_one_view_and_a_blocked_one_is_none(
                 call.rules([ADMIN_ALL])
                 assert await seen("fin", "R-C", "v1.2") == (200, [("doc_view", "review_diff", "B")])  # 엄한 쪽: 판
                 assert await seen("fin", "R-A-IN", "v1.2") == (200, [("doc_view", "review_diff", "A")])  # 엄한 쪽: 문서
-                assert await seen("admin", "R-SELF", "v1.0") == (200, [("doc_view", "review_diff", "B")])  # 판에 등급이 없으면 문서의 등급
-                assert await seen("admin", "R-A-OUT", "v1.2") == (200, [("doc_view", "review_diff", "A")])
-                assert await seen("admin", "R-BROKEN", "v1.0") == (200, [("doc_view", "review_diff", "A")])  # 못 읽는 머리말은 A 로
+                assert await seen("company_admin", "R-SELF", "v1.0") == (200, [("doc_view", "review_diff", "B")])  # 판에 등급이 없으면 문서의 등급
+                assert await seen("company_admin", "R-A-OUT", "v1.2") == (200, [("doc_view", "review_diff", "A")])
+                assert await seen("company_admin", "R-BROKEN", "v1.0") == (200, [("doc_view", "review_diff", "A")])  # 못 읽는 머리말은 A 로
+                assert await seen("admin", "R-A-OUT", "v1.2") == (404, [("acl_denied", "review", None)])  # 기본값에서 ADMIN 도 review_a 없음(12-31 사용자)
                 # 막히면 없음: 숨긴 문서(404)는 그 까닭 한 줄뿐, 이미 처리된 판(409), 검수하지 않는 사람 · 맡은 종류가 아닌 판(403)
                 assert await seen("fin", "R-A-OUT", "v1.2") == (404, [("acl_denied", "review", None)])
                 assert await seen("fin", "R-C", "v1.1") == (409, [])
@@ -81,8 +82,9 @@ def test_a_pending_header_longer_than_what_the_list_reads_is_answered_alike_ever
                     row = next((d for d in listed["body"]["documents"] if d["doc_id"] == "R-SELF"), None)
                     rejected = await call(actor, "POST", diff("R-SELF", "v1.0").replace("diff", "reject"), {"reason": "길이 시험"})
                     return row and row["pending"]["can_reject"], (await call(actor, "GET", diff("R-SELF", "v1.0")))["status"], rejected["status"]
-                assert await seen("admin") == (True, 200, 200)
+                assert await seen("admin") == (None, 404, 404)
                 assert await seen("fin") == (None, 404, 404)
+                assert await seen("company_admin") == (True, 200, 200)
             finally:
                 await conn.close()
 

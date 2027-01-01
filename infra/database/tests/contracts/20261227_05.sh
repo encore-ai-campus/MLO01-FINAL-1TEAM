@@ -8,6 +8,7 @@ catalog() {
     psql_fixture -c "SELECT proname, proowner, proacl, prosecdef, provolatile, proconfig, md5(prosrc) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\_%setting\_%' ORDER BY proname"
     psql_fixture -c "SELECT relname, relowner::regrole, relacl FROM pg_class WHERE oid IN ('public.system_setting'::regclass, 'public.user_account'::regclass, 'public.account_role'::regclass) ORDER BY 1"
     psql_fixture -c "SELECT role_id FROM public.account_role ORDER BY 1"
+    psql_fixture -c "SELECT attname, attacl FROM pg_attribute WHERE attrelid = 'public.user_account'::regclass AND attnum > 0 ORDER BY attname"
 }
 
 # 1. Five names; the foreign key instead of the fixed values; two validated CHECKs; only rag_app reads and adds names.
@@ -16,6 +17,8 @@ test "$(psql_fixture -c "SELECT string_agg(conname, ',' ORDER BY conname) FROM p
 test "$(psql_fixture -c "SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.system_setting'::regclass AND conname IN ('chk_system_setting_roles', 'chk_system_setting_account_permissions') AND convalidated")" = 2
 test "$(psql_fixture -c "SELECT string_agg(r || ':' || p, ',' ORDER BY r, p) FROM unnest(ARRAY['rag_app', 'rag_pipeline', 'rag_batch']) r, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) p WHERE has_table_privilege(r, 'public.account_role', p)")" = rag_app:INSERT,rag_app:SELECT
 test "$(psql_fixture -c "SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ('fn_setting_is_roles', 'fn_setting_is_who', 'fn_check_setting_admin_features', 'fn_check_setting_ontology_policy', 'fn_check_setting_roles', 'fn_check_setting_account_permissions') AND proowner = 'rag_db_migrator'::regrole AND provolatile = 'i' AND NOT prosecdef AND proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND has_function_privilege('rag_app', oid, 'EXECUTE') AND NOT has_function_privilege('rag_pipeline', oid, 'EXECUTE') AND NOT has_function_privilege('rag_batch', oid, 'EXECUTE')")" = 6
+test "$(psql_fixture -c "SELECT string_agg(attname, ',' ORDER BY attname) FROM pg_attribute WHERE attrelid = 'public.user_account'::regclass AND attnum > 0 AND NOT attisdropped AND has_column_privilege('rag_pipeline', attrelid, attnum, 'SELECT')")" = dept_code,extra_depts,role,status,user_id
+test "$(psql_fixture -c "SELECT has_table_privilege('rag_pipeline', 'public.user_account', 'SELECT') OR has_any_column_privilege('rag_pipeline', 'public.user_account', 'INSERT, UPDATE, SELECT WITH GRANT OPTION')")" = f
 
 # 2. Behavior inside a rolled-back transaction: names of roles, roles of accounts, values of the settings.
 psql_fixture <<'SQL'
@@ -44,6 +47,13 @@ CREATE FUNCTION pg_temp.roles(p_name text DEFAULT 'DIVISION_HEAD', p_role jsonb 
         "DEPT_MANAGER": {"name": "m", "grade_a": ["own_dept", "extra_depts"]}, "EMPLOYEE": {"name": "e"}, "NEW_HIRE": {"name": "n"}}'::jsonb || jsonb_build_object(p_name, p_role))
 $f$;
 INSERT INTO public.user_account (user_id, login_id, name) VALUES ('00000000-0000-4000-8000-0000000005c5', 'contract-roles', 'contract');
+-- The worker reads who uploaded and nothing else of the account: every other column of the table is refused.
+SET LOCAL ROLE rag_pipeline;
+SELECT pg_temp.expect('SELECT user_id, status, role, dept_code, extra_depts FROM public.user_account', '');
+SELECT pg_temp.expect(format('SELECT %I FROM public.user_account', attname), '42501') FROM pg_attribute
+WHERE attrelid = 'public.user_account'::regclass AND attnum > 0 AND NOT attisdropped AND attname NOT IN ('user_id', 'status', 'role', 'dept_code', 'extra_depts');
+SELECT pg_temp.expect(format('SELECT %I FROM public.user_account', name), '42501') FROM unnest(ARRAY['password_hash', 'email', 'login_id', 'employee_no', 'external_ad_id', 'name']) AS c(name);
+SELECT pg_temp.expect('SELECT * FROM public.user_account', '42501');
 SET LOCAL ROLE rag_app;
 SELECT pg_temp.expect(format('INSERT INTO public.account_role (role_id) VALUES (%L)', name), want) FROM (VALUES
     ('division_head', ''), ('a2', ''), (repeat('r', 32), ''), ('company_admin', '23505'), ('system', '23514'), ('r', '23514'), ('Head', '23514'), ('2a', '23514'), ('a-b', '23514'), (repeat('r', 33), '22001')) AS c(name, want);
@@ -140,4 +150,4 @@ test "$({
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261227_05 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261227_05 role names and foreign key, grants, setting checks for company roles, owner gate, stops, idempotent\n'
+printf 'PASS: 20261227_05 role names and foreign key, grants, the account columns the worker reads, setting checks for company roles, owner gate, stops, idempotent\n'

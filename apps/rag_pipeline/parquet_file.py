@@ -107,20 +107,20 @@ def _opened(path: Path) -> pq.ParquetFile:
 
 
 def read_rows(path: Path, batch_rows: int = BATCH_ROWS) -> Iterator[list[dict[str, Any]]]:
-    with _opened(path) as file:
+    with _unread_is_value_error(), _opened(path) as file:
         for batch in file.iter_batches(batch_size=batch_rows):
             yield batch.to_pylist()
 
 
 def read_column(path: Path, name: str) -> Iterator[list[Any]]:
     """칸 하나만."""
-    with _opened(path) as file:
+    with _unread_is_value_error(broken=(KeyError, IndexError)), _opened(path) as file:
         for batch in file.iter_batches(batch_size=BATCH_ROWS, columns=[name]):
             yield batch.column(0).to_pylist()
 
 
 def read_metadata(path: Path) -> dict[str, str]:
-    with _opened(path) as file:
+    with _unread_is_value_error(broken=(UnicodeDecodeError,)), _opened(path) as file:
         return {k.decode(): v.decode() for k, v in (file.metadata.metadata or {}).items() if k != b"ARROW:schema"}
 
 
@@ -148,9 +148,11 @@ class RowsDiffer(ValueError):
 
 
 @contextmanager
-def _unread_is_value_error() -> Iterator[None]:
+def _unread_is_value_error(*, broken: tuple[type[Exception], ...] = ()) -> Iterator[None]:
     try:
         yield
+    except broken as e:
+        raise BrokenParquet(f"Parquet 을 다루지 못함({type(e).__name__})") from None
     except (pa.ArrowException, OSError) as e:
         # Arrow 는 깨진 쪽도 OSError 로 알림. 운영체제의 오류에만 번호가 있음
         kind = UnreadParquet if isinstance(e, MemoryError) or getattr(e, "errno", None) else BrokenParquet

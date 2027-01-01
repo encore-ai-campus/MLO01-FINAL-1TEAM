@@ -12,6 +12,7 @@ from job_logs import job_logs
 from reading_server import reading_server
 from test_api_documents_admin import ADMIN_UID, _ctx
 from test_api_rate_limits import FIN
+from test_document_workflow_e2e import DESIGNATED_UID
 from test_original_reconcile import UNDO, _run
 from test_pipeline_worker import CountingEmbedder
 
@@ -155,29 +156,29 @@ def test_a_clear_document_opens_to_its_department_and_the_rest_waits_out_of_sigh
 def test_a_held_document_opens_after_it_is_approved_and_then_moved(batch):
     async def go(b):
         b.put("연차.md", SENSITIVE)
-        await b.apply()
+        await b.apply(by=DESIGNATED_UID)
         [doc] = await b.documents()
         version = await b.owner.fetchval("SELECT version_id FROM document_version")
         s, at = b.c.s, f"/{doc['doc_id']}"
         move = {"dept_owner": "HR", "allowed_depts": ["HR"], "security_level": "B", "reason": "인사팀 문서"}
-        assert (await s.call("PATCH", f"{at}/acl", "admin", json=move)).status_code == 200  # 차례를 바꾸면 승인이 막힘
-        assert (await s.call("POST", f"{at}/versions/{version}/approve", "admin")).status_code == 409
+        assert (await s.call("PATCH", f"{at}/acl", "company_admin", json=move)).status_code == 200  # 차례를 바꾸면 승인이 막힘
+        assert (await s.call("POST", f"{at}/versions/{version}/approve", "company_admin")).status_code == 409
         back = {"dept_owner": "COMMON", "allowed_depts": ["COMMON"], "security_level": "B", "reason": "다시"}
-        assert (await s.call("PATCH", f"{at}/acl", "admin", json=back)).status_code == 200
+        assert (await s.call("PATCH", f"{at}/acl", "company_admin", json=back)).status_code == 200
         # 명령을 돌린 사람이 쓴 글이 아니라, 자기가 올린 것의 승인 금지를 묻지 않음. 목록 · 상세의 버튼도 같음
-        [shown] = [d for d in (await s.call("GET", "?view=review", "admin")).json()["documents"] if d["doc_id"] == doc["doc_id"]]
-        detail = (await s.call("GET", at, "admin")).json()
+        [shown] = [d for d in (await s.call("GET", "?view=review", "company_admin")).json()["documents"] if d["doc_id"] == doc["doc_id"]]
+        detail = (await s.call("GET", at, "company_admin")).json()
         assert shown["pending"]["can_approve"] is detail["pending"]["can_approve"] is True
-        res = await s.call("POST", f"{at}/versions/{version}/approve", "admin")
+        res = await s.call("POST", f"{at}/versions/{version}/approve", "company_admin")
         assert res.status_code == 202, res.text
         await b.c.work()
-        assert [(await s.call("GET", at, who)).status_code for who in ("hr", "admin")] == [404, 200]  # 승인만으로는 아직 아무 부서에도
-        assert (await s.call("PATCH", f"{at}/acl", "admin", json=move)).status_code == 200
+        assert [(await s.call("GET", at, who)).status_code for who in ("hr", "company_admin")] == [404, 200]  # 승인만으로는 아직 아무 부서에도
+        assert (await s.call("PATCH", f"{at}/acl", "company_admin", json=move)).status_code == 200
         assert (await s.call("GET", at, "hr")).json()["dept_owner"] == "HR"
         # 부서를 정한 뒤에도 같은 파일을 알아보고, 고친 파일은 그 부서의 문서로
-        assert (await b.apply())["연차.md"] == ["건너뜀", "바뀌지 않음"]
+        assert (await b.apply(by=DESIGNATED_UID))["연차.md"] == ["건너뜀", "바뀌지 않음"]
         b.put("연차.md", SENSITIVE + "\n## 제2조\n고친 글이다.\n")
-        assert (await b.apply())["연차.md"][0] == "검수 대기"
+        assert (await b.apply(by=DESIGNATED_UID))["연차.md"][0] == "검수 대기"
         first, second = await b.documents()
         assert second["version_status"] == "pending_review" and (second["dept_owner"], second["allowed_depts"]) == ("HR", ["HR"]) and second["doc_id"] == first["doc_id"]
     batch(go)
@@ -233,7 +234,7 @@ def test_a_document_a_person_took_down_stays_down(batch):
         await b.apply()
         assert (await b.c.s.call("POST", "/IT-ENG-001/unpublish", "admin", json={"reason": "틀린 글"})).status_code == 200
         waiting = await b.owner.fetchrow("SELECT doc_id, version_id FROM document_version WHERE version_status = 'pending_review'")
-        assert (await b.c.s.call("POST", f"/{waiting['doc_id']}/versions/{waiting['version_id']}/reject", "admin", json={"reason": "옮기지 않음"})).status_code == 200
+        assert (await b.c.s.call("POST", f"/{waiting['doc_id']}/versions/{waiting['version_id']}/reject", "company_admin", json={"reason": "옮기지 않음"})).status_code == 200
         b.put("배포.md", CLEAR + "고친 글\n")
         b.put("안내.md", UNSURE + "고친 글\n")
         assert {row[1] for row in (await b.apply()).values()} == {"반려됐거나 내려간 문서"}
@@ -506,6 +507,7 @@ def test_what_the_same_person_uploads_by_hand_is_still_theirs(batch):
         b.put("개발/배포.md", CLEAR)
         await b.apply()
         s = b.c.s
+        assert (await s.call("PATCH", "/IT-ENG-001/acl", "company_admin", json={"security_level": "C", "allowed_depts": ["ALL_EMP"], "reason": "전사 공개"})).status_code == 200
         new = await s.upload("글.md", "## 제1조\n글이다.\n".encode(), "admin", **FORM)
         again = await s.upload("글.md", "## 제1조\n고친 글이다.\n".encode(), "admin", mode="new_version", doc_id="IT-ENG-001", effective_from="2026-12-01")
         assert (new.status_code, again.status_code) == (202, 202), again.text

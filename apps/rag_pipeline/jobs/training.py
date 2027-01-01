@@ -107,7 +107,9 @@ def group_numbers(questions: list[str]) -> list[int]:
     group = list(range(len(words)))
     # shortcut: 모든 짝을 봄(5,000건이면 1,250만 짝). 표시가 수만 건이 되면 낱말로 먼저 추릴 것
     for i, j in combinations(range(len(words)), 2):
-        if group[i] != group[j] and len(words[i] & words[j]) >= SAME_QUESTION * len(words[i] | words[j]):
+        if group[i] == group[j] or not (union := words[i] | words[j]):
+            continue
+        if len(words[i] & words[j]) >= SAME_QUESTION * len(union):
             joined, kept = group[j], group[i]
             group = [kept if g == joined else g for g in group]
     names = {g: n for n, g in enumerate(dict.fromkeys(group))}

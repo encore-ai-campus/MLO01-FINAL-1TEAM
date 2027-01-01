@@ -1,4 +1,5 @@
 """감사 로그 조회 · CSV(audit_logs.md, 감사 조회 계획 v0.3): 계약 · 기간 판정 · SQL 모양 · 두 경로 응답(DB 없이 가짜 연결)."""
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
@@ -11,6 +12,7 @@ from fakes import settings_snapshot
 from feature_rules import without
 
 from rag_api.audit import view
+from rag_api.audit.redact import AuditRedactor
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.audit_logs import AuditLogQuery, audit_cursor
 from rag_api.contracts.common import ApiError, cursor_time
@@ -357,3 +359,47 @@ def test_export_row_limit_rolls_back_and_commit_failure_sends_nothing(monkeypatc
     res = request(app_with(conn), "GET", EXPORT, params={"from": "2026-12-01", "to": "2026-12-02"})
     assert (res.status_code, res.headers["content-type"]) == (503, "application/json")
     assert "content-disposition" not in res.headers and files[0].closed
+
+
+def test_redactor_masks_bundle6_and_upload_actions():
+    class FakeRedactConn:
+        def __init__(self, docs: set[str], concepts: set[str]):
+            self.docs, self.concepts = docs, concepts
+
+        async def fetchrow(self, sql, *args):
+            if "FROM document d" in sql and args[0] in self.docs:
+                return {"doc_id": args[0], "security_level": "B", "allowed_depts": ["FIN"], "doc_type": "POLICY"}
+            if "FROM ontology_concept c" in sql and args[0] in self.concepts:
+                return {"security_level": "B", "allowed_depts": ["FIN"], "source_doc_type": "POLICY"}
+            return None
+
+    ctx = AuthContext(principal_type="user", user_id=ADMIN, status="ACTIVE", role="ADMIN", dept_code="FIN", active_pack="it_service", snapshot_at=NOW)
+    who = reader(ctx, DEFAULTS["document_view_permissions"], DEFAULTS["roles"])
+    redactor = AuditRedactor(FakeRedactConn({"DOC-OK", "DOC-OK-2"}, {"C-OK"}), who)
+
+    async def run():
+        assert (await redactor.redact("doc_upload", {"doc_id": "DOC-OK", "reason": "보임"}))["reason"] == "보임"
+        assert (await redactor.redact("doc_upload", {"doc_id": "DOC-SECRET", "reason": "유지"}))["reason"] == "유지"
+
+        pub_ok = {"doc_id": "DOC-OK", "source_doc_ids": ["DOC-OK-2"], "reason": "근거 보임"}
+        pub_bad = {"doc_id": "DOC-OK", "source_doc_ids": ["DOC-OK-2", "DOC-SECRET"], "reason": "근거 숨김"}
+        assert (await redactor.redact("builder_publish", pub_ok))["reason"] == "근거 보임"
+        assert (await redactor.redact("builder_publish", pub_bad))["reason"] is None
+
+        rel_ok = {"doc_id": "DOC-OK", "other_doc_id": "DOC-OK-2", "before": {"clauses": ["제1조"], "priority": "setting"}, "after": {"clauses": ["제2조"], "priority": "document"}, "reason": "충돌"}
+        rel_bad = {**rel_ok, "other_doc_id": "DOC-SECRET"}
+        assert await redactor.redact("relation_update", rel_ok) == rel_ok
+        masked_rel = await redactor.redact("relation_update", rel_bad)
+        assert masked_rel["reason"] is None and masked_rel["before"] == {"clauses": None, "priority": "setting"} and masked_rel["after"] == {"clauses": None, "priority": "document"}
+
+        rev_ok = {"doc_id": "DOC-OK", "other_doc_id": "DOC-OK-2", "before": {"status": "approved"}, "after": {"status": "revoked"}, "reason": "거둠"}
+        rev_bad = {**rev_ok, "other_doc_id": "DOC-SECRET"}
+        assert (await redactor.redact("review_revoke", rev_ok))["reason"] == "거둠"
+        masked_rev = await redactor.redact("review_revoke", rev_bad)
+        assert masked_rev["reason"] is None and masked_rev["before"] == {"status": "approved"}
+
+        dept = {"dept_code": "FIN", "op": "update", "before": {"focus_concept_ids": ["C-OK", "C-SECRET"]}, "after": {"focus_concept_ids": ["C-SECRET", "C-OK"]}}
+        masked_dept = await redactor.redact("dept_update", dept)
+        assert masked_dept["before"]["focus_concept_ids"] == ["C-OK"] and masked_dept["after"]["focus_concept_ids"] == ["C-OK"]
+
+    asyncio.run(run())
