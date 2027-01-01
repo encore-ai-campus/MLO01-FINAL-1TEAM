@@ -68,7 +68,19 @@ def test_offsets_follow_the_text_that_is_labelled():
     assert hidden == "계좌 [계좌번호] 뒤의 글" and text[offsets[at]:offsets[at + 3] + 1] == "뒤의 글"
 
 
-@pytest.mark.parametrize("text", ["주민번호 " + "900101 " * 30_000, "| 1 " * 60_000, "010" + " " * 200_000 + "x", "계좌 " + "1-" * 60_000, "9" * 200_000, "+82" + " |" * 60_000])
+@pytest.mark.parametrize("text, want", [
+    ("+82 | 10 | 1234 | 5678", [(PHONE, 0, 22)]),
+    ("연락처 +82 | 10 | 1234 | 5678 끝", [(PHONE, 4, 26)]),
+    ("900101 | 1234567", [(RRN, 0, 16)]),
+    ("| 900101 | 1234567 |", [(RRN, 2, 18)]),
+])
+def test_pipe_split_numbers_preserve_kind_and_offsets(text, want):
+    assert [(one.kind, one.start, one.end) for one in find_pii(text)] == want
+
+
+@pytest.mark.parametrize("text", [
+    "주민번호 " + "900101 " * 30_000, "| 1 " * 60_000, "010" + " " * 200_000 + "x", "계좌 " + "1-" * 60_000,
+    "9" * 200_000, "+82" + " |" * 60_000, "010" + " |" * 60_000, "단위: 백만원\n+82" + " |" * 60_000])
 def test_long_runs_do_not_take_long(text, cpu_limit):  # noqa: F811
     find_pii(text)
 

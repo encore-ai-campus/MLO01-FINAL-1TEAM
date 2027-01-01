@@ -63,7 +63,6 @@ class Page:
             self.starts += [at + start for start, _ in units]
             self.units += [unit for _, unit in units]
             at += len(line) + 1
-        self.columns, self.tables = ColumnNames(self.text), Tables(self.text, who)
         self._columns_of_people: dict[str, bool] = {}
         self._closed: dict[str, str] = {}
         self._heads, self._above = [0], [(0,)]
@@ -74,6 +73,14 @@ class Page:
             self._above.append((0, *(unit for _, unit in above)))
             above.append((len(m[1]), self.unit_at(m.start())))
         self._heads.append(len(self.text))
+
+    @cached_property
+    def columns(self) -> ColumnNames:
+        return ColumnNames(self.text)
+
+    @cached_property
+    def tables(self) -> Tables:
+        return Tables(self.text, self.who)
 
     def unit_at(self, place: int) -> int:
         return bisect_right(self.starts, place) - 1

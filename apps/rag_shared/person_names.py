@@ -147,7 +147,7 @@ class People:
         """사람을 가리키는 말이 있는지: 씨 · 님 · 사번, 이름 + 직함, 이름 + 급여, 이름표(`성명`), 이름만 든 칸, 짧은 문장의 이름. 직함만 있으면 아님."""
         if any(pattern.search(unit) for pattern in (HONORIFIC, NAMED_HONORIFIC, _SOMEONES)) or any(tells(unit) for tells in (self._is_titled, self.introduces_a_person, self._has_named_pay)):
             return True
-        cells = [cell.strip(" *") for cell in _CELL_END.split(unit)]
+        cells = {cell for raw in _CELL_END.split(unit) if (cell := raw.strip(" *"))}
         if any(PERSON_LABEL.fullmatch(cell) or self.is_clear_name(cell, cell) for cell in cells):
             return True
         return "|" not in unit and any(self.has_a_bare_name(sentence) for _, sentence in sentences(unit) if len(sentence) <= _BARE_NAME_IN)

@@ -19,7 +19,7 @@ _NOT_MONEY = re.compile(r"(?:사번|번호|코드)[\s:：|)]*\d+$|(?<![A-Za-z])[
 _AFTER_PAY = re.compile(rf"(?:{PAY.pattern})[은는이가]?[\s:：|]*$", re.I)  # `연봉 5200`
 _COMMAS = re.compile(r"^[^,\t]{1,30}(?:[,\t][^,\t]{0,30}){1,40}$")  # 쉼표나 탭으로 칸을 나눈 줄
 _SHORT = 50  # 이보다 짧은 줄은 글이 아니라 서식의 값
-_MAYBE_AMOUNT = re.compile(r"\d[\s,.]*+\d|[십백천만억원]")
+_MAYBE_AMOUNT = re.compile(r"\d[\s,.]*+\d[\s,.]*+\d|[십백천만억원]")
 
 
 class Pay(NamedTuple):

@@ -142,13 +142,13 @@ def _row_cells(line: str, offset: int, parsed: dict[str, list[tuple[int, str, st
 
 
 def _parse_cells(line: str, labels: dict[str, str]) -> list[tuple[int, str, str]]:
+    parts = _SPLIT.split(line) if "\\|" in line else line.split("|")
     cells, start = [], 0
-    for end in (*(m.start() for m in _SPLIT.finditer(line)), len(line)):
-        text = line[start:end]
+    for text in parts:
         if text not in labels:
             labels[text] = _label(text)
         cells.append((start, text, labels[text]))
-        start = end + 1
+        start += len(text) + 1
     return cells[1:] if len(cells) > 1 and not cells[0][1].strip() else cells
 
 
