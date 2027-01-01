@@ -3,7 +3,8 @@
 import asyncio
 import threading
 from contextlib import asynccontextmanager
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
@@ -11,9 +12,10 @@ from storage_fakes import MemoryArchiveStore, MemoryOriginalStore
 
 from rag_pipeline import chunk_history_migrate
 from rag_pipeline import main as pipeline_main
-from rag_pipeline import worker
+from rag_pipeline import server_check, worker
 from rag_pipeline.config import Config
 from rag_shared import db_contract_v24
+from rag_shared.server_state import Probe
 
 COUNTS = {"WORKER_CONCURRENCY": "worker_concurrency", "EMBED_SLOTS": "embed_slots"}
 
@@ -22,7 +24,7 @@ COUNTS = {"WORKER_CONCURRENCY": "worker_concurrency", "EMBED_SLOTS": "embed_slot
 def env(monkeypatch):
     for name in (*COUNTS, "PIPELINE_EMBED_TIMEOUT_S"):
         monkeypatch.delenv(name, raising=False)
-    for name, value in {"DATABASE_URL": "postgresql://unused/x", "RAW_BUCKET": "raw",
+    for name, value in {"DATABASE_URL": "postgresql://unused.invalid/x", "RAW_BUCKET": "raw",
                         "EMBED_BASE_URL": "http://127.0.0.1:1/v1",  # 시작할 때 모델을 확인하러 부름: 닿지 않으면 그대로 시작함
                         "EMBED_TOKENIZER_PATH": tiny_tokenizer_path(), "EMBED_TOKENIZER_SHA256": tiny_tokenizer_sha256()}.items():
         monkeypatch.setenv(name, value)
@@ -253,8 +255,9 @@ def _setup_pipeline_lifespan(env, pool: _StubPool) -> None:
 def test_pipeline_app_lifespan_checks_original_store_with_timeout(env):
     async def run_lifespan():
         app = pipeline_main.create_app()
-        async with app.router.lifespan_context(app):
-            pass
+        async with app.router.lifespan_context(app), asyncio.timeout(5):
+            while not app.state.servers["original_store"].probes[0].looked:  # 상태를 묻는 일이 돌고 있음
+                await asyncio.sleep(0.01)
 
     pool = _StubPool()
     _setup_pipeline_lifespan(env, pool)
@@ -267,7 +270,7 @@ def test_pipeline_app_lifespan_checks_original_store_with_timeout(env):
         await real_check(target, timeout_s=timeout_s)
 
     env.setenv("PIPE_S3_IO_TIMEOUT_S", "7.5")
-    env.setattr(pipeline_main, "build_original_store", lambda _cfg: store)
+    env.setattr(pipeline_main, "build_original_store", lambda _cfg, **_: store)
     env.setattr(pipeline_main, "check_store", spy_check)
     asyncio.run(run_lifespan())
     assert seen_timeouts == [7.5] and store.closed and pool.closed
@@ -275,7 +278,7 @@ def test_pipeline_app_lifespan_checks_original_store_with_timeout(env):
     pool = _StubPool()
     _setup_pipeline_lifespan(env, pool)
     bad_store = MemoryOriginalStore("raw", versioning_enabled=False)
-    env.setattr(pipeline_main, "build_original_store", lambda _cfg: bad_store)
+    env.setattr(pipeline_main, "build_original_store", lambda _cfg, **_: bad_store)
     env.setattr(pipeline_main, "check_store", real_check)
     with pytest.raises(RuntimeError, match="버전 관리"):
         asyncio.run(run_lifespan())
@@ -286,7 +289,7 @@ def test_pipeline_app_lifespan_checks_original_store_with_timeout(env):
     release = threading.Event()
     slow_store = _BlockingStore(release)
     env.setenv("PIPE_S3_IO_TIMEOUT_S", "0.05")
-    env.setattr(pipeline_main, "build_original_store", lambda _cfg: slow_store)
+    env.setattr(pipeline_main, "build_original_store", lambda _cfg, **_: slow_store)
     try:
         with pytest.raises(TimeoutError):
             asyncio.run(run_lifespan())
@@ -314,7 +317,7 @@ def test_worker_startup_checks_original_and_archive_stores_with_timeouts(env):
     orig = MemoryOriginalStore("raw")
     recovery = MemoryOriginalStore("raw")
     arch = MemoryArchiveStore("archive")
-    built = iter([orig, recovery])
+    built = iter([orig, recovery, MemoryOriginalStore("raw")])  # 셋째는 상태를 묻는 연결
     checked: list[tuple[object, float]] = []
     real_check = worker.check_store
 
@@ -329,6 +332,7 @@ def test_worker_startup_checks_original_and_archive_stores_with_timeouts(env):
     env.setattr(worker, "build_original_store", lambda *args, **kwargs: next(built))
     env.setattr(worker, "build_archive_store", lambda _cfg: arch)
     env.setattr(worker, "check_store", spy_check)
+    env.setattr(server_check, "Engines", lambda *a, **kw: SimpleNamespace(probes=lambda urls, **_: [Probe(AsyncMock()) for _ in urls]))
     asyncio.run(worker.main())
     assert checked == [(orig, 12.5), (arch, 4.5)]
     assert len(loops) == 1 and orig.closed and recovery.closed and arch.closed and pool.closed

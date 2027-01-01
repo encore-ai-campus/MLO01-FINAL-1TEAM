@@ -15,7 +15,7 @@ from openapi_check import check
 from test_api_rate_limits import FIN, HR, isolated_db, role_pool, user
 from test_ingest_reservation_recovery import rustfs
 from test_pipeline_worker import REPLACES_WAITING, CountingEmbedder, doc, imported
-from fakes import real_tokenizer_path
+from fakes import cut_by, real_tokenizer_path
 
 from rag_api.feedback import detail
 from rag_pipeline import document_archive as archives, worker
@@ -235,7 +235,7 @@ def test_real_archive_purge_rollback_and_reactivate(tokenizer):
             )
             assert archives.archive_chunks(original_blob, low, DOC, "v1.0") == originals[low]
             # 지금 규칙으로 다시 쪼갠 것이 워커가 보관한 것과 같은지는 SHA-256 으로(신고 상세의 정리된 근거)
-            cut = version_chunks(low_row, tokenizer)
+            cut = version_chunks(low_row, cut_by(tokenizer))
             assert cut and detail._archive_sha256(low_row, cut) == low_row["chunk_archive_sha256"]
             assert await batch.fetchval(PURGE, DOC) == len(originals[low])
             assert not await chunks(owner, low)
@@ -517,12 +517,13 @@ def test_an_imported_version_waits_with_its_proposal_and_without_edges(tokenizer
             head, body = split_header(next(row for row in rows if row["version_status"] == "pending_review")["raw_markdown"])
             assert (head["dept_owner"], head["security_level"], head["allowed_depts"], head["confidence_score"], head["review_reason"]) == (
                 dept, level, [dept], 0.4, "sensitive_dept")
-            assert "[연락처]" in body and "010-0123-4567" not in body
+            assert "연락처 010-0123-4567" in body
+            assert next(row for row in rows if row["version_status"] == "rejected")["raw_markdown"].endswith("연락처 ●●●-●●●●-●●●●.")  # 새 판이 밀어낸 판도 반려
             assert not await owner.fetchval("SELECT EXISTS(SELECT 1 FROM knowledge_assertion WHERE evidence_version_id=ANY($1))", pending)
             assert await current_chunks(owner, current["current_version_id"]) == visible_chunks
             for vid in pending:
                 assert not await current_chunks(owner, vid)
-                assert await history_chunks(owner, vid)
+                assert bool(await history_chunks(owner, vid)) == (vid == pending[1])  # 걸린 자리가 있던 판은 반려될 때 조각을 지움
 
             manual = await upload(pool, s3, raw, doc(DOC, dept=current["dept_owner"], start="2022-01-01",
                                                     body="## 제1조\n수동 검토 종결"), uploader=FIN if existing else HR)

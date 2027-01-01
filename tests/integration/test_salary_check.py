@@ -8,7 +8,7 @@ PAY = "---\ndoc_id: {0}\n---\n| 성명 | 연봉 |\n|---|---|\n| 홍길동 | {1} 
 
 
 def test_only_numbers_of_versions_that_still_show_pay_are_told(with_pool, test_dsn, monkeypatch, capsys):
-    bodies = {("T-SAL-1", "v1.0"): "52,000,000", ("T-SAL-1", "v1.1"): "[급여]", ("T-SAL-2", "v1.0"): "41,000,000", ("T-SAL-3", "v1.0"): "오천이백"}
+    bodies = {("T-SAL-1", "v1.0"): "52,000,000", ("T-SAL-1", "v1.1"): "[급여]", ("T-SAL-2", "v1.0"): "41,000,000", ("T-SAL-3", "v1.0"): "협의 |\n\n## 제2조\n\n이수민 씨 매월 삼백오십만 원"}
 
     async def fill(pool):
         for doc_id in ("T-SAL-1", "T-SAL-2", "T-SAL-3"):
@@ -33,4 +33,4 @@ def test_only_numbers_of_versions_that_still_show_pay_are_told(with_pool, test_d
     out = capsys.readouterr().out
     told = [line for line in out.splitlines() if line.startswith("T-SAL")]
     assert told == ["T-SAL-1 v1.0 지난 판이나 대기 판 급여가 남음", "T-SAL-2 v1.0 현행 급여가 남음", "T-SAL-3 v1.0 현행 확인 필요"]
-    assert "홍길동" not in out and "000" not in out and "오천" not in out
+    assert "홍길동" not in out and "000" not in out and "오십" not in out

@@ -8,8 +8,8 @@ from rag_pipeline.candidate_answer import Dropped, Found, explained, merged, mes
 from rag_shared.llm_policy import EXTRACTION_FIELDS, InputScope, Transfer, load_transfer_policy
 
 BODY = """# 지출 규정
-법인카드를 쓰면 **지출결의서**(이하 지결)를 3일 안에 냅니다. 카드  한도는 [급여] 의 10% 입니다.
-담당자: 사번 A-77, kim@corp.example, 010-1234-5678. 문의는 [연락처] 로 합니다. 서식 번호 20240153.
+법인카드를 쓰면 **지출결의서**(이하 지결)를 3일 안에 냅니다. 카드  한도는 ●●●●●● ● 의 10% 입니다. 정산  한도는 [급여] 의 10% 입니다.
+담당자: 사번 A-77, kim@corp.example, 010-1234-5678. 문의는 [연락처] 나 ●●●-●●●●-●●●● 로 합니다. 서식 번호 20240153.
 """
 TEXT = written(BODY)
 
@@ -21,6 +21,7 @@ def test_a_term_written_in_the_document_is_taken(term, want):
 
 @pytest.mark.parametrize("term,why", [
     ("경비신청서", "not_in_text"), ("지출 결의서", "not_in_text"), ("급여", "not_in_text"), ("[급여]", "not_in_text"), ("[[급여]]", "not_in_text"), ("연락처", "not_in_text"),  # 가린 자리의 말
+    ("한도는 ●●●●●● ● 의 10%", "not_in_text"), ("문의는 [연락처] 나 ●●●-●●●●-●●●●", "not_in_text"),
     ("", "not_in_text"), ("3", "not_in_text"), ("10%", "not_in_text"), ("서", "not_in_text"),
     ("kim@corp.example", "personal"), ("담당자: 사번 A-77, kim@corp.example", "personal"), ("A-77", "personal")])
 def test_a_term_that_is_not_in_the_text_or_points_at_a_person_is_dropped(term, why):
@@ -52,11 +53,19 @@ def test_synonyms_drop_what_is_not_written_or_already_used():
     assert surfaces(["지결", "지 결", "없는말", "지출결의서", "지결"], TEXT, {"지출결의서"}) == ["지결"]
 
 
-@pytest.mark.parametrize("text", ["", "  ", "연락은 kim@corp.example", "계약 금액 5000000원", "연락처 [연락처]", "담당 010-1234-5678"])
+@pytest.mark.parametrize("text", ["", "  ", "연락은 kim@corp.example", "계약 금액 5000000원", "연락처 [연락처]", "연락처 ●●●-●●●●-●●●●", "받는 돈은 ●●●●●● ●", "담당 010-1234-5678"])
 def test_a_description_with_personal_values_or_nothing_is_dropped(text):
     with pytest.raises(Dropped):
         explained(text)
     assert explained(" 지출을 \n 청하는 서식 ") == "지출을 청하는 서식"
+
+
+def test_a_bullet_is_not_a_hidden_place():
+    """문서의 글머리표도 `●`. 그 줄의 말은 용어로 받고, 글머리표를 옮긴 설명도 받음."""
+    text = written("● 해외출장비\n\n●  경비 신청서 ● 지결\n●\n● 품의서")
+    assert text == "● 해외출장비\n\n● 경비 신청서 ● 지결\n●\n● 품의서"
+    assert [surface(term, text) for term in ("해외출장비", "경비 신청서", "지결", "품의서")] == ["해외출장비", "경비 신청서", "지결", "품의서"]
+    assert explained("● 해외 출장에 드는 돈") == "● 해외 출장에 드는 돈"
 
 
 def test_a_description_that_only_repeats_the_term_is_dropped():

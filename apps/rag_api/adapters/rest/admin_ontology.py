@@ -3,7 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
 
-from rag_api.adapters.rest.deps import (_FEATURE_403, _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEADERS, pii_block,
+from rag_api.adapters.rest.deps import (_FEATURE_403, _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEADERS, pii_policy,
                                         require_feature)
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import PgText, trace_id
@@ -46,7 +46,7 @@ def _write_errors(conflict: str, *, ok: int = 200, not_found: bool = True) -> di
 
 def _edit(request: Request, ctx) -> ontology_admin.Edit:
     return ontology_admin.Edit(request.app.state.pool, request_reader(request, ctx), trace_id(request), client_ip(request),
-                               request_policy(request, "ontology_policy"), pii_block(request),  # 요청 고정 스냅샷
+                               request_policy(request, "ontology_policy"), pii_policy(request),  # 요청 고정 스냅샷
                                request_policy(request, "request_limits"), view_policy(request))
 
 

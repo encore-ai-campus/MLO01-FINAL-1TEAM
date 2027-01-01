@@ -1,4 +1,4 @@
-"""판의 경고 CHECK(증분 20261231_06, 꼴의 처음은 20261226_01)와 코드의 꼴(`convert.errors.NOTICE`)이 같은 판정인지."""
+"""판의 경고 CHECK(증분 20261231_09, 꼴의 처음은 20261226_01)와 코드의 꼴(`convert.errors.NOTICE`)이 같은 판정인지."""
 import asyncio
 import re
 
@@ -25,9 +25,10 @@ INSERT = ("INSERT INTO document_version (doc_id, doc_version, raw_markdown, cont
 
 
 def test_the_migration_lists_every_warning_and_format_of_the_code():
-    for name in (FORMATS, "20261231_06_document_entry"):
+    since_scan = {"CHART_READ", "MAYBE_TABLE", "SCANNED_PAGE", "STAMP"}
+    for name, listed in ((FORMATS, NOTICES - since_scan), ("20261231_06_document_entry", NOTICES - since_scan), ("20261231_09_scan", NOTICES)):
         sql = (MIGRATIONS / f"{name}.sql").read_text(encoding="utf-8")
-        assert sorted("".join(re.findall(r"^ +'([A-Z_|]+)'$", sql, re.M)).split("|")) == sorted(NOTICES)
+        assert sorted("".join(re.findall(r"^ +'([A-Z_|]+)'$", sql, re.M)).split("|")) == sorted(listed)
     sql = (MIGRATIONS / f"{FORMATS}.sql").read_text(encoding="utf-8")
     assert {tuple(re.findall(r"'(\w+)'", group)) for group in re.findall(r"source_format IN \(([^)]*)\)", sql)} == {tuple(UPLOAD_FORMATS)}
 

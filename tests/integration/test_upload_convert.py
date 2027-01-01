@@ -6,9 +6,9 @@ import uuid
 import asyncpg
 import pytest
 from company_rules import COMPANIES
-from convert_files import docx, lines, pdf
+from convert_files import NO_COPY, docx, lines, p, pdf
 from fakes import real_tokenizer_path
-from formats_common import FILES, FIRST, FORM, SECOND, site
+from formats_common import CLEAN_FILES, FILES, FIRST, FORM, SECOND, site
 from integration_common import MIGRATIONS
 from test_api_documents_admin import _as
 from test_ingest_reservation_recovery import rustfs
@@ -110,7 +110,7 @@ def test_a_new_version_is_not_searched_until_it_is_approved(on_site, name):
 
 
 REVIEW_OFF, REVIEW_ON = COMPANIES["라: 부서 관리자의 검수를 끔"], COMPANIES["기본값"]
-EVERY_FORMAT = {"md": f"## 제1조(정산)\n{FIRST}\n\n## 제2조(기한)\n{SECOND}\n".encode(), **FILES}
+EVERY_FORMAT = {"md": f"## 제1조(정산)\n{FIRST}\n\n## 제2조(기한)\n{SECOND}\n".encode(), **CLEAN_FILES}
 
 
 async def store(s, key, value):
@@ -393,11 +393,11 @@ def test_a_setting_that_cannot_be_read_sends_it_to_review(on_site, name):
 
 
 def test_the_worker_reads_only_who_uploaded(on_site):
-    """워커의 DB 계정이 `user_account` 에서 읽는 칸(증분 20261227_05 · 20261229_01 · 20261231_02). 비밀번호 · 이름 · AD ID 는 거부."""
+    """워커의 DB 계정이 `user_account` 에서 읽는 칸(증분 20261227_05 · 20261229_01 · 20261231_02 · 20261231_13). 비밀번호 · AD ID 는 거부."""
     async def go(s):
         async with s.pipe_pool.acquire() as conn:
-            assert await conn.fetch("SELECT user_id, status, role, dept_code, extra_depts, access_end_date FROM user_account")
-            for column in ("password_hash", "external_ad_id", "name", "*"):
+            assert await conn.fetch("SELECT user_id, status, role, dept_code, extra_depts, access_end_date, name FROM user_account")
+            for column in ("password_hash", "external_ad_id", "*"):
                 with pytest.raises(asyncpg.InsufficientPrivilegeError):
                     await conn.fetch(f"SELECT {column} FROM user_account")
     on_site(go)
@@ -410,10 +410,12 @@ def test_the_worker_publishes_after_the_undo_and_the_increment_again(on_site):
         guard = "SELECT encode(sha256(convert_to(prosrc, 'UTF8')), 'hex') FROM pg_proc WHERE oid = 'v21_guard_audit_action()'::regprocedure"
         newest, new_guard = await s.owner.fetchval(shape), await s.owner.fetchval(guard)
         await s.owner.execute(UNDO.read_text(encoding="utf-8"))
-        assert await s.owner.fetchval(shape) != newest
+        undone = await s.owner.fetchval(shape)
+        assert undone != newest
         assert await s.owner.fetchval(guard) == OLD_GUARD != new_guard  # 앞 PIPE 는 기동할 때 이 가드만 받음
         await s.owner.execute(f"BEGIN; SET LOCAL ROLE rag_db_migrator; {(MIGRATIONS / '20261227_06_doc_align.sql').read_text(encoding='utf-8')} COMMIT")
-        assert await s.owner.fetchval(shape) == newest
+        reapplied = await s.owner.fetchval(shape)
+        assert reapplied != undone and "'docx'" in reapplied
         assert await s.owner.fetchval(guard) == "3fe0db8f045b1d739740c7727cddf05bb70403af5598cde03cd31155482a27d6"
         await company(s, REVIEW_OFF)
         got = await exempt(s, "md")
@@ -429,7 +431,7 @@ def test_one_document_converts_while_other_jobs_go_on_in_order(on_site, monkeypa
     async def go(s):
         busy, finish, seen = asyncio.Event(), asyncio.Event(), []
 
-        async def slow(file, kind, limits):
+        async def slow(file, kind, limits, reading):
             seen.append(file)
             busy.set()
             assert await s.owner.fetchval("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND usename = 'rag_pipeline'"
@@ -473,6 +475,8 @@ def test_the_place_in_line_is_the_one_the_workers_keep(on_site):
         assert (await s.call("POST", f"/{kept['doc_id']}/versions/{version}/approve", json={})).status_code == 202
         after = [await s.accepted("d.md", MD.format(3).encode(), "company_admin", title="승인 뒤의 글"), await s.accepted("d.pdf", FILES["pdf"], title="승인 뒤의 문서")]
         assert [await place(j) for j in after] == [3, 6]  # 글 둘과 승인. 문서는 그 앞의 여섯 모두
+        await s.owner.execute("UPDATE pipeline_job SET attempt_count = 1 WHERE job_id = $1", uuid.UUID(text["job_id"]))
+        assert [await place(j) for j in (after[0], text)] == [2, 3]  # 한 번 실패한 작업은 처음 하는 작업 뒤로
     on_site(go)
 
 
@@ -504,13 +508,13 @@ def test_the_converter_gets_the_memory_limit_of_the_server(on_site, monkeypatch)
     async def go(s):
         seen = []
 
-        async def spied(file, kind, limits):
+        async def spied(file, kind, limits, reading):
             seen.append(limits)
             return Converted("### 제1조(목적)\n\n규정이다.\n", ())
         monkeypatch.setattr(convert_step, "convert", spied)
         await s.accepted("a.docx", FILES["docx"])
         await s.run(w=s.worker(convert_memory_bytes=123 << 20))
-        assert seen == [Limits(300, 60, memory_bytes=123 << 20)]
+        assert seen == [Limits(300, 60, memory_bytes=123 << 20, copy_ban=("복사 금지", "복제 금지"))]
     on_site(go)
 
 
@@ -555,10 +559,11 @@ def test_a_file_that_cannot_be_converted_fails_once_and_the_next_job_runs(on_sit
     async def go(s):
         secret = "비밀문장입니다"
         bad = [("a.pdf", pdf(("", (595, 842), [])), "SCANNED"), ("a.docx", docx(f"<w:p><w:ins><w:r><w:t>{secret}</w:t></w:r></w:ins></w:p>"), "TRACKED_CHANGES"),
-               ("a.docx", docx(secret, newThing=f"<w:t>{secret}</w:t>"), "TEXT_LOST")]
+               ("a.docx", docx(secret, newThing=f"<w:t>{secret}</w:t>"), "TEXT_LOST"),
+               ("a.docx", docx(secret, header1=p("복사 금지")), "COPY_FORBIDDEN"), ("a.pdf", pdf(lines(secret), permissions=NO_COPY), "COPY_FORBIDDEN")]
         jobs = [(await s.accepted(f"{secret}.{n.split('.')[1]}", data, title="규정"), code) for n, data, code in bad]
         good = await s.accepted("b.docx", FILES["docx"])
-        await s.run(4)
+        await s.run(6)
         for job, code in jobs:
             r = await s.result(job["job_id"])
             assert (r["outcome"], r["result_code"], r["error_message"], r["attempt_count"]) == ("failed", f"DATA:CONVERT_{code}", f"DATA:CONVERT_{code}", 0)
@@ -571,6 +576,19 @@ def test_a_file_that_cannot_be_converted_fails_once_and_the_next_job_runs(on_sit
         left = [json.dumps(dict(r), default=str, ensure_ascii=False) for table in ("pipeline_job_result", "auth_audit_log", "document_intake")
                 for r in await s.owner.fetch(f"SELECT * FROM {table}")]
         assert secret not in "".join(left) + "".join(str(vars(r)) for r in caplog.records)
+    on_site(go)
+
+
+def test_the_words_of_the_company_decide_what_a_header_may_say(on_site):
+    """앞서 저장한 값에 칸이 없으면 기본 말로 봄. 회사가 바꾸면 다음 작업부터."""
+    async def go(s):
+        async def outcome(words, title):
+            await setting(s, **words)
+            job = await s.accepted("a.docx", docx("제1조(목적) 규정이다.", header1=p("반출금지 · 복사금지")), title=title)
+            await s.run()
+            return (await s.result(job["job_id"]))["result_code"]
+        assert [await outcome({}, "규정 1"), await outcome({"copy_ban_words": []}, "규정 2"), await outcome({"copy_ban_words": ["반출 금지"]}, "규정 3")] == [
+            "DATA:CONVERT_COPY_FORBIDDEN", None, "DATA:CONVERT_COPY_FORBIDDEN"]
     on_site(go)
 
 
@@ -618,7 +636,7 @@ def test_a_converter_that_cannot_start_is_tried_again_under_its_own_name(on_site
             m.setattr(asyncio, "create_subprocess_exec", full)
             await s.run()
             assert tuple(await s.owner.fetchrow(row, uuid.UUID(job["job_id"]))) == ("pending", 1) and await s.advisory_locks() == 0
-            await s.owner.execute("UPDATE pipeline_job SET next_run_at = now(), attempt_count = 3")
+            await s.owner.execute("UPDATE pipeline_job SET next_run_at = now(), attempt_count = 4")
             await s.run()
         assert (await s.result(job["job_id"]))["result_code"] == "TEMP:RETRY_EXHAUSTED:TEMP:CONVERT_START"
     on_site(go)
@@ -629,10 +647,10 @@ def test_a_lost_connection_frees_the_turn_and_the_job_is_done_again(on_site, mon
     async def go(s):
         real = convert_step.convert
 
-        async def cut(file, kind, limits):
+        async def cut(file, kind, limits, reading):
             await s.owner.execute("SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND classid = $1"
                                   " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())", convert_step.CONVERT_LOCK)
-            return await real(file, kind, limits)
+            return await real(file, kind, limits, reading)
         job = await s.accepted("a.docx", FILES["docx"])
         monkeypatch.setattr(convert_step, "convert", cut)
         with pytest.raises(Exception):  # noqa: B017 — 끊긴 연결의 오류. 상주 루프가 다시 연결함

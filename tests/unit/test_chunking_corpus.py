@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from fakes import cut_by
 
 from rag_shared.chunking import chunk_markdown
 from rag_shared.embed_tokens import PASSAGE_PREFIX, load_verified_tokenizer
@@ -198,7 +199,7 @@ def compare_corpus(paths, tok):
     versions = {scope: {} for scope in COUNTS}
     for inputs in (internal_inputs, law_inputs):
         for scope, vid, meta, body, exp in inputs(paths):
-            chunks = chunk_markdown(meta, body, tok)
+            chunks = chunk_markdown(meta, body, cut_by(tok))
             require(bool(chunks), f"runtime produced no chunks: {vid}")
             prefix = f"{meta['doc_id']}::{meta['doc_version']}"
             require(all(c.chunk_id == f"{prefix}::c{i:03d}" for i, c in enumerate(chunks, 1)),

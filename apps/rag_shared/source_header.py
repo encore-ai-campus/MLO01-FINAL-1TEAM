@@ -5,7 +5,6 @@ from collections.abc import Mapping
 from datetime import date
 from typing import Any
 
-from rag_shared.cleanse import reason_pii
 from rag_shared.errors import ApiError
 from rag_shared.source_check import ID_PREFIX
 from rag_shared.version_header import FRONTMATTER, INT_TEXT, REPLACES_KEY, body_of, own_header, parse_source
@@ -15,9 +14,7 @@ FORM_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "ch
              "allowed_depts", "security_level", "effective_from", "effective_to", "source_org", "source_url")
 LINK_KEYS = ("step_prev", "step_next", "required_form_id")
 REFUSED_KEYS = (*LINK_KEYS, "glossary_terms")  # 화면 입력으로 받지 않는 칸. 값을 보내면 거부하고, 연결 칸의 빈 값은 "연결을 비움"
-HEADER_TEXT_KEYS = ("title", "chapter_name", "source_org", "source_url", "glossary_terms")  # 개인정보를 검사하는 머리말 글 값(15차 1절 2번)
-# 회사가 정한 종류 말고도 머리말에서 늘 막는 것: 특정 사람의 급여(2026-12-27 사용자: 어느 문서에도 남으면 안 됨). 머리말은 해시에 들어가 가릴 수 없음
-HEADER_BLOCKS = frozenset({"salary"})
+HEADER_TEXT_KEYS = ("title", "chapter_name", "source_org", "source_url", "glossary_terms")  # 본문처럼 개인정보를 찾는 머리말의 글 칸(`document_pii`)
 # 개정에서 화면이 보내지 않으면 잇는 값(`kept_values`). 시행일은 판마다 새로 정하고 등급은 문서 값을 따르므로 잇지 않음
 _ACCESS_KEYS = ("dept_owner", "allowed_depts")  # 늘 문서의 지금 값
 _DOCUMENT_KEYS = ("title", "doc_type", "source_tier", "knowledge_pack")  # 게시된 적이 있으면 문서의 지금 값
@@ -86,20 +83,6 @@ def trial_number(prefix: str) -> str:
     return prefix + "000"
 
 
-def header_pii(meta: dict[str, Any], kinds) -> tuple[list[str], list[str]]:
-    """(막을 것, 경고) — `DATA:PII_IN_HEADER:{키}:{종류}`·`WARN:PII_IN_HEADER:{키}:{종류}`. `kinds` 는 막을 종류(설정). `HEADER_BLOCKS` 는 늘 막음."""
-    block, warn = [], []
-    for key in HEADER_TEXT_KEYS:
-        value = meta.get(key)
-        text = " ".join(value) if isinstance(value, list) else value
-        if not text:
-            continue
-        _, b, w = reason_pii(str(text), HEADER_BLOCKS.union(kinds))
-        block += [f"DATA:PII_IN_HEADER:{key}:{k}" for k in b]
-        warn += [f"WARN:PII_IN_HEADER:{key}:{k}" for k in w]
-    return block, warn
-
-
 def write_replaces(text: str, doc_id: str) -> str:
     """검사를 마친 글의 머리말 끝에 대신할 양식을 적음."""
     m = FRONTMATTER.match(text)
@@ -125,7 +108,7 @@ def _parse(text: str) -> dict[str, Any]:
 
 def _depts_unsaid(head: Mapping[str, Any], raw: str) -> bool:
     """머리말에 허용 부서를 적지 않았는지: 칸이 없거나, 한 번 적은 칸이 비었고 바로 다른 칸이나 머리말의 끝이 이어짐(빈 줄은 건너뜀).
-    그 밖의 꼴(여러 줄 목록 · 다음 줄의 값 · 두 번 적음)은 우리가 읽지 못한 값일 수 있어 안 적은 것으로 보지 않음."""
+    그 밖의 꼴(두 번 적음)은 우리가 읽지 못한 값일 수 있어 안 적은 것으로 보지 않음."""
     lines = [line for line in raw.splitlines() if line.strip()]
     at = [i for i, line in enumerate(lines) if line.partition(":")[0].strip() == "allowed_depts"]
     if not at:

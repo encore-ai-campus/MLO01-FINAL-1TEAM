@@ -1,23 +1,23 @@
-"""문서 처리 단계(파이프라인 구현 계획 B.4~B.6): 원본 읽기 → 입력 검사 → 내용 해시 → 문서 유입 분기 → 정제·마스킹 →
+"""문서 처리 단계(파이프라인 구현 계획 B.4~B.6): 원본 읽기 → 입력 검사 → 내용 해시 → 문서 유입 분기 → 정제 →
 청크 분할 → 임베딩 재사용 판정. DB·객체 저장소를 부르지 않는 순수 함수이고, 직전 상태(`Previous`)는 부르는 쪽이 읽어 넘깁니다.
 
 규칙: W1-R4-03A v0.6 4.1(오류 코드)·4.5(분기 표), 경계 계약 v2.0.1 3.5(임베딩 재사용)·4.5(버전 번호)·5.2(해시)·5.4(검사).
 """
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from tokenizers import Tokenizer
-
-from rag_shared.chunking import Chunk, ChunkTokenLimitExceeded, TooManyChunks, chunk_markdown
-from rag_shared.embed_tokens import EMBED_MAX_TOKENS
-from rag_shared.cleanse import DEFAULT_PII_TYPES, cleanse, mask_pii
+from rag_shared.chunking import Chunk, ChunkTokenLimitExceeded, Cut, TooManyChunks, chunk_markdown
+from rag_shared.cleanse import _HALFWIDTH, cleanse, without_format_characters
 from rag_shared.source_check import validate_source
+from rag_shared.source_header import HEADER_TEXT_KEYS
 from rag_shared.version_header import content_hash, parse_source, version_id
 
 BranchKind = Literal["skip", "new_doc", "version_up", "stage_pending", "failed"]
 _VERSION = re.compile(r"v(\d+)\.(\d+)")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 
 
 @dataclass(frozen=True)
@@ -41,7 +41,6 @@ class Previous:
     latest_content_hash: str  # 가장 최근 버전(상태와 관계없음: 반려·급히 내린 내용이 그대로 다시 와도 건너뜀)
     used_versions: tuple[str, ...]  # 그 문서가 쓴 문서 버전 값 전부(반려 포함, 4.5)
     embeddings: Mapping[str, Sequence[float]] = field(default_factory=dict)  # 직전 버전 청크의 임베딩 입력 글 → 벡터
-    current_body: str | None = None  # 현행 버전의 저장된 본문(정제 · 가림을 마친 글). 가리는 규칙이 늘었는지 봄. 되돌렸거나 반려했으면 가장 최근 버전이 아님
     is_relinked: bool = False  # 이번 원본이 머리말에 없는 연결(대신할 양식)을 새로 정함
     allowed_depts: tuple[str, ...] = ()  # 문서의 지금 열람 부서: 그 가운데 꺼진 부서는 새로 더하는 것이 아님
 
@@ -53,54 +52,50 @@ class Processed:
     content_hash: str | None = None
     doc_version: str | None = None
     version_id: str | None = None
-    body: str | None = None  # 정제·마스킹한 본문(버전 머리말은 게시 함수가 붙임)
-    pii_counts: Mapping[str, int] = field(default_factory=dict)
+    body: str | None = None  # 정제하고 형식 문자를 뺀 본문(버전 머리말은 게시 함수가 붙임). 개인정보를 찾아 검수로 보내는 것은 워커(`document_pii`)
     chunks: tuple[Chunk, ...] = ()
     reuse: Mapping[str, Sequence[float]] = field(default_factory=dict)  # 청크 ID → 복사할 임베딩
     compute: tuple[Chunk, ...] = ()  # 새로 임베딩할 청크
     warnings: tuple[str, ...] = ()
 
 
+def _plain(value: Any, *, halfwidth: bool = True) -> Any:
+    """본문의 `cleanse` 처럼 완성형 한글로, 형식 문자(Cf) 제거 및 탭 · 제어 문자는 빈칸으로(비-URL 칸은 반각 숫자·하이픈·괄호 포함)."""
+    if isinstance(value, list):
+        return [_plain(item, halfwidth=halfwidth) for item in value]
+    if not isinstance(value, str):
+        return value
+    cleaned = _CONTROL.sub(" ", without_format_characters(unicodedata.normalize("NFC", value)))
+    return cleaned.translate(_HALFWIDTH) if halfwidth else cleaned
+
+
 def read_source(text: str) -> Source:
-    """원본(텍스트 모드로 읽어 BOM·줄바꿈을 맞춘 글) → 머리말·본문. 다른 형식은 워커가 먼저 글로 바꿔 넘김(`convert_step`)."""
+    """원본(텍스트 모드로 읽어 BOM·줄바꿈을 맞춘 글) → 머리말·본문. 다른 형식은 워커가 먼저 글로 바꿔 넘김(`convert_step`).
+    머리말의 글 칸은 접수 · 이관 · 워커가 모두 여기서 같은 꼴로 읽음."""
     if not text.startswith("---"):
         return Source({}, text.strip(), False)
     try:
         meta, body = parse_source(text)
     except ValueError:
         return Source({}, text.strip(), False, "DATA:FRONTMATTER_PARSE")
-    return Source(meta, body, True)
+    return Source(meta | {key: _plain(meta[key], halfwidth=key != "source_url") for key in HEADER_TEXT_KEYS if key in meta}, body, True)
 
 
 def _is_same_content(prev: Previous, digest: str | None) -> bool:
     return digest is not None and digest == prev.latest_content_hash
 
 
-def _hides_more(prev: Previous, body: str, pii_types: Iterable[str]) -> bool:
-    """내용은 같은데 가리는 규칙이 늘어, 지금 가리면 현행 글보다 더 가려지는지. 다시 올리면 새 판이 되어야 남은 값이 현행에서 사라짐.
-    정제나 다른 까닭으로 달라진 글은 아님: 저장된 글을 한 번 더 가린 것과 같을 때만."""
-    if prev.current_body is None:
-        return False
-    now = mask_pii(cleanse(body), pii_types)[0]
-    return now != prev.current_body and now == mask_pii(prev.current_body, pii_types)[0]
-
-
-def _is_worth_a_version(prev: Previous, body: str, pii_types: Iterable[str]) -> bool:
-    """내용이 같아도 새 판으로 받을지."""
-    return prev.is_relinked or _hides_more(prev, body, pii_types)
-
-
 def decide_branch(source: Source, prev: Previous | None, *, errors: Sequence[str] = (),
-                  digest: str | None = None, pii_types: Iterable[str] = ()) -> Branch:
+                  digest: str | None = None) -> Branch:
     """W1-R4-03A 4.5 의 표를 위에서부터. 원본이 지워진 것(1)은 `worker_remove` 가 함.
-    `errors` 는 입력 검사 결과, `digest` 는 내용 해시, `pii_types` 는 가릴 개인정보 종류."""
+    `errors` 는 입력 검사 결과, `digest` 는 내용 해시."""
     errs = [source.parse_error] if source.parse_error else list(errors)  # 2
     if not source.has_header and not errs:  # 머리말은 접수가 씀: 없는 원본은 접수를 지나지 않은 것
         errs.append("DATA:FRONTMATTER_REMOVED" if prev is not None else "DATA:FRONTMATTER_PARSE")
     if errs:
         return Branch("failed", tuple(errs))
     is_same = prev is not None and _is_same_content(prev, digest)
-    if is_same and not _is_worth_a_version(prev, source.body, pii_types):  # 3
+    if is_same and not prev.is_relinked:  # 3
         return Branch("skip")
     if prev is None:  # 4·5
         return Branch("new_doc")
@@ -135,32 +130,26 @@ def plan_embeddings(chunks: Iterable[Chunk], prev: Mapping[str, Sequence[float]]
     return reuse, compute
 
 
-def process_document(source: Source, prev: Previous | None, *, departments: Mapping[str, bool], tok: Tokenizer,
-                     mask: bool = True, pii_types: Iterable[str] = DEFAULT_PII_TYPES,
-                     max_tokens: int = EMBED_MAX_TOKENS) -> Processed:
+def process_document(source: Source, prev: Previous | None, *, departments: Mapping[str, bool], cut: Cut) -> Processed:
     """B.1~B.5 를 잇습니다. 새 문서·버전 올림이면 청크와 임베딩 계획까지, 그 밖의 분기는 분기만 돌려줍니다.
-    같은 내용이라도 가리는 규칙이 늘었거나 연결이 달라졌으면 새 판입니다.
-    `mask` 는 사내 문서·사규 빌더 경로에서만 참(데이터 팩·법령은 마스킹하지 않음, 경계 계약 5.5)."""
+    같은 내용이라도 연결이 달라졌으면 새 판입니다."""
     meta = dict(source.meta)
     errors, warnings = validate_source(meta, departments=departments, had=prev.allowed_depts if prev else ()) if source.has_header else ([], [])
-    digest = content_hash(meta, source.body) if source.has_header and not errors else None  # 정제·마스킹 전 본문(5.2)
-    branch = decide_branch(source, prev, errors=errors, digest=digest, pii_types=pii_types if mask else ())
+    digest = content_hash(meta, source.body) if source.has_header and not errors else None  # 정제 전 본문(5.2)
+    branch = decide_branch(source, prev, errors=errors, digest=digest)
     if branch.kind not in ("new_doc", "version_up"):
         return Processed(branch, meta, digest, warnings=tuple(warnings))
 
-    body = cleanse(source.body)
-    pii_counts: Mapping[str, int] = {}
-    if mask:
-        body, pii_counts = mask_pii(body, pii_types)
+    body = without_format_characters(cleanse(source.body))
     if not body.strip():
         return Processed(Branch("failed", ("DATA:EMPTY_BODY",)), meta, digest, warnings=tuple(warnings))
     doc_version = next_doc_version(prev.used_versions if prev else ())  # 운영 적재는 머리말의 판 표기를 쓰지 않음(4.5)
     try:
-        chunks = chunk_markdown({**meta, "doc_version": doc_version}, body, tok, max_tokens)
+        chunks = chunk_markdown({**meta, "doc_version": doc_version}, body, cut)
     except ChunkTokenLimitExceeded:
         return Processed(Branch("failed", ("DATA:EMBED_TOKEN_LIMIT",)), meta, digest, warnings=tuple(warnings))
     except TooManyChunks:
         return Processed(Branch("failed", ("DATA:TOO_MANY_CHUNKS",)), meta, digest, warnings=tuple(warnings))
     reuse, compute = plan_embeddings(chunks, prev.embeddings if prev else {})
-    return Processed(branch, meta, digest, doc_version, version_id(meta["doc_id"], doc_version, digest), body, pii_counts,
-                     tuple(chunks), reuse, tuple(compute), tuple(warnings))
+    return Processed(branch, meta, digest, doc_version, version_id(meta["doc_id"], doc_version, digest), body,
+                     chunks=tuple(chunks), reuse=reuse, compute=tuple(compute), warnings=tuple(warnings))

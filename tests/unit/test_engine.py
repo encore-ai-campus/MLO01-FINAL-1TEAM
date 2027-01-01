@@ -396,7 +396,7 @@ def test_retrieve_hybrid():
     p = FakePorts([row("A", bm25=1.0)], [row("B", distance=0.2)])
     emb = Embedder()
     res = run(p.engine(embedder=emb), RetrievalQuery("지결 올릴 때 영수증은?", dept_filter=("FIN",),
-                                                     doc_types=("official_policy",), gate=Gate.READ, tuning=TUNING))
+                                                     doc_types=("official_policy",), gate=Gate.READ, tuning=tuned(expansion__mode="off")))
     assert emb.texts == ["지결 올릴 때 영수증은?"]  # 벡터에는 원래 질의
     assert p.calls["keyword"][1] == ("지결 때 영수증", TUNING.candidates.keyword)
     flt = p.calls["visible_versions"][0]
@@ -707,7 +707,7 @@ def test_graph_channel_adds_seeds_then_neighbors_as_third_list():
     reps = [row("A", doc_id="D1"), row("B", doc_id="D2"), row("m", doc_id="M"), row("n", doc_id="N"), row("p", doc_id="P")]
     p = FakePorts([row("A", doc_id="D1", bm25=2.0), row("B", doc_id="D2", bm25=1.0)], [],
                   rep_rows=reps, graph_docs={"D1": "제목1", "D2": "제목2"}, edges=edges)
-    eng, tuning = p.engine(config=cfg(vector_channel_enabled=False)), tuned(graph__seed_documents=2)
+    eng, tuning = p.engine(config=cfg(vector_channel_enabled=False)), tuned(graph__seed_documents=2, expansion__mode="off")
     res = run(eng, RetrievalQuery("지결 기한", strategy="graph_hybrid", gate=Gate.READ, tuning=tuning))
     assert p.calls["graph_docs"][1] == ["D1", "D2"]  # 키워드·벡터 상위 문서
     # 씨앗(상위 문서 순) 다음 이웃(씨앗 순, 앞 → 뒤 단계). 씨앗끼리 이웃인 D1·D2 와 겹친 N 은 한 번만
@@ -1130,7 +1130,7 @@ def timed(clock, takes_ms, least_ms, *, fail=None, waits=True):
     clock.waited.clear()
     started = clock.now
     try:
-        asyncio.run(eng.retrieve(RetrievalQuery("지결", gate=Gate.READ, tuning=tuned(min_ms=least_ms)), default_reader(HR), today=D1))
+        asyncio.run(eng.retrieve(RetrievalQuery("지결", gate=Gate.READ, tuning=tuned(min_ms=least_ms, expansion__mode="off")), default_reader(HR), today=D1))
     except IndexUnavailable:
         pass
     return round((clock.now - started) * 1000, 3), list(clock.waited)

@@ -12,6 +12,7 @@ from typing import Any
 from uuid import uuid4
 
 from rag_pipeline.candidate_answer import Dropped, Found, explained, surface, surfaces, written
+from rag_shared.cleanse import Bars, Finding, cleanse, hide, hide_pii, without_format_characters
 from rag_shared.concept_candidates import (
     CONCEPT_TASK,
     TASK_TYPES,
@@ -26,12 +27,14 @@ from rag_shared.concept_candidates import (
 from rag_shared.concept_input import ConceptCreateRequest, cleaned
 from rag_shared.current_version import current_predicate
 from rag_shared.errors import ApiError
+from rag_shared.person_names import Staff, people
 from rag_shared.policy import approval_scope_fits
 from rag_shared.policy.document_view import read_level
 from rag_shared.policy.protection import department_only, derivable
 from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
+from rag_shared.salary import pay_scores
 from rag_shared.sql import render
 from rag_shared.term_overlap import term_key
 from rag_shared.version_header import body_of, header_or_empty
@@ -82,10 +85,7 @@ class Basis:
     version_id: str
     doc: Mapping[str, Any]
     concepts: tuple[Mapping[str, Any], ...]
-
-    @property
-    def body(self) -> str:
-        return body_of(self.doc["raw_markdown"])
+    body: str  # 개인정보를 가린 본문(경계 계약 2.7): 저장된 글은 검수자가 두기로 한 번호와 급여가 그대로임
 
     def known(self) -> list[Mapping[str, Any]]:
         """LLM 에게 알릴 만한 용어. 글에 나오는 것부터."""
@@ -115,13 +115,25 @@ async def waiting(conn, today: date, done: Iterable[str]) -> list[Mapping[str, A
     return await conn.fetch(sql, *args)
 
 
-async def read_basis(conn, today: date, version_id: str) -> Basis | None:
+def _mask_document(title: str, body: str, bars: Bars, staff: Staff | None) -> tuple[str, str]:
+    """번호와 문맥 · 직원 명부 기반 급여까지 가려 LLM 에 보낼 (제목, 본문)을 돌려줌."""
+    title = cleanse(without_format_characters(title))
+    title, body = hide_pii(title, bars)[0], hide_pii(body, bars)[0]
+    in_title, in_body = pay_scores(title, body, people(bars.titles), staff)
+    title = hide(title, [Finding("salary", one.start, one.end, one.score) for one in in_title if one.score >= bars.pay])
+    body = hide(body, [Finding("salary", one.start, one.end, one.score) for one in in_body if one.score >= bars.pay])
+    return title, body
+
+
+async def read_basis(conn, today: date, version_id: str, rules: "Rules") -> Basis | None:
     """뽑을 수 있는 문서가 아니게 됐으면 None: 새 판 · 내림 · A급, 판의 머리말이 A급이거나 읽을 수 없음."""
     sql, args = render(DOC_SQL, current=current_predicate(today), version=version_id, derivable=derivable_sql("d"))
     doc = await conn.fetchrow(sql, *args)
     if doc is None or not derivable(read_level(header_or_empty(doc["raw_markdown"]), doc["security_level"])):
         return None
-    return Basis(version_id, dict(doc), tuple(dict(c) for c in await conn.fetch(CONCEPTS_SQL) if _covers(c, doc)))
+    concepts = tuple(dict(c) for c in await conn.fetch(CONCEPTS_SQL) if _covers(c, doc))
+    title, body = _mask_document(doc["title"], body_of(doc["raw_markdown"]), rules.bars, rules.staff)
+    return Basis(version_id, dict(doc) | {"title": title}, concepts, body)
 
 
 async def open_tasks(conn) -> int:
@@ -133,6 +145,8 @@ class Rules:
     """회사 설정 가운데 후보를 가리는 데 쓰는 것."""
     limits: RequestLimitsPolicy
     view: DocumentViewPermissions
+    bars: Bars  # 가릴 개인정보의 기준(`InputPiiPolicy.hides`)
+    staff: Staff | None = None
 
 
 class Judge:
@@ -161,14 +175,14 @@ class Judge:
         return concept
 
     def _create(self, found: Found) -> Candidate:
-        term = surface(found.term, self.text)
+        term = surface(found.term, self.text, self.rules.bars)
         if term_key(term) in self.taken:
             raise Dropped("known_term")
         if term_key(term) == term_key(self.doc["title"]):
             raise Dropped("title")
-        synonyms = surfaces(found.synonyms, self.text, {*self.taken, term_key(term)})
+        synonyms = surfaces(found.synonyms, self.text, {*self.taken, term_key(term)}, self.rules.bars)
         doc, level, depts = self.doc, self.doc["security_level"], sorted(self.doc["allowed_depts"])
-        values = cleaned({"concept_id": f"CON-LLM-{uuid4().hex[:12].upper()}", "canonical_term": term, "description": explained(found.description, (term, *synonyms)),
+        values = cleaned({"concept_id": f"CON-LLM-{uuid4().hex[:12].upper()}", "canonical_term": term, "description": explained(found.description, (term, *synonyms), self.rules.bars),
                           "synonyms": synonyms, "dept_owner": doc["dept_owner"],
                           "knowledge_pack": doc["knowledge_pack"], "security_level": level, "allowed_depts": depts}, self.rules.limits)
         ConceptCreateRequest.model_validate(values)
@@ -180,10 +194,10 @@ class Judge:
 
     def _update(self, found: Found, concept: Mapping[str, Any]) -> Candidate:
         """동의어가 있으면 동의어만, 없으면 설명만: 검수하는 사람이 하나씩 정하게."""
-        if added := surfaces((found.term, *found.synonyms), self.text, self.taken):
+        if added := surfaces((found.term, *found.synonyms), self.text, self.taken, self.rules.bars):
             values = {"synonyms": [*concept["synonyms"], *added]}
         elif self._says_otherwise(found, concept):
-            values = {"description": explained(found.description)}
+            values = {"description": explained(found.description, bars=self.rules.bars)}
         else:
             raise Dropped("known_term")
         values = cleaned(values, self.rules.limits)

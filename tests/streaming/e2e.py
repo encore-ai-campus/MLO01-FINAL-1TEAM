@@ -20,7 +20,7 @@ from stack import CONNECT, SERVICES, STREAM, Stack, new_passwords, quiet, timed,
 from test_api_documents_admin import ADMIN_UID, DOCS, EMP_UID, _as, _ctx
 from test_api_documents_approval_scope import _app
 from test_api_rate_limits import FIN, HR, http, isolated_db, role_pool
-from test_document_workflow_e2e import UPLOAD, _make_pipe_app, _md, _prepare_both
+from test_document_workflow_e2e import DESIGNATED_UID, UPLOAD, _make_pipe_app, _md, _prepare_both
 from test_ingest_reservation_recovery import rustfs
 from test_pipeline_management import versions
 from test_pipeline_worker import CountingEmbedder
@@ -136,7 +136,7 @@ async def seed(db) -> None:
 async def fifty(run: Run, name: str) -> None:
     with timed(f"문서 50개 올리기 초({name})", run.numbers):
         for i in range(50):
-            await run.upload(f"IT-{name.upper()}-{i}", "admin")
+            await run.upload(f"IT-{name.upper()}-{i}", "company_admin")
 
 
 async def story(run: Run) -> None:
@@ -247,8 +247,8 @@ async def lost(run: Run, views: int = 0) -> None:
     owner, ended, down = run.db.owner, f"IT-LOST-{views}-1", f"IT-LOST-{views}-2"  # 끊긴 사이에 끝난 것 · 내린 것
     await run.settings(anomaly_rules=rules_with(**SHORT))
     before = await run.incidents()
-    await run.upload(down, "admin")
-    await run.upload(ended, "admin", handle=False)
+    await run.upload(down, "company_admin")
+    await run.upload(ended, "company_admin", handle=False)
     await asyncio.sleep(5)
     await asyncio.to_thread(run.stack.compose, "stop", "connect")
     await run.drain()
@@ -333,7 +333,7 @@ async def rules(run: Run) -> None:
     await view(usual, docs, security_level="C")  # 옛 감사 줄: 칸이 없음
     await report("like", 20)
     await report("error_report", 9)
-    job = await run.upload("IT-RULE-1", "admin")
+    job = await run.upload("IT-RULE-1", "company_admin")
     print("       처리한 접수", job[:8])
     await asyncio.sleep(15)
     run.check("평소 일로는 울리지 않음", dict(await run.incidents()), {})
@@ -351,7 +351,7 @@ async def rules(run: Run) -> None:
 
     await run.upload("IT-STUCK-2", "fin_mgr")  # 검수 대기까지 처리한 뒤 워커를 멈춘 것으로 침
     pending = (await versions(run.db.owner, "IT-STUCK-2"))["v1.0"]["version_id"]
-    await run.upload("IT-STUCK-1", "admin", handle=False)
+    await run.upload("IT-STUCK-1", "company_admin", handle=False)
     await run.manage("IT-STUCK-2", f"versions/{pending}/approve", handle=False)
     took = await run.soon("멈춘 접수와 멈춘 승인", lambda: _dict(run.incidents()), burst | {"ingestion_stuck": 1, "restore_stuck": 1}, 150)
     run.numbers["멈춘 접수를 알리기까지 초(시한 45)"] = round(took, 1)
@@ -449,7 +449,8 @@ async def go(parts: list[str], s3, raw: str) -> int:
         await db.owner.execute("CREATE TABLE e2e_settings (setting_key text PRIMARY KEY, setting_value jsonb NOT NULL); GRANT SELECT ON e2e_settings TO PUBLIC;"
                                "CREATE OR REPLACE FUNCTION public.fn_stream_settings() RETURNS TABLE (setting_key TEXT, setting_value JSONB) LANGUAGE sql STABLE SECURITY DEFINER"
                                " AS 'SELECT s.setting_key, s.setting_value FROM public.e2e_settings s'")
-        contexts = {"admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"), "fin_mgr": _ctx(FIN, "DEPT_MANAGER", "FIN"), "hr_mgr": _ctx(HR, "DEPT_MANAGER", "HR"),
+        contexts = {"admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"), "company_admin": _ctx(DESIGNATED_UID, "COMPANY_ADMIN", "COMMON"),  # 뒤의 사람이 올리면 바로 게시
+                    "fin_mgr": _ctx(FIN, "DEPT_MANAGER", "FIN"), "hr_mgr": _ctx(HR, "DEPT_MANAGER", "HR"),
                     "fin_emp": _ctx(EMP_UID, "EMPLOYEE", "FIN")}
         pipe_app, api_app = _make_pipe_app(pipe_pool, s3, raw, contexts), _app(app_pool)
         api_app.dependency_overrides[get_auth_context] = pipe_app.dependency_overrides[get_auth_context]

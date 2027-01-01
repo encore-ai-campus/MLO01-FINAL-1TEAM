@@ -1,6 +1,6 @@
 """업무 팩 조회 · 전환 · 평가 게이트(설정 API 명세 v0.5 3.1 · 3.2, 계획 v0.5 4절 E)."""
 import json
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from rag_api.auth.context import AuthContext
@@ -15,6 +15,7 @@ from rag_shared.current_version import KST
 from rag_shared.errors import CheckFailed
 from rag_shared.packs import active_packs_setting_value, parse_active_packs_setting
 from rag_shared.policy_settings import read_policy
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.pack_gate import PackGate
 
 AVAILABLE_PACKS_SQL = """
@@ -157,7 +158,7 @@ async def switch_active_pack(
     trace_id: str,
     *,
     ip: str | None,
-    pii_block: Collection[str],
+    pii_policy: InputPiiPolicy,
     reauthenticated: bool = False,
 ) -> PackSwitchResponse:
     """업무 팩 전환(명세 v0.5 3.2): 유효성 → FOR UPDATE 무변경 → 게이트/사유 → DB+감사 원자 커밋 → APP 교체 + PIPE reload."""
@@ -195,7 +196,7 @@ async def switch_active_pack(
                     if body.reason is None:
                         raise _conflict(gate.failure_code, "최근 검증 기준을 충족한 평가 결과가 없어 강제 전환 사유가 필요합니다.")
                 forced = not gate.quality_ok
-                masked_reason, warnings = check_reason(body.reason, pii_block)
+                masked_reason, warnings = check_reason(body.reason, pii_policy)
 
                 payload = json.dumps(active_packs_setting_value(target), ensure_ascii=False)
                 target_ver = int(await conn.fetchval(_UPDATE_ACTIVE_PACKS_SQL, payload, ctx.user_id))

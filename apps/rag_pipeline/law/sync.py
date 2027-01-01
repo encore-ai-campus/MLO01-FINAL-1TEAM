@@ -15,6 +15,7 @@ import asyncpg
 from tokenizers import Tokenizer
 
 from rag_pipeline.index_dictionary import lock_dictionary
+from rag_pipeline.index_profile import in_use
 from rag_pipeline.law.ports import LawBody, LawSource, LawSourceError
 from rag_pipeline.law.receive import Law, Received, check, receive
 from rag_pipeline.law.store import (
@@ -32,7 +33,7 @@ from rag_pipeline.law.store import (
 from rag_pipeline.law.versions import Key, LawRejected, Slot, last_used, settle, text_digest, version_name
 from rag_pipeline.law_links import save_alias
 from rag_pipeline.storage import LawRawStore, law_raw_key
-from rag_shared.chunking import chunk_markdown
+from rag_shared.chunking import Cut, chunk_markdown
 from rag_shared.current_version import KST, today_kst
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
 from rag_shared.laws import DOC_CODE, RULE, split_articles
@@ -148,8 +149,9 @@ async def _draft(got: Received, slot: Slot, before: str, tools: LawTools) -> _Ve
            "promulgated_date": text.promulgated, "effective_from": text.effective, "effective_to": slot.end,
            "source_type": "api", "raw_uri": uri, "content_markdown": text.markdown, "status": "active",
            "collected_at": datetime.now(KST)}
+    cut = Cut(tools.tokenizer, tools.max_tokens, await in_use(tools.conn))
     differs = set(split_articles(text.markdown)) ^ set(split_articles(before))
-    return _Version(row, hashlib.sha256(body.raw).hexdigest(), len({heading for heading, _ in differs}), _chunks(row, tools))
+    return _Version(row, hashlib.sha256(body.raw).hexdigest(), len({heading for heading, _ in differs}), _chunks(row, cut))
 
 
 async def _keep_raw(store: LawRawStore, doc_code: str, slot: Slot, body: LawBody) -> tuple[str, str]:
@@ -162,8 +164,8 @@ async def _keep_raw(store: LawRawStore, doc_code: str, slot: Slot, body: LawBody
         revision += 1
 
 
-def _chunks(row: dict, tools: LawTools) -> list[dict]:
+def _chunks(row: dict, cut: Cut) -> list[dict]:
     meta = {"doc_id": row["doc_code"], "title": row["title"], "doc_version": row["law_version"]}
     return [{"law_chunk_id": c.chunk_id, "law_version_id": row["law_version_id"], "doc_code": row["doc_code"], "chunk_index": i,
              "section_path": c.section_path, "content": c.content, "embed_text": c.embed_text}
-            for i, c in enumerate(chunk_markdown(meta, row["content_markdown"], tools.tokenizer, tools.max_tokens), 1)]
+            for i, c in enumerate(chunk_markdown(meta, row["content_markdown"], cut), 1)]

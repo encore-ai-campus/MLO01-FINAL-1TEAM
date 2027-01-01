@@ -129,7 +129,16 @@ DECLARE
          "setting_checks": ["auto_classify", "builder_limits", "original_reconcile"],
          "setting_functions": ["public.fn_check_setting_auto_classify(jsonb)",
             "public.fn_check_setting_builder_limits(jsonb)", "public.fn_check_setting_original_reconcile(jsonb)"]},
-        {"version": "20261231_07"}
+        {"version": "20261231_07"},
+        {"version": "20261231_08", "setting_checks": ["capture"],
+         "setting_functions": ["public.fn_check_setting_capture(jsonb)"]},
+        {"version": "20261231_09", "setting_checks": ["scan"], "setting_functions": ["public.fn_check_setting_scan(jsonb)"]},
+        {"version": "20261231_10", "setting_checks": ["question_words"],
+         "setting_functions": ["public.fn_check_setting_question_words(jsonb)", "public.fn_setting_is_words(jsonb)"]},
+        {"version": "20261231_11", "setting_checks": ["index_profile"],
+         "setting_functions": ["public.fn_check_setting_index_profile(jsonb)"]},
+        {"version": "20261231_12", "definers": {"public.fn_hide_rejected_text()": false}},
+        {"version": "20261231_13", "audit_guard": "a5b07075b7dcfaf62f92d4734b3c060606815ae81077859572e3bc9a85eeea43"}
     ]$increments$;
 BEGIN
     IF to_regclass('db_release.migration_history') IS NOT NULL THEN
@@ -561,6 +570,39 @@ BEGIN
                 (('accepted_role','character varying(32)'),('accepted_doc_type','character varying(32)'))) <> 2
     ) THEN
         RAISE EXCEPTION '20261227_06 intake basis contract mismatch';
+    END IF;
+    IF '20261231_12' = ANY(applied) THEN
+        IF NOT EXISTS (
+            SELECT FROM pg_trigger t
+            WHERE t.tgrelid = 'public.document_version'::regclass
+              AND t.tgname = 'trg_hide_rejected_text' AND NOT t.tgisinternal
+              AND t.tgenabled = 'O'
+              AND t.tgfoid = to_regprocedure('public.fn_hide_rejected_text()')
+        ) OR NOT EXISTS (
+            SELECT FROM pg_class c
+            WHERE c.oid = to_regclass('public.document_pii_finding')
+              AND c.relkind = 'r' AND c.relowner = 'rag_db_migrator'::regrole
+              AND has_table_privilege('rag_app', c.oid, 'SELECT')
+              AND NOT has_table_privilege('rag_app', c.oid,
+                  'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN,SELECT WITH GRANT OPTION')
+              AND has_table_privilege('rag_pipeline', c.oid, 'INSERT')
+              AND NOT has_table_privilege('rag_pipeline', c.oid,
+                  'SELECT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN,INSERT WITH GRANT OPTION')
+              AND NOT has_table_privilege('rag_batch', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+              AND NOT has_table_privilege('rag_auth', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+              AND NOT EXISTS (
+                  SELECT FROM aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) acl
+                  WHERE acl.grantee <> c.relowner
+                    AND (acl.grantee = 0 OR acl.is_grantable OR NOT (
+                        (acl.grantee = 'rag_app'::regrole AND acl.privilege_type = 'SELECT')
+                        OR (acl.grantee = 'rag_pipeline'::regrole AND acl.privilege_type = 'INSERT')))
+              )
+              AND NOT EXISTS (
+                  SELECT FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attacl IS NOT NULL
+              )
+        ) THEN
+            RAISE EXCEPTION '20261231_12 pii review trigger or table privilege contract mismatch';
+        END IF;
     END IF;
 END;
 $verify$;

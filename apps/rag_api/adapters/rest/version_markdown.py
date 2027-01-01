@@ -21,7 +21,7 @@ router = APIRouter()
 
 
 @router.get("/documents/{doc_id}/versions/{version_id}/markdown", summary="바꾼 글 받기", response_class=Response, responses={
-    200: {"description": "글로 바꾼 판(검수 대기 · 반려)을 다시 올릴 수 있는 Markdown 으로. 개인정보를 가린 글이고, 머리말은 서버가 다시 씀",
+    200: {"description": "글로 바꾼 판(검수 대기 · 반려)을 다시 올릴 수 있는 Markdown 으로. 쓰인 그대로이되 반려된 판은 걸린 개인정보의 자리가 `●` 이고, 머리말은 서버가 다시 씀",
           "content": {"text/markdown": {"schema": {"type": "string"}}},
           "headers": {"Content-Disposition": {"description": 'attachment; filename="<doc_id>_<doc_version>.md"',
                                               "schema": {"type": "string"}},
@@ -39,4 +39,5 @@ async def admin_get_version_markdown(request: Request, doc_id: DocIdPath, versio
     await rate_limits.enforce(request, ctx, "document", who.trace_id)
     name, text = await documents_admin.get_version_markdown(request.app.state.pool, doc_id, version_id, who)
     return Response(text, media_type="text/markdown", headers={
-        "Cache-Control": _PRIVATE_NO_STORE, "Content-Disposition": f'attachment; filename="{name}"'})
+        "Cache-Control": _PRIVATE_NO_STORE, "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": f'attachment; filename="{name}"'})

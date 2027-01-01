@@ -48,6 +48,7 @@ from rag_api.documents.admin.common import (
     _to_kst,
     unseen_reason,
 )
+from rag_api.documents.admin.findings import FINDINGS_SQL, in_lines
 from rag_api.documents.admin.view import build_document
 from rag_api.documents.compare import diff_markdown
 from rag_api.documents.service import HEAD_CHARS, Opened, not_found
@@ -281,10 +282,12 @@ async def get_version_diff(
             if cand is not None and _is_current_version(doc, cand, day):
                 base = cand
 
+        findings = await conn.fetch(FINDINGS_SQL, version_id)
         conflicts, read = await for_review(conn, who.reader.view, version_id, who.conflict_policy.departments)
 
     base_body = body_of(base["raw_markdown"]) if base is not None else None
     diff = await asyncio.to_thread(diff_markdown, base_body, target_body)
+    findings = await asyncio.to_thread(in_lines, target["raw_markdown"], findings)
 
     fm_owner = target_meta.get("dept_owner")
     fm_allowed = target_meta.get("allowed_depts")
@@ -313,6 +316,7 @@ async def get_version_diff(
         frontmatter=frontmatter,
         hunks=diff.hunks,
         is_coarse=diff.is_coarse,
+        findings=findings,
         conflicts=conflicts,
         trace_id=trace_id,
     )

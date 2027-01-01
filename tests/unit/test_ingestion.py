@@ -4,6 +4,7 @@ import hashlib
 import json
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import asyncpg
@@ -236,13 +237,12 @@ def test_normalized_warning_codes_exclude_uploaded_key_text():
 
     assert normalize_warning_codes([
         "WARN:UNKNOWN_KEY:person@example.test",
-        "WARN:PII_IN_HEADER:title:phone_number",
-        "WARN:PII_IN_HEADER:uploaded_name:phone_number",
-        "WARN:PII_IN_HEADER:title:private_text",
-        "WARN:PII_IN_HEADER:title:resident_registration_number",
+        "WARN:PII_IN_REASON:phone_number",
+        "WARN:PII_IN_REASON:private_text",
+        "WARN:PII_IN_REASON:resident_registration_number",
         "raw uploaded text",
-    ]) == ["WARN:UNKNOWN_KEY:redacted", "WARN:PII_IN_HEADER:title:phone_number",
-           "WARN:PII_IN_HEADER:title:resident_registration_number"]  # 종류 이름은 고정 목록으로만 거름(설정 안 봄)
+    ]) == ["WARN:UNKNOWN_KEY:redacted", "WARN:PII_IN_REASON:phone_number",
+           "WARN:PII_IN_REASON:resident_registration_number"]  # 종류 이름은 고정 목록으로만 거름(설정 안 봄)
 
 
 def test_intake_insert_retains_warning_codes(monkeypatch):
@@ -561,42 +561,15 @@ def test_source_org_is_limited_to_the_column_width(app):
     assert issues(res) == ["DATA:INVALID_VALUE:source_org"]
 
 
-# --- 머리말 글 값의 개인정보(15차 1절 2번) ---------------------------------------------------------------------
+# --- 머리말 글 값의 개인정보: 접수는 받고 워커가 검수로 보냄(tests/integration/test_pii_review.py) ---
 
-@pytest.mark.parametrize("line, code", [
-    ('title: "지출결의서 900101-1234567 매뉴얼"', "DATA:PII_IN_HEADER:title:resident_registration_number"),
-    ('source_org: "계좌 110-123-456789"', "DATA:PII_IN_HEADER:source_org:account_number"),
-    ('source_url: "https://example.test/a?no=900101-1234567"', "DATA:PII_IN_HEADER:source_url:resident_registration_number"),
-    ('glossary_terms: [지출결의, 4111-1111-1111-1111]', "DATA:PII_IN_HEADER:glossary_terms:card_number"),
-])
-def test_header_pii_blocks_upload(app, line, code):
-    res = upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010").replace("---\n# 지출", f"{line}\n---\n# 지출"))
-    assert (res.status_code, res.json()["error"]["code"]) == (400, "VALIDATION_FAILED"), res.text
-    assert code in issues(res) and app.state.intake.jobs == {}
-
-
-@pytest.mark.parametrize("line", ['title: "홍길동 과장 연봉 5,200만 원 조정 통보"', 'title: "홍길동 연봉 52,000,000원"', 'chapter_name: "성명: 홍길동 연봉: 52,000,000원"', 'glossary_terms: [지출결의, 홍길동 과장 급여 350만원]'])
-def test_a_persons_pay_in_the_header_is_refused_whatever_the_setting_says(app, line):
-    """머리말은 가릴 수 없고 특정 사람의 급여는 어느 문서에도 남으면 안 됨(2026-12-27 사용자). 기준의 금액은 받음."""
+@pytest.mark.parametrize("line", ['title: "지출결의서 900101-1234567 매뉴얼"', 'title: "홍길동 과장 연봉 5,200만 원 조정 통보"', 'title: "재무팀 010-1234-5678 안내"', 'source_org: "계좌 110-123-456789"',
+                                  'source_url: "https://example.test/a?no=900101-1234567"', 'glossary_terms: [지출결의, 4111-1111-1111-1111]'])
+def test_a_header_with_personal_data_is_accepted_without_a_word_about_it(app, line):
     key = line.partition(":")[0]
     header = "".join(row + "\n" for row in DOC.replace("IT-FIN-008", "IT-FIN-010").split("---\n")[1].splitlines() if not row.startswith(key + ":"))
-    text = f"---\n{header}{{}}\n---\n# 지출\n본문.\n"
-    res = upload(app, text.format(line))
-    assert (res.status_code, issues(res), app.state.intake.jobs) == (400, [f"DATA:PII_IN_HEADER:{key}:salary"], {}), res.text
-    assert res.json()["error"]["message"] == "머리말 글 값에 주민·외국인등록·여권·운전면허·카드·계좌번호·급여가 있습니다." and "길동" not in res.text
-    assert upload(app, text.format('title: "과장급 연봉 5,200만 원 기준표"'), stored=[]).status_code == 202
-
-
-def test_header_phone_only_warns(app):
-    text = DOC.replace("IT-FIN-008", "IT-FIN-010").replace('title: "지출결의서 작성 매뉴얼"', 'title: "재무팀 02-1234-5678 안내"')
-    res = upload(app, text, stored=[])
-    assert res.status_code == 202, res.text
-    assert "WARN:PII_IN_HEADER:title:phone_number" in res.json()["warnings"]
-
-
-def test_source_url_phone_only_warns(app):
-    res = upload(app, "본문\n", stored=[], **FORM, source_url="https://example.test/tel/02-1234-5678")
-    assert res.status_code == 202 and "WARN:PII_IN_HEADER:source_url:phone_number" in res.json()["warnings"], res.text
+    res = upload(app, f"---\n{header}{line}\n---\n# 지출\n본문.\n", stored=[])
+    assert (res.status_code, res.json()["warnings"]) == (202, []), res.text
 
 
 @pytest.mark.parametrize("url", [
@@ -635,7 +608,7 @@ def test_reason_phone_and_salary_are_masked_in_the_audit_and_warned(app):
     res = upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), stored=[], reason="담당 010-1234-5678 연락. 홍길동 과장 급여 3,500,000원 조정")
     assert res.status_code == 202, res.text
     assert {"WARN:PII_IN_REASON:phone_number", "WARN:PII_IN_REASON:salary"} <= set(res.json()["warnings"])
-    assert "010-1234-5678" not in seen[0]["reason"] and "[연락처]" in seen[0]["reason"] and "[급여]" in seen[0]["reason"]
+    assert "010-1234-5678" not in seen[0]["reason"] and seen[0]["reason"] == "담당 ●●●-●●●●-●●●● 연락. 홍길동 과장 급여 ●●●●●●●●●● 조정"
 
 
 def test_body_pii_is_not_checked_at_the_gate(app):
@@ -1079,3 +1052,17 @@ def test_worker_stops_only_when_document_scope_is_wider_than_intake(doc, scope, 
     from rag_pipeline.worker import _widened_since_intake
 
     assert _widened_since_intake(doc, scope) is widened
+
+
+@pytest.mark.parametrize("account, status", [("ACTIVE", 503), ("PENDING", 403)])
+def test_an_upload_is_refused_before_the_file_is_read_while_the_original_store_is_down(app, account, status):
+    """권한은 먼저 봄: 올릴 수 없는 사람에게는 저장소의 상태를 알리지 않음."""
+    act_as(app, who(status=account))
+    app.state.servers = SimpleNamespace(alive=lambda name: name != "original_store")
+    read = []
+
+    async def body():
+        read.append(1)
+        yield b"x"
+    response = request(app, "POST", URL, content=body(), headers={"content-type": "multipart/form-data; boundary=x"})
+    assert response.status_code == status and not read

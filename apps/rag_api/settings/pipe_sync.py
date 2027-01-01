@@ -10,12 +10,15 @@ from typing import Literal
 import httpx
 
 from rag_api.shared.config import Config
+from rag_shared import metrics
+from rag_shared.engine_health import refuse_5xx
 from rag_shared.internal_http import (
     SETTINGS_SYNC_PATH,
     SETTINGS_SYNC_TOKEN_HEADER,
     internal_https_client,
     normalize_internal_token,
 )
+from rag_shared.server_state import ServerState
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +45,7 @@ class PipeSyncClient:
         self._client = client
         self._token = normalize_internal_token(token, "APP_PIPE_SYNC_TOKEN")
         self._timeout_s = timeout_s
+        self.server: ServerState | None = None  # 접수 앱의 상태. 앱이 넣음
         self._owns_client = owns_client
 
     @classmethod
@@ -56,19 +60,31 @@ class PipeSyncClient:
         )
         return cls(client, token=cfg.app_pipe_sync_token, timeout_s=cfg.pipe_sync_timeout_s, owns_client=True)
 
+    async def _post(self, op: SyncOp, **headers: str) -> httpx.Response:
+        async with asyncio.timeout(self._timeout_s):
+            return await self._client.post(
+                SETTINGS_SYNC_PATH,
+                json={"op": op},
+                headers={SETTINGS_SYNC_TOKEN_HEADER: self._token, **headers},
+                timeout=self._timeout_s,
+            )
+
+    async def ask(self) -> None:
+        """접수 앱이 답하는지만."""
+        refuse_5xx(await self._post("probe", **{metrics.CHECK: "1"}))
+
     async def sync(self, op: SyncOp, target_version: int, policy_key: str | None = None) -> PipeSyncState:
         """`policy_key` 가 없으면 활성 팩 판, 있으면 PIPE 가 그 정책 키에 실제로 쓰는 판(`policy_versions`)을 견줌."""
+        if self.server is not None and not self.server.alive:
+            return _sync_failed("PIPE 가 죽어 있어 내부 설정 동기화를 부르지 않음(%s)", op, code="DOWN")
         try:
-            async with asyncio.timeout(self._timeout_s):
-                response = await self._client.post(
-                    SETTINGS_SYNC_PATH,
-                    json={"op": op},
-                    headers={SETTINGS_SYNC_TOKEN_HEADER: self._token},
-                    timeout=self._timeout_s,
-                )
+            response = await self._post(op)
         except Exception as e:
+            self._suspect()
             return _sync_failed("PIPE 내부 설정 동기화 호출 실패(%s): %s", op, type(e).__name__, code=type(e).__name__)
         if response.status_code != 200:
+            if response.status_code >= 500:
+                self._suspect()
             return _sync_failed(
                 "PIPE 내부 설정 동기화 비정상 응답(%s): HTTP %d", op, response.status_code, code=f"HTTP_{response.status_code}",
             )
@@ -83,6 +99,10 @@ class PipeSyncClient:
         ):
             return _sync_failed("PIPE 내부 설정 동기화 응답 형식 오류(%s)", op, code="INVALID_BODY")
         return "synced" if _applied_version(data, policy_key) >= target_version else "stale"
+
+    def _suspect(self) -> None:
+        if self.server is not None:
+            self.server.suspect()
 
     async def close(self) -> None:
         if self._owns_client:

@@ -9,12 +9,14 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from uuid import UUID
 
+from rag_pipeline import document_pii
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
 from rag_pipeline.offboarding.items import Item
 from rag_pipeline.offboarding.values import Finder, redacted_hash
 from rag_pipeline.retag_sql import doc_update
 from rag_shared.account_state import lock_accounts
 from rag_shared.embedding import embed_text
+from rag_shared.policy_settings import read_policy
 from rag_shared.source_check import TITLE_MAX
 from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import header_or_empty
@@ -145,6 +147,9 @@ async def _write(conn, item: Item, text: VersionText, plan: _Plan) -> None:
     # 글이 그대로면 해시도 그대로: 같은 원본을 다시 올린 것은 바뀐 것이 없는 업로드로 끝남
     new_hash = redacted_hash(plan.raw) if plan.raw != text.row["raw_markdown"] else None
     await conn.execute(VERSION_FUNCTION, item.version_id, plan.raw, new_hash, plan.reason)
+    if new_hash is not None and text.row["version_status"] == "pending_review":  # 걸린 자리는 글이 바뀔 때 DB 트리거가 지움(증분 20261231_12)
+        policy, staff = await read_policy(conn, "input_pii_policy"), await document_pii.staff_of(conn)
+        await document_pii.save(conn, item.version_id, plan.raw, document_pii.look_again(plan.raw, policy, staff))
     if plan.chunks:
         await _write_chunks(conn, text, plan)
     if plan.title != text.row["title"]:

@@ -89,7 +89,7 @@ ALLOWED = {
     ("rag_api/feedback/review.py", "import Viewer"): TYPE,
     ("rag_pipeline/builder_upload.py", "import Viewer"): TYPE,
     ("rag_api/search/archive.py", "import Viewer"): TYPE,
-    ("rag_api/documents/admin/access.py", "import Viewer"): TYPE,
+    ("rag_shared/policy/version_access.py", "import Viewer"): TYPE,
     ("rag_shared/concept_access.py", ".any_type"): "출처 문서가 없는 용어: 종류가 없어 부서와 A급만 봄",
     ("rag_api/knowledge/tasks.py", "import Viewer"): TYPE,
     ("rag_pipeline/intake_models.py", "import Viewer"): TYPE,

@@ -82,13 +82,15 @@ EXEMPT = {
     # 문서의 열람 값 · 소관을 바꿀 때: 등록된 쌍의 상대 문서에서 등급 · 부서만 읽어 우선하는 쪽이 달라지는지 봄. 응답에 내지 않음
     "PRIORITY_PAIRS_SQL": None,
     "REGISTERED_PAIRS_SQL": ("{derivable}", "{other_derivable}"),
+    # 쪼갠 사내 문서가 하나라도 있는지(참 · 거짓)만. 문서 번호 · 본문은 읽지 않음. 응답에 나가는 것은 관리자가 쪼개는 숫자를 바꿔 저장할 때의 `409` 하나
+    "HAS_CHUNKS": None,
 }
 BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "LINEAGE_SQL", "RESTRICTED_SQL", "AVAILABLE_PACKS_SQL", "DATA_VERSION_SQL", "FINGERPRINT_SQL", "CONCEPTS_SQL",  # 본문(chunk · raw_markdown)을 읽지 않는 예외
             "ADMIN_CONCEPTS_SQL", "RELATED_DOCS_SQL", "SOURCE_LOCK_SQL", "CANDIDATES_SQL", "SOURCE_SEEN_SQL", "SOURCE_DOC_SQL",
             "DOCUMENT_LOCK_SQL", "PAIR_INSERT_SQL", "CONFLICT_PAIRS_SQL", "RELATIONS_SQL", "RELATION_TYPES_SQL", "DEPARTMENTS_SQL", "OWNERS_SQL", "TASK_TITLES_SQL", "UNSEEN_DOCS_SQL", "TASK_DOCS_SQL", "TASK_KEPT_SQL", "PRIORITY_PAIRS_SQL", "REGISTERED_PAIRS_SQL")
 
 
-ADMIN_DOCS_MODULES = frozenset({"documents/admin/common.py"})
+ADMIN_DOCS_MODULES = frozenset({"documents/admin/common.py", "rag_shared/version_lookup.py"})
 
 
 def _scan_sql_acl_slots(entries):
@@ -140,7 +142,7 @@ def test_sql_reading_chunks_or_documents_has_acl_slot():
 
 
 def test_admin_sql_scope_rule_is_restricted_to_admin_module():
-    """문서 관리 SQL(`documents/admin/common.py`)은 `{scope}` 자리를 강제하고, 그 밖의 파일은 `{scope}` 로 `{where}` 를 우회하지 못함."""
+    """문서 관리 SQL(`documents/admin/common.py` · `rag_shared/version_lookup.py`)은 `{scope}` 자리를 강제하고, 그 밖의 파일은 `{scope}` 로 `{where}` 를 우회하지 못함."""
     admin_mod = "documents/admin/common.py"
     _, admin_ok, _, v_ok = _scan_sql_acl_slots([(admin_mod, ast.parse('Q = "SELECT doc_id FROM document d WHERE {scope}"'))])
     assert admin_ok == 1 and v_ok == []

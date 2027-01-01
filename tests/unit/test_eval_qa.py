@@ -482,7 +482,7 @@ def test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch):
     call = jsonl(work / "Q1.jsonl")[2]
     assert rec.pop("calls") == [{k: call[k] for k in ("prompt_sha", "output", "reused")}] and len(rec.pop("config_sha")) == 64
     assert rec == {
-        "key": "main:Q1", "id": "Q1", "condition": "off", "strategy": "hybrid", "reused": False, "behavior": "answer_with_citation", "question": "정산 기한",
+        "key": "main:Q1", "id": "Q1", "condition": "flat", "strategy": "hybrid", "reused": False, "behavior": "answer_with_citation", "question": "정산 기한",
         "answer_text": "정산 기한은 5일입니다.", "contexts": [f"A 본문 {n}" for n in range(1, 6)],  # 인용한 것만이 아니라 넘긴 순서대로 모두
         "sent": [f"A::v1.0::c00{n}" for n in range(1, 6)], "cited": ["A::v1.0::c001"], "reference": "포인트1\n포인트2",
         "expected_answer_points": ["포인트1", "포인트2"], "expected_docs": ["A"], "result": "answered",

@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from uuid import UUID
 
 from rag_pipeline.convert.errors import ConvertError, Limits
-from rag_pipeline.convert.process import convert
+from rag_pipeline.convert.process import Reading, convert
 from rag_pipeline.convert_step import CONVERT_KEY, CONVERT_LOCK
 from rag_pipeline.offboarding.items import Item
 from rag_pipeline.offboarding.redaction import Embed, Redactor, VersionText, redact_in_database
@@ -19,11 +19,12 @@ from rag_pipeline.original import unpack
 from rag_pipeline.reservation_locks import advisory_lock
 from rag_pipeline.storage import ArchiveStore, OriginalStore, Storage, StorageContentError
 from rag_shared.account_state import lock_accounts, lock_offboarding_users, run_to_finish
+from rag_shared.text_reading import ReadFailed
 from rag_shared.upload_formats import MARKDOWN
 
-# 바꾸며 글을 읽지 못한 것(변환 경고). 여기 든 값은 찾지 못하므로 건수로 알림. 그림은 뺌(경계 계약 5.5: 그림 안의 이름은 찾지 못함)
+# 바꾸며 글을 읽지 못했거나 틀리게 읽었을 수 있는 것(변환 경고). 여기 든 값은 찾지 못하므로 건수로 알림. 그림은 뺌(경계 계약 5.5: 그림 안의 이름은 찾지 못함)
 UNREAD = frozenset(f"WARN:CONVERT_{name}" for name in (
-    "COMMENT", "EMBEDDED", "FILLED_FIELD", "HEADER_FOOTER", "HIDDEN", "MARGIN_LINE", "OCR_LAYER", "PLACEHOLDER", "ROTATED", "UNREADABLE", "UNREAD_PAGE", "UNUSED_NOTE"))
+    "COMMENT", "EMBEDDED", "FILLED_FIELD", "HEADER_FOOTER", "HIDDEN", "MARGIN_LINE", "OCR_LAYER", "PLACEHOLDER", "ROTATED", "SCANNED_PAGE", "UNREADABLE", "UNREAD_PAGE", "UNUSED_NOTE"))
 MARK_SQL = "UPDATE document_intake SET original_gone_at = coalesce(original_gone_at, now()) WHERE intake_id = $1"
 UNMARK_SQL = """
 UPDATE document_intake SET original_gone_at = NULL
@@ -66,12 +67,13 @@ class Places:
     archive: ArchiveStore | None
     remover: Storage | None  # 판 삭제 전용 열쇠로 연 원본 저장소(16차 171줄). 없으면 원본은 지우지 않음
     limits: Limits
+    reading: Reading | None  # 스캔본을 읽는 법
     embed: Embed
     before_writing: Callable[[], Awaitable[None]]  # 대상 계정이 그대로인지 되돌릴 수 없는 일 앞에서 다시 봄
     reason: str  # 감사의 사유 글: 밤 작업인지 사람이 짚은 것인지
     dry_run: bool = False
     removed: set[UUID] = field(default_factory=set)  # 폐기가 원본을 지운 접수
-    partly_read: int = 0  # 읽지 못한 글이 있는 원본의 수
+    partly_read: int = 0  # 읽지 못했거나 틀리게 읽었을 수 있는 글이 있는 원본의 수
     on_written: Callable[[Item, Collection[UUID]], Awaitable[None]] | None = None
 
     async def look(self, item: Item, begun: bool) -> Look:
@@ -166,9 +168,11 @@ class Places:
             return original.text
         try:
             async with advisory_lock(self.conn, CONVERT_LOCK, CONVERT_KEY, wait=True):  # 바꾸기는 서버에서 한 번에 하나(convert_step)
-                done = await convert(original.file, original.source_format, self.limits)
+                done = await convert(original.file, original.source_format, self.limits, self.reading)
         except ConvertError as e:
             raise CannotPurge(e.code) from None
+        except ReadFailed as e:  # 다음 실행이 다시 봄
+            raise CannotPurge(e.job_code) from None
         self.partly_read += any(":".join(warning.split(":")[:2]) in UNREAD for warning in done.warnings)
         return f"{original.text}\n{done.markdown}"
 

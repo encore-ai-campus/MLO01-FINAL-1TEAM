@@ -88,7 +88,7 @@ async def _change(conn, edit: Edit, body) -> tuple[str, str, dict, list[str]]:
         if "related_doc_ids" in body.values.model_fields_set:  # 다른 부서 B급 문서를 단 개념이 승인으로 생기지 않게
             raise invalid("related_doc_ids", "관련 문서는 요청하지 않습니다(승인 뒤 관리자가 용어 사전 수정으로 붙임).")
         values = ontology_admin.create_fields(edit, body.values) | {"dept_owner": dept}
-        values["description"], warnings = _pii("description", values["description"], edit.pii_block)
+        values["description"], warnings = _pii("description", values["description"], edit.pii_policy)
         values["allowed_depts"] = _acl(values["security_level"], values.get("allowed_depts"), set(values))
         _check_own_acl(values["security_level"], values["allowed_depts"], dept)
         key = candidate_key(values["canonical_term"], None if values["security_level"] in WHOLE_DEPTS else dept)
@@ -100,13 +100,13 @@ async def _change(conn, edit: Edit, body) -> tuple[str, str, dict, list[str]]:
     values = cleaned(body.values.model_dump(exclude_unset=True), edit.limits)
     warnings = []
     if "description" in values:
-        values["description"], warnings = _pii("description", values["description"], edit.pii_block)
+        values["description"], warnings = _pii("description", values["description"], edit.pii_policy)
     before = {name: concept[name] for name in values}
     return CONCEPT_TASK, body.concept_id, {"op": "update", "values": values, "before": before, "scope": scope}, warnings
 
 
 async def submit(edit: Edit, body: ChangeRequest) -> CandidateResponse:
-    reason, warnings = _pii("reason", body.reason, edit.pii_block)
+    reason, warnings = _pii("reason", body.reason, edit.pii_policy)
     async with edit.pool.acquire() as conn, conn.transaction():
         task_type, target_id, payload, more = await _change(conn, edit, body)
         payload |= {"origin": ORIGIN, "requested_by": str(edit.ctx.user_id)}

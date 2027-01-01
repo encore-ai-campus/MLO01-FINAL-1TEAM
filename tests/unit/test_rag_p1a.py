@@ -250,7 +250,7 @@ def test_hierarchical_disabled_expansion_or_zero_related_weight_skips_extra_lane
     ports = _MultiLanePorts({"지결 기한": [orig_row]}, [], [row("REL-1", doc_id="XX-FIN-901", bm25=None)])
     res_off = asyncio.run(
         ports.engine().retrieve(
-            RetrievalQuery("지결 기한", gate=Gate.READ, tuning=TUNING), default_reader(HR), today=D1
+            RetrievalQuery("지결 기한", gate=Gate.READ, tuning=tuned(expansion__mode="off")), default_reader(HR), today=D1
         )
     )
     assert ports.keyword_queries == [("지결 기한", K)] and ports.rep_calls == []

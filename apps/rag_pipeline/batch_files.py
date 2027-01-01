@@ -8,15 +8,16 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from rag_pipeline.auto_classify import Paper
-from rag_pipeline.convert.errors import Converted, ConvertError, Limits
+from rag_pipeline.convert.errors import Converted, ConvertError, Limits, is_from_picture
 from rag_pipeline.convert.guides import GUIDES
 from rag_pipeline.convert.package import check_format
-from rag_pipeline.convert.process import convert
+from rag_pipeline.convert.process import Reading, convert
 from rag_pipeline.original import text_of, unpack
 from rag_pipeline.upload_file import UploadedFile
 from rag_shared.policy_settings.upload_formats import UploadFormatsPolicy
 from rag_shared.processing import read_source
 from rag_shared.source_check import TITLE_MAX
+from rag_shared.text_reading import ReadFailed
 from rag_shared.upload_formats import MARKDOWN, save_as, shown
 
 _TITLE_LINE = re.compile(r"^#\s+(.+?)\s*#*\s*$", re.M)
@@ -37,6 +38,7 @@ class ImportedText:
     """파일 하나에서 읽은 것."""
     paper: Paper
     uploaded: UploadedFile
+    from_picture: bool  # 그림에서 읽은 글자가 듦. 분명한 문서여도 검수를 기다림(워커의 판정과 같음)
 
     def is_in(self, stored: bytes) -> bool:
         """앞서 넣은 원본이 이 파일인지. 그때 서버가 쓴 머리말은 뺌."""
@@ -73,7 +75,7 @@ def _relative(root: Path, file: Path) -> str:
     return unicodedata.normalize("NFC", file.relative_to(root).as_posix())
 
 
-async def read_file(source: SourceFile, formats: UploadFormatsPolicy, max_bytes: int) -> ImportedText:
+async def read_file(source: SourceFile, formats: UploadFormatsPolicy, max_bytes: int, reading: Reading | None) -> ImportedText:
     suffix = source.file.suffix.lower()
     kind = suffix.removeprefix(".")
     if kind not in formats.allowed:
@@ -84,21 +86,23 @@ async def read_file(source: SourceFile, formats: UploadFormatsPolicy, max_bytes:
         data = await asyncio.to_thread(source.file.read_bytes)
     except OSError as exc:
         raise CannotImport(f"파일을 읽지 못했습니다({type(exc).__name__})") from None
-    uploaded, done = await _text(data, kind, formats)
+    uploaded, done = await _text(data, kind, formats, reading)
     path, heading = Path(source.path), _TITLE_LINE.search(done.markdown)
     # 큰따옴표는 머리말에 쓰지 못하는 글자
     title = (heading[1] if heading else path.stem).replace('"', "'").strip()[:TITLE_MAX]
-    return ImportedText(Paper(title, done.markdown, path.parts[:-1], path.stem, done.left_out, done.is_unread), uploaded)
+    return ImportedText(Paper(title, done.markdown, path.parts[:-1], path.stem, done.left_out, done.is_unread), uploaded, is_from_picture(done.warnings))
 
 
-async def _text(data: bytes, kind: str, formats: UploadFormatsPolicy) -> tuple[UploadedFile, Converted]:
+async def _text(data: bytes, kind: str, formats: UploadFormatsPolicy, reading: Reading | None) -> tuple[UploadedFile, Converted]:
     if kind == MARKDOWN:
         return _markdown(data)
     try:
         await asyncio.to_thread(check_format, data, kind)
-        done = await convert(data, kind, Limits(formats.max_pages, formats.timeout_seconds))
+        done = await convert(data, kind, Limits(formats.max_pages, formats.timeout_seconds, copy_ban=formats.copy_ban_words), reading)
     except ConvertError as exc:
         raise CannotImport(GUIDES.get(exc.code, exc.code)) from None
+    except ReadFailed as exc:
+        raise CannotImport(f"스캔본의 글자를 읽지 못했습니다({exc.code}). 글자 읽기 서버를 확인하고 다시 돌립니다") from None
     return UploadedFile(kind, data), done
 
 

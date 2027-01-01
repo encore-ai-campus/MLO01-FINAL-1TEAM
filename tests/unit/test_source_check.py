@@ -342,3 +342,17 @@ def test_an_empty_list_is_a_wrong_value_not_a_missing_one(key):
 def test_an_empty_list_where_a_value_is_required_is_one_error():
     assert check(effective_from=[])[0] == ["DATA:MISSING_FIELD:effective_from"] and check(title=[])[0] == ["DATA:MISSING_FIELD:title"]
     assert check(step_prev=[], step_next=[], glossary_terms=[]) == ([], [])  # 목록 칸은 빈 목록이 맞음
+
+
+@pytest.mark.parametrize("line, errors", [
+    ("step_prev: T-FIN-000", []), ("glossary_terms: 적격증빙", []), ("step_prev: null", []),
+    ("step_prev: 7", ["DATA:INVALID_VALUE:step_prev"]), ("glossary_terms: 2026", ["DATA:INVALID_VALUE:glossary_terms"]),
+    ("step_prev: T-FIN-000, T-FIN-009", ["DATA:INVALID_VALUE:step_prev"]), ("step_prev: 외주 규정", ["DATA:INVALID_VALUE:step_prev"]),
+    ("step_prev:\n  - T-FIN-000\n  - T-FIN-009", []), ("step_prev:\n- 외주 규정", ["DATA:INVALID_VALUE:step_prev"]),
+    ("step_prev:\n  T-FIN-000", ["DATA:INVALID_VALUE:step_prev"]), ("glossary_terms:\n  적격증빙", ["DATA:INVALID_VALUE:glossary_terms"]),
+    ("glossary_terms:\n- 연차: 쉬는 날", ["DATA:INVALID_VALUE:glossary_terms"]),
+])
+def test_a_list_key_written_without_brackets_is_read_or_reported(line, errors):
+    """읽지 못한 값을 말없이 비우지 않음."""
+    meta, _ = parse_source(SRC.replace("step_next:", f"{line}\nstep_next:"))
+    assert validate_source(meta, departments=DEPTS)[0] == errors

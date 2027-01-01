@@ -170,4 +170,3 @@ def connect(scene: Scene, monkeypatch, *, folders: Path | None = None) -> None:
     monkeypatch.setattr(offboarding, "build_archive_store", lambda cfg: ArchiveStore(scene.archives))
     monkeypatch.setattr(offboarding, "build_original_remover", lambda cfg: scene.remover)
     monkeypatch.setattr(embedding, "load_embedder", lambda cfg: (None, scene.embedder))
-    monkeypatch.setattr(offboarding, "time_left", lambda *args: 6600.0)  # 시험은 하루 중 아무 때나 돎

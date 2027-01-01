@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 import asyncpg
 import pytest
-from fakes import real_tokenizer_path, settings_snapshot
+from fakes import cut_by, real_tokenizer_path, settings_snapshot
 from feature_rules import feature_rules
 from integration_common import apply_increment
 from test_api_feedback import HEADER, add_version
@@ -27,6 +27,7 @@ from rag_shared.auth_context import get_auth_context
 from rag_shared.chunking import archive_json, chunk_markdown, version_chunks
 from rag_shared.current_version import KST
 from rag_shared.embed_tokens import load_tokenizer
+from rag_shared.policy_settings import parse_setting
 
 BASE = "/admin/v1/feedback/"
 EXPORT = BASE + "golden-candidates/export"
@@ -107,7 +108,7 @@ def test_a_cleaned_up_chunk_is_found_again_in_the_text_of_its_version(clock):
     tok = load_tokenizer(real_tokenizer_path())
     raw = head("C", "ALL_EMP").replace("fixture archived body", "# 제목\n\n" + "\n".join(
         f"## 제{i}장\n### 제{i}조 (기준)\n{i}번째 조의 옛 기준입니다. " + "정산 기한과 절차를 적습니다. " * 20 + "\n" for i in (1, 2, 3)))
-    same = chunk_markdown({"doc_id": "FB-CUT", "doc_version": "v0.8", "title": ""}, raw.split("---\n", 2)[2], tok)
+    same = chunk_markdown({"doc_id": "FB-CUT", "doc_version": "v0.8", "title": ""}, raw.split("---\n", 2)[2], cut_by(tok))
     assert len(same) == 3
 
     async def run():
@@ -120,7 +121,7 @@ def test_a_cleaned_up_chunk_is_found_again_in_the_text_of_its_version(clock):
             second, unknown, closed = "FB-CUT::v0.8::c002", "FB-CUT::v0.8::c009", "FB-CUT::v0.7::c002"
             feedback = await add_feedback(owner, 311, [second, unknown, closed], [version, hidden])
             api = Api(pool)
-            api.app.state.split_version = partial(version_chunks, tok=tok)
+            api.app.state.split_version = partial(version_chunks, cut=cut_by(tok))
             async with http(api.app) as client:
                 async def evidence():
                     shown = await client.get(BASE + feedback)
@@ -131,8 +132,8 @@ def test_a_cleaned_up_chunk_is_found_again_in_the_text_of_its_version(clock):
                 await owner.execute("UPDATE document_version SET chunk_archive_uri = 's3://x', chunk_archive_version_id = 'x', chunk_archive_sha256 = $2"
                                     " WHERE version_id = $1", version, archived_sha256(version, "v0.8", same))
                 found, missing, denied = await evidence()
-                api.app.state.split_version = partial(version_chunks, tok=tok, max_tokens=150)  # 게시한 뒤 상한이 바뀜: 번호는 같고 글이 다름
-                assert version_chunks({"raw_markdown": raw, "doc_id": "FB-CUT", "doc_version": "v0.8"}, tok, 150)[second].content != same[1].content
+                api.app.state.split_version = partial(version_chunks, cut=cut_by(tok, 150))  # 게시한 뒤 상한이 바뀜: 번호는 같고 글이 다름
+                assert version_chunks({"raw_markdown": raw, "doc_id": "FB-CUT", "doc_version": "v0.8"}, cut_by(tok, 150))[second].content != same[1].content
                 assert (await evidence())[0].items() >= not_the_same.items()
             assert (found["section_path"], found["is_current"]) == (same[1].section_path, False)
             assert found["text"].startswith("2번째 조의 옛 기준입니다.") and found["text"].strip() == same[1].content.strip()
@@ -404,6 +405,17 @@ def test_golden_candidate_export(clock):
                 api.ctx = user()
                 assert (await client.get(EXPORT)).json()["error"]["code"] == "ROLE_REQUIRED"
                 assert len(await owner.fetch(GOLDEN_AUDITS)) == len(cond) + 6  # 422 · 403 은 감사 없음
+
+                # 질문의 개인정보는 설정 `questions` 와 상관없이 늘 가려서 내고, 회사가 더한 직함도 씀. DB 의 글은 그대로
+                told = "900101-1234567 · 010-1234-5678, 탁봄 매니저 연봉 5,200만 원이 맞나요?"
+                await owner.execute("UPDATE answer_feedback SET query_text = $2 WHERE feedback_id = $1", UUID(first), told)
+                api.ctx = user(role="ADMIN")
+                for changes, pay in (({}, "5,200만 원"), ({"questions": "mask"}, "5,200만 원"), ({"person_titles": ["매니저"]}, "●●●●●● ●")):
+                    api.app.state.settings_snapshot = settings_snapshot(input_pii_policy=parse_setting("input_pii_policy", changes))
+                    text = (await client.get(EXPORT, params={"format": "csv"})).content.decode("utf-8-sig")
+                    for out in (await cases(), list(csv.DictReader(io.StringIO(text)))):
+                        assert {c["source_feedback_id"]: c["query"] for c in out}[first] == f"●●●●●●-●●●●●●● · ●●●-●●●●-●●●●, 탁봄 매니저 연봉 {pay}이 맞나요?"
+                assert await owner.fetchval("SELECT query_text FROM answer_feedback WHERE feedback_id = $1", UUID(first)) == told
 
     asyncio.run(run())
 

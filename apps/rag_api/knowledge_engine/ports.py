@@ -3,7 +3,7 @@
 저장소를 바꿀 때 이 인터페이스 뒤의 어댑터만 갈아 끼웁니다.
 열람 판정은 `acl.py` 가 계산해 `AccessFilter` 로 넘기고 어댑터는 번역만 합니다.
 """
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Literal, Protocol
@@ -105,6 +105,14 @@ class ArchiveSearch(Protocol):
     async def search(self, query: ArchiveQuery, who: Reader) -> ArchiveSearchResponse: ...
 
 
+@dataclass(frozen=True)
+class EmbedEgress:
+    """원격 임베딩 전송 확인과 감사에 넘기는 맥락."""
+    pack: str | None = None
+    trace_id: str | None = None
+    question_text: str | None = None
+    note: Callable[[str], None] | None = None
+
+
 class Embedder(Protocol):
-    def embed_query(self, text: str, *, pack: str | None = None, trace_id: str | None = None,
-                    question_text: str | None = None) -> list[float]: ...
+    def embed_query(self, text: str, *, pack: str | None = None, egress: EmbedEgress | None = None) -> list[float]: ...

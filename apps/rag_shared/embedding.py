@@ -8,7 +8,7 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from openai import OpenAI
+from openai import APIConnectionError, InternalServerError, OpenAI
 from tokenizers import Tokenizer
 
 from rag_shared.embed_tokens import count_embed_tokens
@@ -42,6 +42,11 @@ def _to_unit(vec: list[float]) -> list[float]:
     if norm == 0:
         raise ValueError("임베딩 벡터 길이가 0")
     return [x / norm for x in vec]
+
+
+def is_unanswered(exc: Exception) -> bool:
+    """접속 실패 · 시간 초과 · 5xx."""
+    return isinstance(exc, (TimeoutError, APIConnectionError, InternalServerError))
 
 
 class OpenAIEmbeddingClient:

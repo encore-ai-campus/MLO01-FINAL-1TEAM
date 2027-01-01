@@ -14,13 +14,16 @@ from http import HTTPStatus
 from fastapi import FastAPI, Response
 from prometheus_client import (CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, disable_created_metrics,
                                generate_latest, start_http_server)
+from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from rag_shared.cleanse import LABELS
 from rag_shared.metric_reading import Reading
 from rag_shared.models.slots import REASONS, slots_in
+from rag_shared.text_reading import FAILURES
 
 PATH = "/metrics"
+CHECK = "X-Server-Check"  # 다른 앱이 상태를 물을 때 다는 머리: 2초마다 오는 것이 사람의 요청을 묽게 하지 않게 세지 않음
+CHECK_PATHS = frozenset({"/api/v1/auth/me", "/internal/v1/settings/sync", "/health", "/healthz"})
 OTHER = "other"
 # 목표가 검색 1초 · 답변 5초(요구사항 T4-02)라 1 과 5 가 경계에 있어야 함
 LATENCY = (.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 20, 30, 60)
@@ -36,7 +39,6 @@ def _allow(metric, values: Iterable[str], preset: Iterable[str] | None = None) -
     _known[metric] = frozenset(values)
     for value in (*values, OTHER) if preset is None else preset:
         metric.labels(value)
-
 
 def _labelled(kind, name: str, label: str, values: Iterable[str], **options):
     metric = kind(name, name, [label], registry=None, **options)
@@ -86,9 +88,13 @@ AUDIT_FAILURES = Counter("rag_audit_write_failures_total", "rag_audit_write_fail
 MODEL_INFO = _per_slot(Gauge, "rag_model_info")  # 지금 쓰는 모델의 판. 0 이면 규칙
 MODEL_SHADOW = _per_slot(Counter, "rag_model_shadow_total", "agree", ("true", "false"))  # 그림자가 LLM 에 넘길 조각을 똑같이 골랐는지
 MODEL_SKIPPED = _per_slot(Counter, "rag_model_skipped_total", "reason", [f"{role}{reason}" for role in ("", "shadow_") for reason in REASONS])
+TEXT_READING_SECONDS = _plain(Histogram, "rag_text_reading_latency_seconds", buckets=LATENCY)  # 글자 읽기 서버를 부른 시간
+CAPTURES = _labelled(Counter, "rag_capture_total", "outcome", ("read", "ALREADY_READING", "NOT_AN_IMAGE", "NOT_RECEIVED", *FAILURES))
+
+# 기대는 서버(`server_state.py`)가 살아 있으면 1. 이 프로세스가 보는 서버만 나옴
+DEPENDENCY_UP = Gauge("rag_dependency_up", "rag_dependency_up", ["dependency"], registry=None)
 
 REFLECTED_SECONDS = _plain(Histogram, "rag_ingest_duration_seconds", buckets=REFLECTED)
-MASKED = _labelled(Counter, "rag_ingest_masked_items_total", "kind", LABELS)
 SLOT_WAIT_SECONDS = _plain(Histogram, "rag_ingest_embed_slot_wait_seconds", buckets=SLOT_WAIT)
 RECONCILE_FOUND = _labelled(Counter, "rag_reconcile_diff_total", "kind", ("reservation", "noncurrent_chunks", "archive", "original_removed"))
 CONFLICT_CHECK_UNFINISHED = _plain(Counter, "rag_conflict_check_unfinished_total")  # 올린 문서와 부딪치는 조항 찾기를 끝내지 못함
@@ -106,14 +112,14 @@ _DB_COUNTS = {
     "swap_s": ("rag_embedding_swap_stopped_seconds", None),  # 임베딩 모델을 바꾸느라 적재가 멈춘 지. 진행 중이 아니면 None
 }
 
-
 db_counts = Reading(_DB_COUNTS)
 unverified = Reading({"unverified": ("rag_documents_unverified_items", None)})  # 읽는 주기가 달라 따로
 _AUDIT = (AUDIT_EVENTS, AUDIT_FAILURES)
-PIPE = (HTTP_REQUESTS, HTTP_SECONDS, ACL_DENIED, *_AUDIT)
+PIPE = (HTTP_REQUESTS, HTTP_SECONDS, ACL_DENIED, DEPENDENCY_UP, *_AUDIT)
 API = (*PIPE, SEARCH_SECONDS, QA_SECONDS, EMBED_SECONDS, STAGE_SECONDS, SEARCH_OVER_MIN, SEARCH_FALLBACKS, QA_FALLBACKS, SEARCH_LLM_CALLS,
-       QA_INSUFFICIENT, CITATIONS_DROPPED, LLM_SLOT_WAIT_SECONDS, FEEDBACK_RECEIVED, FEEDBACK_LINK_FAILURES, MODEL_INFO, MODEL_SHADOW, MODEL_SKIPPED)
-WORKER = (JOBS_ENDED, LAST_SUCCESS, REFLECTED_SECONDS, MASKED, SLOT_WAIT_SECONDS, RECONCILE_FOUND, CONFLICT_CHECK_UNFINISHED, db_counts, unverified, *_AUDIT)
+       QA_INSUFFICIENT, CITATIONS_DROPPED, LLM_SLOT_WAIT_SECONDS, FEEDBACK_RECEIVED, FEEDBACK_LINK_FAILURES, MODEL_INFO, MODEL_SHADOW, MODEL_SKIPPED,
+       TEXT_READING_SECONDS, CAPTURES)
+WORKER = (DEPENDENCY_UP, JOBS_ENDED, LAST_SUCCESS, REFLECTED_SECONDS, SLOT_WAIT_SECONDS, RECONCILE_FOUND, CONFLICT_CHECK_UNFINISHED, db_counts, unverified, *_AUDIT)
 
 
 def registry(collectors: Iterable) -> CollectorRegistry:
@@ -124,14 +130,21 @@ def registry(collectors: Iterable) -> CollectorRegistry:
 
 
 # --- 내보내기 ----------------------------------------------------------------------------------------------------
+def is_server_check(scope: Scope) -> bool:
+    return scope["path"].removeprefix(scope.get("root_path", "")) in CHECK_PATHS and CHECK in Headers(scope=scope)
+
 class RequestMetrics:
-    """응답의 수와 시간. 시간은 응답이 시작될 때까지: 진행 상태(SSE)와 내려받기는 몇 분씩 이어져 응답 시간이 아님. 수집 요청 자신은 뺌."""
+    """응답의 수와 시간. 시간은 응답이 시작될 때까지: 진행 상태(SSE)와 내려받기는 몇 분씩 이어져 응답 시간이 아님. 수집 요청 자신과 다른 앱의 상태 확인은 뺌."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
+    @staticmethod
+    def _is_check(scope: Scope) -> bool:
+        return scope["path"].removeprefix(scope.get("root_path", "")) == PATH or is_server_check(scope)
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["path"] == PATH:
+        if scope["type"] != "http" or self._is_check(scope):
             return await self.app(scope, receive, send)
         started, answered = time.monotonic(), False
 
@@ -252,6 +265,21 @@ def citations_dropped(count: int) -> None:
     _add(CITATIONS_DROPPED, count=count)
 
 
+def dependency_up(name: str, alive: bool) -> None:
+    with suppress(Exception):
+        DEPENDENCY_UP.labels(name).set(alive)
+
+
+def text_reading():
+    """그림 한 장에서 글자 읽기."""
+    return _timed(TEXT_READING_SECONDS)
+
+
+def capture_ended(outcome: str) -> None:
+    """캡처 한 번: `read` 또는 읽지 못한 까닭."""
+    _add(CAPTURES, outcome)
+
+
 def feedback_types(types: Iterable[str]) -> None:
     """피드백 종류의 목록은 접수 계약에 하나."""
     _allow(FEEDBACK_RECEIVED, types)
@@ -308,12 +336,6 @@ def job_ended(outcome: str | None, reflected_s: float | None) -> None:
             LAST_SUCCESS.set_to_current_time()
     if reflected_s is not None:
         _observe(REFLECTED_SECONDS, reflected_s)
-
-
-def items_masked(counts: Mapping[str, int]) -> None:
-    """게시하거나 검수로 넘긴 본문에서 가린 개인정보: 종류 → 수."""
-    for kind, count in counts.items():
-        _add(MASKED, kind, count)
 
 
 def conflict_check_unfinished() -> None:

@@ -109,7 +109,7 @@ async def seed(conn) -> None:
                            USERS[2], f"신고 {DOCS[doc][0]}", f"답변 {mark(doc)}", doc)
 
 
-def _memory_store(cfg):
+def _memory_store(cfg, **_):
     return MemoryOriginalStore(cfg.raw_bucket)
 
 

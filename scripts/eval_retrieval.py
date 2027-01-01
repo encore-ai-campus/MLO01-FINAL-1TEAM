@@ -32,10 +32,11 @@ import os
 import statistics
 import time
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import date, datetime
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
@@ -57,6 +58,7 @@ from rag_api.qa.evidence import Judged, Question, judge
 from rag_api.rules import values
 from rag_api.settings import departments, ontology
 from rag_api.shared.config import Config
+from rag_api.shared.embed_egress import EmbeddingTransferBlocked, PolicyCheckedEmbedder
 from rag_shared.current_version import KST, today_kst
 from rag_shared.embed_check import MISMATCH, load_reference, same_model
 from rag_shared.embedding import OpenAIEmbeddingClient
@@ -595,19 +597,41 @@ async def procedures(pool, rules, cases: list[dict]) -> set[str]:
     return {c["id"] for c in cases if service.analyze(c["query"], rules, names[c.get("pack") or "it_service"]).procedure}
 
 
-def check_embedding_model(cfg: Config) -> None:
-    """임베딩 서버가 기준 파일(`EMBED_REFERENCE_PATH`)의 모델인지. 결과에 적는 모델이 실제로 잰 모델이게."""
-    if not same_model(OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, 60, cfg.embed_api_key).embed_query, load_reference(cfg.embed_reference_path)):
-        raise SystemExit(MISMATCH)
+def embedding_client(cfg: Config, timeout_s: float = 60) -> OpenAIEmbeddingClient:
+    return OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, timeout_s, cfg.embed_api_key)
 
 
-async def open_engine(cfg: Config, *, embedder=None, warmup: bool = True,
+def approved(cfg: Config, inner) -> PolicyCheckedEmbedder:
+    """앱과 같은 전송 승인을 지나는 임베더. 저장본(`CachedEmbedder`)은 안쪽에 둠: 이력을 뺀 글의 벡터가 섞인 글의 것으로 남지 않게."""
+    return PolicyCheckedEmbedder(inner, cfg, approve=cfg.llm_transfer_policy.approval())
+
+
+def packs_of(cases: list[dict]) -> set[str]:
+    return {actor(case).active_pack for case in cases}
+
+
+def check_embedding_model(cfg: Config, packs: Collection[str]) -> None:
+    """임베딩 서버가 기준 파일(`EMBED_REFERENCE_PATH`)의 모델인지. 결과에 적는 모델이 실제로 잰 모델이게. 재는 팩 가운데 하나라도 전송 승인이
+    없으면 멈춤: 엔진은 막히면 키워드만으로 찾아, 그 결과가 잰 값으로 남음."""
+    if not cfg.vector_channel_enabled:
+        return
+    embedder = approved(cfg, embedding_client(cfg))
+    for pack in sorted(packs):
+        try:
+            same = same_model(partial(embedder.embed_query, pack=pack), load_reference(cfg.embed_reference_path))
+        except EmbeddingTransferBlocked:
+            raise SystemExit(f"전송 정책(LLM_TRANSFER_POLICY_FILE)이 원격 임베딩을 허용하지 않아 재지 않았습니다(쓰임새 embedding, 팩 {pack})") from None
+        if not same:
+            raise SystemExit(MISMATCH)
+
+
+async def open_engine(cfg: Config, *, packs: Collection[str] = ("it_service",), embedder=None, warmup: bool = True,
                       today: date | None = None) -> tuple[asyncpg.Pool, KnowledgeEngine]:
     """개발 DB 풀, 온톨로지 사전·검색 통계 적재, 임베딩 예열, KnowledgeEngine. eval_qa 도 씀."""
     pool = await asyncpg.create_pool(cfg.database_url, min_size=cfg.db_pool_size, max_size=cfg.db_pool_size)
     need_warmup = embedder is None and warmup
     if embedder is None:
-        embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
+        embedder = approved(cfg, embedding_client(cfg, cfg.embed_timeout_s))
     search = build_search(pool, embedder, cfg, waits=False)  # 걸린 시간을 재므로 찾기의 최소 시간을 끔
     async with pool.acquire() as conn:
         if cfg.graph_backend == "age":
@@ -616,7 +640,7 @@ async def open_engine(cfg: Config, *, embedder=None, warmup: bool = True,
     await term_stats.refresh(search.keyword, today=today)
     if need_warmup:
         # 모델을 올리는 첫 호출(약 1초)이 질의 시간 제한(EMBED_TIMEOUT_S)에 걸리지 않게 미리 부름
-        check_embedding_model(cfg)
+        check_embedding_model(cfg, packs)
     return pool, search.engine
 
 
@@ -663,19 +687,21 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
     trace = outside_repo(trace).resolve() if trace else None
 
     cached: CachedEmbedder | None = None
-    if embed_cache is not None:
-        cached = CachedEmbedder(embed_cache, cfg.embed_model, OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, 60, cfg.embed_api_key))
+    if embed_cache is not None and cfg.vector_channel_enabled:
+        cached = CachedEmbedder(embed_cache, cfg.embed_model, embedding_client(cfg))
+        if not cfg.embed_is_local:  # 질문을 보내기 앞에
+            check_embedding_model(cfg, packs_of(cases))
         for case in cases:  # 먼저 모두 만들어 둠: 첫 호출이 느려도 질의의 시간 제한에 걸리지 않게
-            cached.embed_query(case["query"])
-        if cached.made:
-            check_embedding_model(cfg)
+            approved(cfg, cached).embed_query(case["query"], pack=actor(case).active_pack)
+        if cached.made and cfg.embed_is_local:
+            check_embedding_model(cfg, packs_of(cases))
         cached.save()
 
     company = widened(await measured_settings(settings, cfg.database_url), expansion)
     evidence, tuning = company.evidence, company.tuning
     trial = eval_model.load(model, cfg, tuning)
     used = eval_model.Used(trial)
-    pool, engine = await open_engine(cfg, embedder=cached, warmup=cached is None, today=today)
+    pool, engine = await open_engine(cfg, packs=packs_of(cases), embedder=cached and approved(cfg, cached), warmup=cached is None, today=today)
     if without_keyword:
         engine.keyword = NoKeyword()
     stats = term_stats.current()

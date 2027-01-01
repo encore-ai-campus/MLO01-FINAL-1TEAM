@@ -65,8 +65,8 @@ def flags(event):
 
 def test_answered_shows_only_cited_documents_and_sent_all_of_them():
     response, event, run = record(t.FakeEngine(t.result(FOUND)), says(1))
-    assert {k: event[k] for k in ("trace_id", "result", "llm")} == {"trace_id": response.trace_id, "result": "answered", "llm": "remote"}
-    assert event["answered_at"].endswith("+09:00") and set(event) == {"trace_id", "answered_at", "result", "llm", "docs"}
+    assert {k: event[k] for k in ("trace_id", "result", "llm")} == {"trace_id": response.trace_id, "result": "answered", "llm": "remote"} and event["embedding"] == "none"
+    assert event["answered_at"].endswith("+09:00") and set(event) == {"trace_id", "answered_at", "result", "llm", "embedding", "docs"}
     assert flags(event) == {"IT-A": ("A", False, True), "IT-B": ("B", True, True), "IT-C": ("C", False, True)}  # 문서마다 한 번
     assert uuid.UUID(event["docs"][0]["version_id"]) == FOUND[0].doc.version_id
     assert run["evidence"] == [c.chunk_id for c in FOUND] and run["sentences"] == {"written": 1, "kept": 1} and run["llm_error"] is None

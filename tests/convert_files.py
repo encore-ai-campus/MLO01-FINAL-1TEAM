@@ -1,4 +1,5 @@
 """변환 시험에 쓰는 합성 파일. 실물은 저장소에 두지 않음."""
+import hashlib
 import io
 import zipfile
 
@@ -121,8 +122,37 @@ def merged_sides(x, y, height=20):
     return out + "".join(text(x + column * 80 + 3, y - row * height - 14, s) for row, column, s in cells)
 
 
-def pdf(*pages):
-    """pages: 내용, 또는 (내용, 그림의 폭과 높이, 주석 [(종류, 글) 또는 주석 그대로], 쪽에 더 적을 것)."""
+def _rc4(key, data):
+    box, j, out = list(range(256)), 0, bytearray()
+    for i in range(256):
+        j = (j + box[i] + key[i % len(key)]) % 256
+        box[i], box[j] = box[j], box[i]
+    i = j = 0
+    for byte in data:
+        i = (i + 1) % 256
+        j = (j + box[i]) % 256
+        box[i], box[j] = box[j], box[i]
+        out.append(byte ^ box[(box[i] + box[j]) % 256])
+    return bytes(out)
+
+
+def _permissions(allowed, number):
+    """여는 암호가 없고 할 수 있는 일(`/P`)만 적은 보안 사전(표준 보안 4판, 글은 잠그지 않는 `Identity`)."""
+    padding, owner = bytes.fromhex("28bf4e5e4e758a4164004e56fffa01082e2e00b6d0683e802f0ca9fe6453697a"), b"o" * 32
+    key = hashlib.md5(padding + owner + (allowed % 2 ** 32).to_bytes(4, "little") + number).digest()
+    for _ in range(50):
+        key = hashlib.md5(key).digest()
+    user = hashlib.md5(padding + number).digest()
+    for i in range(20):
+        user = _rc4(bytes(c ^ i for c in key), user)
+    return (f"<< /Filter /Standard /V 4 /R 4 /Length 128 /CF << >> /StmF /Identity /StrF /Identity /P {allowed} /O <{owner.hex()}> /U <{user.hex()}{'00' * 16}> >>")
+
+
+NO_COPY, COPY_ONLY = -3904 & ~16, -3904 | 16  # 32비트의 5번째가 "글과 그림을 꺼내도 됨"
+
+
+def pdf(*pages, permissions=None):
+    """pages: 내용, 또는 (내용, 그림의 폭과 높이, 주석 [(종류, 글) 또는 주석 그대로], 쪽에 더 적을 것). `permissions` 는 `NO_COPY` · `COPY_ONLY`."""
     objects = [b""]
 
     def add(body):
@@ -149,9 +179,12 @@ def pdf(*pages):
                         f"/XObject << /Im1 {image} 0 R >> >> /Annots [{' '.join(f'{i} 0 R' for i in marks)}] {' '.join(more)} >>"))
     objects[tree] = f"<< /Type /Pages /Kids [{' '.join(f'{k} 0 R' for k in kids)}] /Count {len(kids)} >>".encode()
     root = add(f"<< /Type /Catalog /Pages {tree} 0 R >>")
+    number, lock = b"0123456789abcdef", ""
+    if permissions is not None:
+        lock = f" /Encrypt {add(_permissions(permissions, number))} 0 R /ID [<{number.hex()}> <{number.hex()}>]"
     out, offsets = b"%PDF-1.7\n", []
     for i, body in enumerate(objects[1:], 1):
         offsets.append(len(out))
         out += b"%d 0 obj\n" % i + body + b"\nendobj\n"
     table = b"xref\n0 %d\n0000000000 65535 f \n" % len(objects) + b"".join(b"%010d 00000 n \n" % o for o in offsets)
-    return out + table + b"trailer << /Size %d /Root %d 0 R >>\nstartxref\n%d\n%%%%EOF" % (len(objects), root, len(out))
+    return out + table + b"trailer << /Size %d /Root %d 0 R%s >>\nstartxref\n%d\n%%%%EOF" % (len(objects), root, lock.encode(), len(out))

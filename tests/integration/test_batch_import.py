@@ -5,10 +5,11 @@ import unicodedata
 from pathlib import Path
 
 import pytest
-from convert_files import docx, p
+from convert_files import docx, p, pdf
 from fakes import real_tokenizer_path
 from formats_common import FORM, check_number
 from job_logs import job_logs
+from reading_server import reading_server
 from test_api_documents_admin import ADMIN_UID, _ctx
 from test_api_rate_limits import FIN
 from test_document_workflow_e2e import DESIGNATED_UID
@@ -180,6 +181,24 @@ def test_a_held_document_opens_after_it_is_approved_and_then_moved(batch):
         assert (await b.apply(by=DESIGNATED_UID))["연차.md"][0] == "검수 대기"
         first, second = await b.documents()
         assert second["version_status"] == "pending_review" and (second["dept_owner"], second["allowed_depts"]) == ("HR", ["HR"]) and second["doc_id"] == first["doc_id"]
+    batch(go)
+
+
+@in_folder
+def test_a_clear_scan_waits_for_a_person(batch, monkeypatch):
+    """분명한 문서는 바로 게시하는 설정이어도 그림에서 읽은 글은 검수로. 읽는 서버가 없거나 멈추면 넣지 않고, 다음에 다시."""
+    async def go(b):
+        b.put("개발/배포.pdf", pdf(("", (595, 842), [])))
+        assert (await b.apply())["개발/배포.pdf"][:2] == ["못 넣음", "글자가 없는 PDF(스캔본)입니다. 원본 문서나 글자를 고를 수 있는 PDF 로 올려 주세요."]
+        with reading_server() as reader:
+            monkeypatch.setenv("TEXT_READING_ORIGIN", reader.url)
+            reader.status = 500
+            assert "읽지 못했습니다(SERVER_ERROR)" in (await b.apply())["개발/배포.pdf"][1] and await b.c.receipts() == 0
+            reader.status = 200
+            reader.says("제1조(배포 절차와 코드 리뷰) 배포 절차를 정한다.", top=600)
+            row = (await b.apply(run=False))["개발/배포.pdf"]
+            assert row[0] == "검수 대기" and row[-1] == "그림에서 읽은 글이라 원본과 견줘야 함"
+            assert await b.owner.fetchval("SELECT requires_review FROM document_intake")
     batch(go)
 
 
@@ -400,17 +419,17 @@ def test_a_new_version_is_published_only_while_the_document_is_as_it_was_importe
 
 @in_folder
 def test_pay_that_is_left_is_told_before_and_after(batch):
-    """직급별 기준표는 가리지 않지만 워커가 게시하지 않음: 확인 표에도 보류로."""
+    """가리지 않지만 워커가 게시하지 않음: 확인 표에도 보류로."""
     async def go(b):
-        b.put("개발/배포.md", CLEAR + "\n| 직급 | 연봉 |\n|---|---|\n| 과장 | 52,000,000원 |\n")
+        b.put("개발/배포.md", CLEAR + "\n| 성명 | 연봉 |\n|---|---|\n| 홍길동 | 52,000,000원 |\n")
         b.put("개발/둘.md", CLEAR + "둘\n")
         assert "개발/배포.md | 보류" in (await b.command())[1]
         assert (await b.apply())["개발/배포.md"][0] == "보류"
-        b.put("개발/둘.md", CLEAR + "\n| 직급 | 연봉 |\n|---|---|\n| 과장 | 53,000,000원 |\n")
+        b.put("개발/둘.md", CLEAR + "\n| 성명 | 연봉 |\n|---|---|\n| 홍길동 | 53,000,000원 |\n")
         assert (await b.apply())["개발/둘.md"][0] == "검수 대기"
         rows = await b.owner.fetch("SELECT allowed_depts, version_status, convert_warnings FROM document_version JOIN document USING (doc_id) ORDER BY document_version.created_at, doc_id")
         assert sorted((r["allowed_depts"][0], r["version_status"], len(r["convert_warnings"] or ())) for r in rows) == [("COMMON", "pending_review", 1), ("ENG", "active", 0), ("ENG", "pending_review", 1)]
-        assert all(w.startswith("WARN:SALARY_LEFT:") for r in rows for w in r["convert_warnings"] or ())
+        assert all(w.startswith("WARN:SALARY_HIDDEN:") for r in rows for w in r["convert_warnings"] or ())
     batch(go)
 
 
@@ -422,8 +441,6 @@ def test_files_it_refuses(batch, tmp_path):
         b.put("깨진 문서.docx", b"not a zip")
         b.put("다른 글자.md", "한글".encode("cp949"))
         b.put("빈 파일.md", " \n")
-        b.put("번호.md", "# 담당자 900101-1234568 안내\n\n배포\n")
-        b.put("연봉.md", "# 홍길동 과장 연봉 5,200만 원 조정 통보\n\n배포\n")
         b.put("큰 파일.md", "가" * 400_000)
         b.put("~$잠금.docx", b"x")
         b.put(".숨김/글.md", CLEAR)
@@ -434,10 +451,9 @@ def test_files_it_refuses(batch, tmp_path):
         limits = DEFAULTS["request_limits"].model_dump(mode="json") | {"upload_max_bytes": 1_048_576}
         await b.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('request_limits', $1::jsonb) ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value", json.dumps(limits))
         got = await b.apply()
-        assert set(got) == {"머리말.md", "옛 문서.doc", "깨진 문서.docx", "다른 글자.md", "빈 파일.md", "번호.md", "연봉.md", "큰 파일.md"}
+        assert set(got) == {"머리말.md", "옛 문서.doc", "깨진 문서.docx", "다른 글자.md", "빈 파일.md", "큰 파일.md"}
         assert {row[0] for row in got.values()} == {"못 넣음"} and "1,048,576바이트" in got["큰 파일.md"][1]
-        assert "업로드 화면" in got["머리말.md"][1] and "DOCX" in got["옛 문서.doc"][1] and got["번호.md"][1].startswith("DATA:PII_IN_HEADER:title")
-        assert got["연봉.md"][1] == "DATA:PII_IN_HEADER:title:salary"
+        assert "업로드 화면" in got["머리말.md"][1] and "DOCX" in got["옛 문서.doc"][1]
         assert await b.owner.fetchval("SELECT count(*) FROM document_intake") == 0
     batch(go)
 
@@ -474,12 +490,13 @@ def test_an_import_publishes_clear_documents_of_every_format(batch):
         b.put("개발/배포 담당 규정.docx", word("담당 900101 1234567"))
         b.put("개발/절차.md", CLEAR)
         b.put("개발/연락망.md", "# 배포 연락망과 코드 리뷰\n\n| 담당 | 900101 | 1234567 |\n")
-        want = {"개발/배포 규정.docx": "게시", "개발/배포 담당 규정.docx": "보류", "개발/절차.md": "게시", "개발/연락망.md": "보류"}
+        b.put("개발/제목.md", "# 배포 담당 010-2345-6789 코드 리뷰\n\n배포와 코드 리뷰를 정한다.\n")
+        want = {"개발/제목.md": "보류", "개발/배포 규정.docx": "게시", "개발/배포 담당 규정.docx": "보류", "개발/절차.md": "게시", "개발/연락망.md": "보류"}
         _, out, _ = await b.command()
         assert {name: row.split(" | ")[1] for name in want for row in out.splitlines() if row.startswith(name)} == want
         assert {name: row[0] for name, row in (await b.apply()).items()} == want
         assert {d["title"]: d["version_status"] for d in await b.documents()} == {"배포 규정": "active", "배포 담당 규정": "pending_review", "배포 절차와 코드 리뷰": "active",
-                                                                             "배포 연락망과 코드 리뷰": "pending_review"}
+                                                                             "배포 연락망과 코드 리뷰": "pending_review", "배포 담당 010-2345-6789 코드 리뷰": "pending_review"}
     batch(go)
 
 

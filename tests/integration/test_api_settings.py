@@ -355,7 +355,7 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                 pipe_poller_app = pipe_main.create_app()
 
                 from storage_fakes import MemoryOriginalStore
-                with patch.object(pipe_main, "build_original_store", side_effect=lambda cfg: MemoryOriginalStore(cfg.raw_bucket)):
+                with patch.object(pipe_main, "build_original_store", side_effect=lambda cfg, **_: MemoryOriginalStore(cfg.raw_bucket)):
                     async with contextlib.AsyncExitStack() as running:
                         # 부르는 PIPE 는 주기로 읽지 않음: 아래 stale 확인이 0.1초 주기와 겹치면 synced 가 됨
                         for pipe, every in ((pipe_app, "60"), (pipe_poller_app, "0.1")):
@@ -671,7 +671,7 @@ def test_pack_switch_direct_put_blocked_until_reauth(monkeypatch):
                 pipe_app = pipe_main.create_app()
                 from storage_fakes import MemoryOriginalStore
                 with (
-                    patch.object(pipe_main, "build_original_store", side_effect=lambda cfg: MemoryOriginalStore(cfg.raw_bucket)),
+                    patch.object(pipe_main, "build_original_store", side_effect=lambda cfg, **_: MemoryOriginalStore(cfg.raw_bucket)),
                     patch.object(internal_sync, "reload_pipe_snapshot", wraps=internal_sync.reload_pipe_snapshot) as reload,
                 ):
                     async with pipe_app.router.lifespan_context(pipe_app), httpx.AsyncClient(

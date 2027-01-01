@@ -1,6 +1,6 @@
 """문서 관리 파이프라인 복원 작업 4종(4.1 승인 · 6.1 되돌리기 · 6.2 되살리기 · 6.3 복원 결과)."""
 import json
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from datetime import date
 from typing import Any
 from uuid import UUID
@@ -28,6 +28,7 @@ from rag_api.documents.admin.common import (
     _review_version_changed,
     _to_kst,
 )
+from rag_api.documents.admin.findings import HAS_SALARY_SQL
 from rag_api.documents.admin.restore_access import access_change, access_after, restored_document, version_refusal
 from rag_api.documents.service import not_found
 from rag_api.shared.reasons import check_reason
@@ -37,6 +38,7 @@ from rag_shared.policy import ACCESS_KEYS
 from rag_shared.policy.permission import Action, decide
 from rag_shared.policy.document_view import not_view_sql
 from rag_shared.policy.protection import denial_reason
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.source_check import approval_scope_fits
 from rag_shared.sql import render
 from rag_shared.version_header import split_header
@@ -117,10 +119,10 @@ async def approve_version(
     body: OptionalReasonRequest,
     who: Access,
     *,
-    pii_block: Collection[str],
+    pii_policy: InputPiiPolicy,
 ) -> RestoreJobAcceptedResponse:
-    """4.1 검수 대기 판 승인(202). DB 원본 current_version_id · 소관 부서 · 열람 값을 작업에 담아 넘김."""
-    masked_reason, warnings = check_reason(body.reason, pii_block)
+    """4.1 검수 대기 판 승인(202). 쓰인 글 그대로 게시하므로, 특정 사람의 급여가 걸린 판은 사유가 있어야 함. DB 원본 current_version_id · 소관 부서 · 열람 값을 작업에 담아 넘김."""
+    masked_reason, warnings = check_reason(body.reason, pii_policy)
 
     async with pool.acquire() as conn, conn.transaction():
         doc, versions = await _fetch_reviewed(pool, conn, who, doc_id)
@@ -144,6 +146,9 @@ async def approve_version(
         if not approval_scope_fits(doc, target_meta):
             raise _conflict("APPROVAL_ACL_CONFLICT", "게시 전에 문서와 검수 대기 판의 열람 범위를 확인해 주세요.")
 
+        if masked_reason is None and await conn.fetchval(HAS_SALARY_SQL, version_id, pii_policy.salary_person_score):
+            raise ApiError(422, "VALIDATION_FAILED", "특정 사람의 급여로 보이는 금액이 있는 판입니다. 그대로 게시해도 되는 까닭을 사유에 적어 주세요.", {"field": "reason"})
+
         db_cur = next((v for v in versions if v["version_id"] == doc["current_version_id"]), None)
         job_id = await _enqueue_restore_job(conn, "approve", doc, db_cur, target, who, masked_reason)
 
@@ -157,10 +162,10 @@ async def rollback_version(
     who: Access,
     *,
     today: date | None = None,
-    pii_block: Collection[str],
+    pii_policy: InputPiiPolicy,
 ) -> RestoreJobAcceptedResponse:
     """6.1 직전 보관 판(N-1)으로 되돌리기(202). 볼 수 없는 문서 · 판은 404 + acl_denied(via=rollback)."""
-    masked_reason, warnings = check_reason(body.reason, pii_block)
+    masked_reason, warnings = check_reason(body.reason, pii_policy)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
@@ -196,13 +201,13 @@ async def reactivate_version(
     who: Access,
     *,
     today: date | None = None,
-    pii_block: Collection[str],
+    pii_policy: InputPiiPolicy,
 ) -> RestoreJobAcceptedResponse:
     """6.2 보관 판 되살리기(202). 볼 수 없는 문서 · 판은 404 + acl_denied(via=reactivate)."""
     day = today or today_kst()
     if body.effective_to is not None and body.effective_to < day:
         raise ApiError(422, "VALIDATION_FAILED", "effective_to: 오늘 이후 날짜여야 합니다.", {"field": "effective_to"})
-    masked_reason, warnings = check_reason(body.reason, pii_block)
+    masked_reason, warnings = check_reason(body.reason, pii_policy)
 
     async with pool.acquire() as conn, conn.transaction():
         doc, versions = await _fetch_managed(pool, conn, who, doc_id, Action.REACTIVATE)

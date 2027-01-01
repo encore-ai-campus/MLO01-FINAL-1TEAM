@@ -66,7 +66,7 @@ class Link(NamedTuple):
 async def save(state, trail: AnswerTrail, asked: Asked) -> bool:
     """`state` 는 앱의 것(`pool` · `versions`). 응답 없이 끝난 요청은 근거가 LLM 으로 나갔을 때만 남기고, 신고할 답변이 없으므로
     임시 줄에는 두지 않음. 남길 것을 남기지 못했을 때만 False."""
-    worth = {"all": trail.response or trail.sent, "feedback_only": trail.response}  # `off` 는 없음
+    worth = {"all": any((trail.response, trail.sent, getattr(trail, "embedding_sent", ()))), "feedback_only": trail.response}  # `off` 는 없음
     if not worth.get(asked.mode):
         return True
     if asked.shadow:

@@ -5,9 +5,10 @@
 """
 import hashlib
 import json
+import math
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 import yaml
@@ -28,6 +29,10 @@ TERMS_ROOM = 3500  # 용어 목록까지 넣은 머리말이 이보다 길면 �
 
 INT_TEXT = re.compile(r"[0-9]+")  # 정수로 읽는 글: ASCII 숫자만(자릿수 무관, 정제 스크립트와 같음). `²`·아랍 숫자는 문자열로 남아 검사가 값 오류로 돌려줌
 
+LIST_KEYS = ("step_prev", "step_next", "glossary_terms", "allowed_depts")  # 한 줄에 하나씩 적은 목록도 읽는 칸
+# 글 하나가 아닌 항목(YAML 1.2.2 5.3 의 표시 글자로 시작, 안의 목록, `키: 값`)
+NOT_ONE_TEXT = re.compile(r"""[\[\]{}&*!|>%@`]|[-?](\s|$)|[^"'].*:(\s|$)|(["']).*?\3\s*:(\s|$)""")
+
 
 def _is_quoted(val: str, quote: str) -> bool:
     return val.startswith(quote) and val.endswith(quote)
@@ -42,33 +47,72 @@ def _scalar_or_list(raw: str) -> Any:
     return int(val) if INT_TEXT.fullmatch(val) else val  # `isdigit` 은 "²"·아랍 숫자도 참이고, 4,300자리를 넘으면 int 가 거절(ValueError → 읽기 오류)
 
 
+def _listed(value: Any) -> Any:
+    """목록 칸의 값. 글 하나는 한 개짜리 목록이고, 목록도 글도 아닌 값은 그대로 두어 검사(`source_check`)가 틀린 값으로 알림.
+    `null` 은 판의 머리말(`render_header`)이 빈 칸에 적는 말이고 `~` 도 YAML 의 빈 값(1.2.2 10.3.2)이라 빈 값으로 봄."""
+    if value in (None, "", "null", "~"):
+        return []
+    return [value] if isinstance(value, str) else value
+
+
+def _uncommented(val: str) -> str:
+    """값 뒤의 주석을 뗌. 큰따옴표로 연 값은 닫는 따옴표 뒤를 모두 버림."""
+    if val.startswith('"'):
+        end = val.find('"', 1)
+        return val[:end + 1] if end > 0 else val
+    return re.sub(r"(?<!\s)\s+#.*$", "", val)
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def _items(key_line: str, lines: Iterable[str]) -> list[str] | dict | None:
+    """칸 다음 줄부터 `- 글` 로 한 줄에 하나씩 적은 목록(YAML 1.2.2 8.2.1). 그런 줄이 없으면 None.
+    글 하나가 아닌 항목(`키: 값`, 안의 목록, 여러 줄에 걸친 글)이나 `-` 없이 들여 쓴 값이 있으면 빈 dict: 일부만 읽지 않고 검사(`source_check`)가 틀린 값으로 알림."""
+    items, depth = [], math.inf
+    for line in lines:
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        at, dash = _indent(line), re.match(r"-(\s|$)", s)
+        if not dash and at <= (_indent(key_line) if depth == math.inf else depth):
+            break
+        depth = min(depth, at)
+        if at > depth or not dash:  # 앞 항목이나 칸에 딸린 줄
+            return {}
+        raw = s[1:].strip()
+        val = "" if raw.startswith("#") else _uncommented(raw)
+        if NOT_ONE_TEXT.match(raw if raw.startswith('"') else val):
+            return {}
+        items.append(val.strip('"').strip("'"))
+    return None if depth == math.inf else [item for item in items if item]
+
+
 def parse_source(text: str) -> tuple[dict[str, Any], str]:
-    """원천 파일(텍스트 모드로 읽은 글) → (선택 키 기본값을 채운 머리말, 앞뒤 공백을 자른 본문). 정제 스크립트 `parse_markdown_doc` 의 읽기와 같음.
-    YAML 일반 파서가 아님: 한 줄 `키: 값` 만 읽고, `[a, b]` 는 문자열 목록, 따옴표 없는 ASCII 숫자는 자릿수와 관계없이 정수, 그 밖은 문자열(5.2).
+    """원천 파일(텍스트 모드로 읽은 글) → (선택 키 기본값을 채운 머리말, 앞뒤 공백을 자른 본문). 정제 스크립트 `parse_markdown_doc` 의 읽기와 같음
+    (목록 칸에 적은 글 하나와 한 줄에 하나씩 적은 목록만 다름: 스크립트는 버림).
+    YAML 일반 파서가 아님: 한 줄 `키: 값` 과 목록 칸(`LIST_KEYS`)의 한 줄에 하나씩 적은 항목만 읽고, `[a, b]` 는 문자열 목록, 따옴표 없는 ASCII 숫자는 자릿수와 관계없이 정수, 그 밖은 문자열(5.2).
     머리말이 없거나 숫자가 정수 변환 상한(4,300자리)을 넘으면 ValueError."""
     m = FRONTMATTER.match(text)
     if not m:
         raise ValueError("머리말(---)이 없습니다")
     meta: dict[str, Any] = {}
-    for line in m[1].splitlines():
+    lines = m[1].splitlines()
+    for i, line in enumerate(lines, 1):
         s = line.strip()
         if not s or s.startswith("#"):
             continue
         if ":" not in s:
             continue
         key, val = s.split(":", 1)
-        val = val.strip()
-        if val.startswith('"'):
-            end = val.find('"', 1)
-            val = val[:end + 1] if end > 0 else val  # 닫는 따옴표 뒤(주석 등)는 버림
-        else:
-            val = re.sub(r"(?<!\s)\s+#.*$", "", val)
-        meta[key.strip()] = _scalar_or_list(val)
+        key, val = key.strip(), _uncommented(val.strip())
+        items = _items(line, lines[i:]) if key in LIST_KEYS and val[:1] in ("", "#") else None
+        meta[key] = _scalar_or_list(val) if items is None else items
     meta.setdefault("chapter_id", "ch00")
     meta.setdefault("chapter_name", "공통·미분류")
     for k in ("step_prev", "step_next", "glossary_terms"):
-        if not isinstance(meta.get(k), list):
-            meta[k] = []
+        meta[k] = _listed(meta.get(k))
     for k in ("effective_from", "effective_to", "source_org", "source_url"):
         meta.setdefault(k, "")
     # COMPAT(version_tag): 옛 머리말 키를 여기서 한 번만 doc_version 으로 바꿈(메인기획 대기 항목 확정 회신(2026-11-27) ②).

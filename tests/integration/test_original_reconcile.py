@@ -4,7 +4,7 @@ import json
 import logging
 import os
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -21,6 +21,7 @@ from test_pipeline_worker import CountingEmbedder
 from rag_pipeline import original_reconcile, worker
 from rag_pipeline.offboarding import accounts
 from rag_pipeline.original_reconcile import reconcile_originals
+from rag_pipeline.server_check import JobServers
 from rag_pipeline.storage import OriginalStore, S3Storage, StorageError, StorageTransientError
 from rag_pipeline.storage.folder import FolderStorage
 from rag_pipeline.store_gone import recent_missing
@@ -39,6 +40,7 @@ class Company:
     s: Site
     store: OriginalStore
     root: Path | None  # 폴더 저장소의 자리. S3 면 None
+    servers: JobServers = field(default_factory=JobServers)
 
     @property
     def owner(self):
@@ -58,7 +60,7 @@ class Company:
         return [(await self.publish(f"규정 {n} 이다.", **form))[0] for n in range(count)]
 
     async def work(self) -> int:
-        w = worker.Worker(self.s.pipe_pool, self.store, CountingEmbedder(), self.s.tokenizer)
+        w = worker.Worker(self.s.pipe_pool, self.store, CountingEmbedder(), self.s.tokenizer, servers=self.servers)
         done = 0
         async with self.s.pipe_pool.acquire() as conn:
             while await w.run_once(conn):
@@ -336,7 +338,7 @@ def test_the_command_lists_what_the_cycle_only_counts(on_folder, monkeypatch, ca
         assert await original_reconcile.main() == 0
         out = capsys.readouterr().out
         assert f"{docs[1]} " in out and "흔적 없이 없음, 정한 시간이 될 때까지 기다림" in out and "접수되지 않은 원본: IT-FIN-900.md" in out
-        assert await c.receipts() == before and await c.waiting() == 0 and await c.owner.fetchval("SELECT count(*) FROM pipeline_checkpoint") == 0
+        assert await c.receipts() == before and await c.waiting() == 0 and await c.owner.fetchval("SELECT count(*) FROM pipeline_checkpoint WHERE pipeline_name = 'original-reconcile'") == 0
         await c.setting(close_removed=False)
         await c.wait_out()
         for closing, told in ((False, "close_removed 가 꺼져 있어"), (True, "max_removed 를 올립니다")):

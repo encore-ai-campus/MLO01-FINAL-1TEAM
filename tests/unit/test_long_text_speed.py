@@ -3,9 +3,11 @@ import signal
 import time
 
 import pytest
+from masking import mask_kinds
+from fakes import SIZES
 
 from rag_shared.chunk_split import merge_sections, split_block
-from rag_shared.cleanse import cleanse, mask_pii, protect_pii
+from rag_shared.cleanse import Bars, cleanse, mask_pii, protect_pii
 from rag_shared.version_header import parse_source
 
 N = 100_000
@@ -38,13 +40,13 @@ def test_cleansing_and_masking_grow_with_the_length_only(cpu_limit, name):
 
 @pytest.mark.parametrize("name", SHAPES)
 def test_splitting_grows_with_the_length_only(cpu_limit, name):
-    for _, text in merge_sections(SHAPES[name]):
-        split_block(text)
+    for _, text in merge_sections(SHAPES[name], SIZES):
+        split_block(text, SIZES)
 
 
 @pytest.mark.parametrize("name", ["숫자 뒤 공백", "연 주석", "긴 숫자"])
 def test_protecting_a_message_grows_with_the_length_only(cpu_limit, name):
-    protect_pii(SHAPES[name][:N // 4], [])
+    protect_pii(SHAPES[name][:N // 4], [], Bars())
 
 
 @pytest.mark.parametrize("value", ["가" + " " * N + "끝", "가" + "\t" * N + "끝", "# " * (N // 2)])
@@ -53,10 +55,10 @@ def test_reading_a_header_grows_with_the_length_only(cpu_limit, value):
 
 
 @pytest.mark.parametrize("text, want", [
-    ("연봉 홍길동 과장 ,1000원", "연봉 홍길동 과장 ,[급여]"), ("연봉 홍길동 과장 1.25.3만 원", "연봉 홍길동 과장 1.[급여]"),
+    ("연봉 홍길동 과장 ,1000원", "연봉 홍길동 과장 ,[급여]"), ("연봉 홍길동 과장 1.25.3만 원", "연봉 홍길동 과장 [급여]"),
     ("연봉 홍길동 과장 1,000,만원", "연봉 홍길동 과장 [급여]"), ("연봉 홍길동 과장 12 345 억  원", "연봉 홍길동 과장 12 [급여]")])
 def test_the_amount_is_the_same_as_before(text, want):
-    assert mask_pii(text, ["salary"])[0] == want
+    assert mask_kinds(text, ["salary"])[0] == want
 
 
 def test_comments_and_trailing_blanks_are_the_same_as_before():

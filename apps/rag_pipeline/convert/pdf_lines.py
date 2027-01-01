@@ -1,7 +1,8 @@
 """PDF 의 줄 → 문단: 쪽마다 되풀이되는 머리글 · 쪽 번호를 빼고, 줄바꿈으로 잘린 문장을 이음."""
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
+from typing import Literal
 
 from rag_pipeline.convert.attached import find_attached, names_only
 from rag_pipeline.convert.blocks import Block
@@ -38,11 +39,22 @@ class Line:
     main_size: float = 0.0  # 그 줄에서 가장 많은 글자의 크기. 괄호나 영문 몇 자만 다른 줄이 있음
     in_turn: bool = False  # 앞 제목의 다음 번호로 시작하는 줄: 마침표 없는 항목 뒤에 와도 제목
     goes_on: bool = False  # 앞줄에서 이어진 줄: 제목처럼 보여도 문장의 가운데
+    read: Literal["", "line", "row", "paragraph"] = ""  # 그림에서 읽은 글의 꼴(`rag_shared.text_reading.Text`). `line` 만 이웃과 이음
+
+
+def repeated_in_margins(pages: list[list[Line]], lines: Iterable[tuple[int, Line]]) -> bool:
+    """(쪽, 머리글 높이의 줄) 가운데 하나라도 다른 쪽의 같은 높이에도 있는지."""
+    margins = _margins(pages)
+    return any(_pages_with(shape, line.top, margins) > 1 for number, line in lines for shape in _shapes(line, number))
+
+
+def _margins(pages: list[list[Line]]) -> list[list[tuple[set[str], float]]]:
+    return [[(_shapes(line, number), line.top) for line in lines if line.in_margin] for number, lines in enumerate(pages)]
 
 
 def without_margins(pages: list[list[Line]]) -> tuple[list[list[Line]], list[Line]]:
     """(머리글 · 바닥글 · 쪽 번호를 뺀 쪽들, 뺀 줄). 규정집은 규정마다 머리글이 달라 가까운 쪽끼리 견줌."""
-    margins = [[(_shapes(line, number), line.top) for line in lines if line.in_margin] for number, lines in enumerate(pages)]
+    margins = _margins(pages)
     kept, removed = [], []
     for number, lines in enumerate(pages):
         before = margins[max(0, number - NEAR_PAGES):number]
@@ -83,6 +95,7 @@ def _shapes(line: Line, number: int) -> set[str]:
 
 def join_lines(pages: list[list[Line | Block]]) -> Iterator[Block]:
     lines = [item for page in pages for item in page if isinstance(item, Line)]
+    lines = [line for line in lines if not line.read]  # 그림에서 읽은 줄의 끝에는 빈칸이 남지 않음
     known = sum(line.space_after for line in lines) >= len(lines) * KNOWN_BREAK_SHARE
     text, last, titles = "", None, _Titles()
     for item, sides in _with_sides(pages):
@@ -140,6 +153,8 @@ def _with_sides(pages: list[list[Line | Block]]) -> Iterator[tuple[Line | Block,
 
 def _glue(line: Line, sides: tuple[float, float], following: Line, known: bool) -> str | None:
     """두 줄 사이에 넣을 글자. 이어진 문장이 아니면 None."""
+    if not {line.read, following.read} <= {"", "line"}:
+        return None
     border = f"{line.text[-2:]}\n{following.text[:2]}"
     if _OVER_HYPHEN.search(border):
         return ""
@@ -149,7 +164,7 @@ def _glue(line: Line, sides: tuple[float, float], following: Line, known: bool) 
         return None
     if not _runs_on(line, sides, following):
         return None
-    return " " if line.space_after or not known else ""
+    return " " if any((line.space_after, line.read, not known)) else ""
 
 
 def _starts_item(text: str) -> bool:

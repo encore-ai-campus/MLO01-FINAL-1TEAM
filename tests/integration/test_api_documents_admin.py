@@ -544,7 +544,7 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
                     rej_audit = json.loads(await owner.fetchval(
                         "SELECT detail_json::text FROM auth_audit_log WHERE action = 'doc_reject' AND detail_json->>'doc_id' = 'ACT-NEW-001'"
                     ))
-                    assert rej_audit["content_hash"] == "b" * 64 and rej_audit["reason"] == "담당자 [연락처] 에게 확인"
+                    assert rej_audit["content_hash"] == "b" * 64 and rej_audit["reason"] == "담당자 ●●●-●●●●-●●●● 에게 확인"
 
                     # 4.2 중복 반려 → 409 REVIEW_VERSION_CHANGED
                     r_rej2 = await client.post(

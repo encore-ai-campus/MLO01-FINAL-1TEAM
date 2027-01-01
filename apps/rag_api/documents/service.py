@@ -8,9 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Literal, NoReturn
-from uuid import UUID
 
-from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, version_badge
 from rag_api.contracts.documents import DocumentResponse, Location, VersionItem, Workflow
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs, denied_predicate, render
@@ -21,11 +19,13 @@ from rag_api.laws.references import references_of
 from rag_api.settings.display import DisplaySettings
 from rag_api.shared.access_audit import audit_later, denial_detail
 from rag_shared.current_version import today_kst
-from rag_shared.policy.document_view import Reader, can_open_version, other_dept, read_level, version_level
+from rag_shared.policy.document_view import Reader, can_open_version, read_level, version_level
 from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.review_cycle import review_overdue
 from rag_shared.sql import Sql
 from rag_shared.version_header import HEAD_CHARS, body_of, header_or_empty
+from rag_shared.version_lookup import not_found
+from rag_shared.view_audit import Opened
 
 # 현행 문서의 판 목록(검수 대기본 제외). `{where}` 는 acl_predicate(문서 문: 현행 + 활성 팩 + 열람 집합)
 VERSIONS_SQL = """
@@ -67,22 +67,6 @@ WHERE {denied} AND d.doc_id = {doc_id}
 CHUNK_ID = re.compile(r"([^:]{1,64})::([^:]{1,32})::c[0-9]{3,}")  # {doc_id}::{doc_version}::cNNN(약속서 00 5절)
 
 
-@dataclass(frozen=True)
-class Opened:
-    """글을 보여 준 판 하나. `level` 은 그 글의 등급, `via` 는 연 길."""
-    doc_id: str
-    dept_owner: str
-    version_id: UUID
-    doc_version: str
-    level: str
-    via: str
-
-    def detail(self, ctx: AuthContext, trace_id: str, **more: str) -> dict:
-        """감사 `doc_view` 의 상세(audit.md 2절)."""
-        return {"doc_id": self.doc_id, "version_id": str(self.version_id), "doc_version": self.doc_version, "security_level": self.level, "via": self.via,
-                "other_dept": other_dept(ctx, self.dept_owner), **more, "trace_id": trace_id}
-
-
 def locate(body: str, content: str) -> str:
     """조각 본문을 `body` 안에서 그대로 찾히는 글로. 합친 조각은 정제 스크립트가 `### 제N조` 줄을 버리고 문단을 `\\n\\n` 로 이어
     본문과 글자가 다름: 첫 문단 시작부터 마지막 문단 끝까지를 `body` 에서 잘라 냄. 잘라 낸 글에서 `#` 줄을 뺀 것이 조각 글과 같을 때만
@@ -98,10 +82,6 @@ def locate(body: str, content: str) -> str:
     end = body.find(paras[-1], start + len(paras[0]))
     cut = body[start:end + len(paras[-1])] if end >= 0 else None
     return cut if cut is not None and "\n".join(l for l in cut.split("\n") if not l.startswith("#")) == text else content
-
-
-def not_found() -> ApiError:
-    return ApiError(404, "NOT_FOUND", "문서를 찾을 수 없습니다.")
 
 
 def parse_chunk_id(chunk_id: str) -> tuple[str, str]:

@@ -6,6 +6,7 @@ from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S
 from rag_pipeline.index_dictionary import lock_dictionary
 from rag_pipeline.job_setting import JobError, job_policy
 from rag_pipeline.publish import retire
+from rag_pipeline.server_check import ORIGINAL
 from rag_pipeline.storage import Removal, StorageError, is_unpinned, store_error_code
 from rag_shared import audit
 from rag_shared.current_version import today_kst
@@ -45,6 +46,7 @@ async def _removed(worker, conn, doc_id: str) -> dict:
 
 
 async def run_remove(worker, conn, job) -> None:
+    worker.servers.require(ORIGINAL)
     gone = await _removed(worker, conn, job.lineage)
     async with conn.transaction():
         await lock_dictionary(conn)

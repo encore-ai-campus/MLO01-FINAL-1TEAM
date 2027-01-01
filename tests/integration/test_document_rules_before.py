@@ -11,7 +11,8 @@
 변경점 13줄에 충돌 후보를 읽는 SQL 하나, 등급 · 부서 · 소관을 바꾸는 줄에 등록된 충돌 쌍을 읽는 SQL 하나가 더해진 것(사용자 12-28. 응답의 다른 칸 · 감사는 그대로),
 반려 · 내리기 · 확인 37줄에서 할 일에 까닭을 적던 칸이 빠진 것(까닭은 감사에만. 응답 · 감사는 그대로),
 변경점 13줄의 할 일을 읽는 SQL 에 종류와 까닭의 칸이 더해지고, 등급 · 소관을 바꾸거나 되돌리는 20줄에서 새로 더하는 부서가 없으면 켜진 부서를 묻지 않게 된 것(서비스 기획서 v2.0 136줄. 응답 · 감사는 그대로),
-판을 읽는 446줄의 SQL 글에 접수의 길(`via`)이 더해진 것(이관한 판의 승인. 응답 · 감사는 그대로).
+판을 읽는 446줄의 SQL 글에 접수의 길(`via`)이 더해진 것(이관한 판의 승인. 응답 · 감사는 그대로),
+변경점 13줄에 걸린 개인정보의 자리를 읽는 SQL 하나가 더해진 것(사용자 12-29. 응답의 다른 칸 · 감사는 그대로).
 """
 import asyncio
 import hashlib
@@ -193,8 +194,8 @@ def compared(calls: list) -> list:
     return out
 
 
-def old_keys(body, new=("allowed_actions", "conflicts", "conflicts_note", "is_coarse")):
-    """모으기 전에는 없던 칸(`allowed_actions`, 변경점의 충돌 후보와 `is_coarse`)을 뺀 응답."""
+def old_keys(body, new=("allowed_actions", "conflicts", "conflicts_note", "is_coarse", "findings")):
+    """모으기 전에는 없던 칸(`allowed_actions`, 변경점의 충돌 후보와 `is_coarse` · `findings`)을 뺀 응답."""
     if isinstance(body, dict):
         return {k: old_keys(v, new) for k, v in body.items() if k not in new}
     return [old_keys(v, new) for v in body] if isinstance(body, list) else body

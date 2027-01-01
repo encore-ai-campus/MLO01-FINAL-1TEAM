@@ -43,7 +43,7 @@ def test_single_use_pack_reauth():
     install_auth_resolver(app, authenticated_context)
     app.include_router(admin.router, prefix="/admin/v1")
     install_error_handlers(app, lambda _: "test")
-    with TestClient(app, base_url=ORIGIN) as client, patch.object(admin, "pii_block", return_value=()), \
+    with TestClient(app, base_url=ORIGIN) as client, patch.object(admin, "pii_policy", return_value=None), \
             patch.object(admin.packs, "switch_active_pack", AsyncMock(return_value=RESULT)) as switch:
         client.headers.update({"Origin": ORIGIN, "Cookie": f"{COOKIE}=admin"})
 

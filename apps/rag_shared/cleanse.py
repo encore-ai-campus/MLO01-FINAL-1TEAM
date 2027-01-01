@@ -5,9 +5,12 @@
 """
 import re
 import unicodedata
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Collection, Iterable, Iterator
+from typing import NamedTuple
 
-from rag_shared.salary import salary_spans
+from rag_shared.person_names import people
+from rag_shared.pii_rules import Written, matches, matches_closed_up
+from rag_shared.salary import Pay, pay_scores
 
 # --- 정제 ---
 
@@ -16,21 +19,26 @@ _TRAILING = re.compile(r"(?<![ \t])[ \t]+$", re.M)  # 이어진 공백의 처음
 _BLANK_RUN = re.compile(r"\n{4,}")  # 빈 줄 3개 이상
 
 
-def _rewrite(text: str, spans: Iterable[tuple[int, int]], label: str, offsets: list[int] | None) -> str:
+def _replace(text: str, edits: Iterable[tuple[int, int, str]], offsets: list[int] | None) -> str:
+    """앞에서부터 `(시작, 끝, 새 글)`. `offsets` 는 글자마다 원래 자리이고 함께 고침."""
     parts = []
     positions = []
     prev = 0
-    for start, end in spans:
-        parts.extend((text[prev:start], label))
+    for start, end, new in edits:
+        parts.extend((text[prev:start], new))
         if offsets is not None:
             positions.extend(offsets[prev:start])
-            positions.extend([offsets[start]] * len(label))
+            positions.extend([offsets[start]] * len(new))
         prev = end
     if not parts:
         return text
     if offsets is not None:
         offsets[:] = positions + offsets[prev:]
     return "".join(parts) + text[prev:]
+
+
+def _rewrite(text: str, spans: Iterable[tuple[int, int]], label: str, offsets: list[int] | None) -> str:
+    return _replace(text, ((start, end, label) for start, end in spans), offsets)
 
 
 def _comments(text: str) -> Iterable[tuple[int, int]]:
@@ -63,9 +71,10 @@ def cleanse(body: str) -> str:
     return _cleanse(unicodedata.normalize("NFC", body))
 
 
-# --- 개인정보 마스킹 ---
+# --- 개인정보 찾기와 가리기 ---
 
-LABELS = {  # 순서가 적용 순서: 묶음이 긴 번호부터(4.3)
+_LETTER = re.compile(r"[^\s|-]", re.A)  # 빈칸은 ASCII 의 것만: DB 의 규칙과 같게(증분 20261231_13)
+LABELS = {  # 종류와, 찾는 동안 그 자리에 넣어 두는 이름표(전에 저장된 글에도 남아 있음). 순서가 적용 순서: 묶음이 긴 번호부터(4.3)
     "resident_registration_number": "[주민번호]",  # 외국인등록번호 포함
     "driver_license_number": "[운전면허번호]",
     "card_number": "[카드번호]",
@@ -75,123 +84,173 @@ LABELS = {  # 순서가 적용 순서: 묶음이 긴 번호부터(4.3)
     "salary": "[급여]",
 }
 DEFAULT_PII_TYPES = tuple(LABELS)
+NUMBERS = tuple(kind for kind in LABELS if kind != "salary")
 # 막을 종류의 기본값 출처(input_pii_policy 모델 기본값). 판정은 설정 값을 인자로 받음(정책 설정화 계획 1.1 C5)
 PII_BLOCK = frozenset({"resident_registration_number", "passport_number", "driver_license_number",
                        "card_number", "account_number"})
-CONTEXT_CHARS = 20  # 계좌번호·여권번호의 문맥 단어를 찾는 앞쪽 글자 수
-
-# 하이픈 모양 글자(‐ ‑ ‒ – — ― − ﹘ ﹣ －)도 구분자로 봄. 본문은 바꾸지 않고 찾기만 넓힘(보안 검토 2026-11-30)
-_DASHES = "\\-\u2010-\u2015\u2212\ufe58\ufe63\uff0d"  # 문자 클래스 안에 넣는 글자들(앞의 \\- 는 ASCII 하이픈)
-_H = f"[{_DASHES}]"
-_RRN = re.compile(rf"(?<![0-9])\d{{2}}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\s*{_H}\s*([1-8][0-9*]{{6}})(?![0-9*])")
-_DRIVER = re.compile(rf"(?<![\d{_DASHES}])\d{{2}}{_H}\d{{2}}{_H}\d{{6}}{_H}\d{{2}}(?![\d{_DASHES}])")
-_CARD = re.compile(rf"(?<![\d{_DASHES}])\d{{4}}[{_DASHES} ]\d{{4}}[{_DASHES} ]\d{{4}}[{_DASHES} ]\d{{4}}(?![\d{_DASHES}])")
-_ACCOUNT = re.compile(rf"(?<![\d{_DASHES}])\d+(?:{_H}\d+){{1,3}}(?![\d{_DASHES}])")
-_ACCOUNT_WORDS = re.compile("계좌|입금|송금|예금주|은행")
-_PASSPORT_WORDS = re.compile("여권")
-_PASSPORT = re.compile(r"(?<![A-Za-z0-9])(?:[A-Z]\d{8}|[A-Z]\d{3}[A-Z]\d{4})(?![A-Za-z0-9])")
-_PHONE = re.compile(rf"(?<![\d{_DASHES}])(?:01[016-9]|02|0(?:3[1-9]|[45]\d|6[0-4])|070)[{_DASHES}. ]\d{{3,4}}[{_DASHES}. ]\d{{4}}"
-                    rf"(?![\d{_DASHES}])")
 
 
-_always: Callable[[re.Match, str], bool] = lambda m, text: True
+SURE = 0.4  # 이 점수부터는 저절로 가려도 되고(`Bars.least` 의 기본값), 빈칸 · 칸으로 갈라진 번호도 봄
 
 
-def _luhn(digits: str) -> bool:
-    total = 0
-    for i, ch in enumerate(reversed(digits)):
-        d = int(ch) * (2 if i % 2 else 1)
-        total += d - 9 if d > 9 else d
-    return total % 10 == 0
+class Bars(NamedTuple):
+    """몇 점부터 걸린 것으로 볼지(설정 `input_pii_policy`)."""
+    titles: tuple[str, ...] = ()  # 회사가 더한 직함
+    least: float = SURE  # 번호
+    pay: float = 0.7  # 급여
 
 
-def _near(words: re.Pattern) -> Callable[[re.Match, str], bool]:
-    return lambda m, text: words.search(text, max(0, m.start() - CONTEXT_CHARS), m.start()) is not None
+class _Wanted(NamedTuple):
+    kinds: tuple[str, ...]  # `LABELS` 의 순서
+    bars: Bars
 
 
-def _account(m: re.Match, text: str) -> bool:
-    return 10 <= sum(c.isdigit() for c in m[0]) <= 14 and _near(_ACCOUNT_WORDS)(m, text)
+class Finding(NamedTuple):
+    """걸린 자리 하나. 값은 담지 않음."""
+    kind: str
+    start: int
+    end: int
+    score: float
 
 
-def _matches(text: str, kind: str) -> Iterable[tuple[int, int]]:
-    if kind == "salary":
-        return salary_spans(text)
-    rules = {
-        "resident_registration_number": (_RRN, lambda m, _: m[1][1:] != "******"),
-        "driver_license_number": (_DRIVER, _always),
-        "card_number": (_CARD, lambda m, _: _luhn(re.sub(r"\D", "", m[0]))),
-        "account_number": (_ACCOUNT, _account),
-        "passport_number": (_PASSPORT, _near(_PASSPORT_WORDS)),
-        "phone_number": (_PHONE, _always),
-    }
-    pattern, keep = rules[kind]
-    return (m.span() for m in pattern.finditer(text) if keep(m, text))
+def _format_characters(text: str) -> Iterable[tuple[int, int]]:
+    """형식 문자(Cf)의 자리. 보이지 않아 번호 사이에 끼면 규칙을 빠져나감."""
+    if text.isascii() or not any(unicodedata.category(ch) == "Cf" for ch in set(text)):
+        return ()
+    return ((i, i + 1) for i, ch in enumerate(text) if unicodedata.category(ch) == "Cf")
 
 
-def _mask(body: str, wanted: set[str], offsets: list[int] | None = None,
-          edits: list[tuple[int, int, str]] | None = None) -> tuple[str, dict[str, int]]:
-    # 형식 문자(Cf)는 보이지 않아 번호 사이에 끼면 규칙을 빠져나감.
-    body = _rewrite(body, ((i, i + 1) for i, ch in enumerate(body) if unicodedata.category(ch) == "Cf"), "", offsets)
-    counts: dict[str, int] = {}
-    for kind, label in LABELS.items():
-        if kind not in wanted:
-            continue
-        spans = list(_matches(body, kind))
-        if offsets is not None and edits is not None:
-            edits.extend((offsets[start], offsets[end - 1] + 1, label) for start, end in spans)
-        body = _rewrite(body, spans, label, offsets)
-        counts[kind] = len(spans)
-    return body, counts
+def without_format_characters(text: str) -> str:
+    return _rewrite(text, _format_characters(text), "", None)
 
 
-def mask_pii(body: str, types: Iterable[str] = DEFAULT_PII_TYPES) -> tuple[str, dict[str, int]]:
-    """(마스킹한 본문, 종류별 건수). LABELS 순서로 적용하고 이미 가린 번호를 뒤 규칙이 다시 잡지 않음."""
-    wanted = set(types)
-    if unknown := wanted - set(LABELS):
+def _look(text: str, wanted: _Wanted, offsets: list[int]) -> list[Finding]:
+    """`LABELS` 의 순서로 찾고, 찾은 자리는 이름표로 바꿔 뒤 규칙이 다시 잡지 않게 함. 자리는 `offsets` 로 되돌린 것."""
+    found = []
+    text = _rewrite(text, _format_characters(text), "", offsets)
+    for kind in wanted.kinds:
+        spans = _salary(text, wanted.bars) if kind == "salary" else [*matches(text, kind, wanted.bars.least)]
+        found += [Finding(kind, offsets[start], offsets[end - 1] + 1, score) for start, end, score in spans]
+        text = _rewrite(text, (span[:2] for span in spans), LABELS[kind], offsets)
+    return found if wanted.bars.least < SURE else [*found, *_split_numbers(text, wanted, offsets)]
+
+
+def _salary(text: str, bars: Bars) -> list[Pay]:
+    return [one for one in pay_scores("", text, people(bars.titles))[1] if one.score >= bars.pay]
+
+
+_GAPS = re.compile(r"[\s|]+")
+_NON_GAPS = re.compile(r"[^\s|]+")
+
+
+def _split_numbers(text: str, wanted: _Wanted, offsets: list[int]) -> Iterator[Finding]:
+    """빈칸 · 줄 · 표의 칸으로 갈라진 번호를 첫 숫자부터 끝 숫자까지 한 건으로. `text` 는 이어진 번호를 이름표로 바꾼 글."""
+    numbers = tuple(filter(NUMBERS.__contains__, wanted.kinds))  # 급여는 문장의 뜻으로 보아 빈칸을 빼면 판정할 수 없음
+    if not numbers or (closed := _GAPS.sub("", text)) == text:
+        return
+    places = [i for m in _NON_GAPS.finditer(text) for i in range(*m.span())]
+    written = Written(text, places)
+    for kind in numbers:
+        spans = [one for one in matches_closed_up(closed, kind, written, wanted.bars.least) if places[one.end - 1] - places[one.start] >= one.end - one.start]  # 갈라지지 않은 것은 위에서 이미 봄
+        yield from (Finding(kind, offsets[places[start]], offsets[places[end - 1]] + 1, score) for start, end, score in spans)
+        closed = _rewrite(closed, (span[:2] for span in spans), LABELS[kind], places)
+
+
+_RANK = {kind: i for i, kind in enumerate(LABELS)}
+
+
+def _merged(found: Iterable[Finding]) -> list[Finding]:
+    """정제본에서 이어진 값은 중간 주석까지. 두 탐지 결과가 겹치면 한 건(우선순위가 높은 종류를 유지)."""
+    merged: list[Finding] = []
+    for one in sorted(found, key=lambda one: (one.start, -one.end)):
+        if merged and one.start < merged[-1].end:
+            prev = merged[-1]
+            kind = one.kind if _RANK[one.kind] < _RANK[prev.kind] else prev.kind
+            merged[-1] = prev._replace(kind=kind, end=max(one.end, prev.end), score=max(one.score, prev.score))
+        else:
+            merged.append(one)
+    return merged
+
+
+def _find_all(text: str, bars: Bars, kinds: Collection[str]) -> list[Finding]:
+    if unknown := set(kinds) - set(LABELS):
         raise ValueError(f"모르는 개인정보 종류: {sorted(unknown)}")
-    return _mask(body, wanted)
+    wanted = _Wanted(tuple(kind for kind in LABELS if kind in kinds), bars._replace(least=max(bars.least, SURE)))
+    found = _find_raw(text, wanted)
+    if bars.least >= SURE:
+        return found
+    numbers = _Wanted(tuple(kind for kind in wanted.kinds if kind in NUMBERS), bars)
+    return [*found, *_find_raw(hide(text, _merged(found)), numbers)]
 
 
-def reason_pii(text: str, block: Collection[str]) -> tuple[str, list[str], list[str]]:
-    """업로드 머리말·사유의 기존 정제 후 마스킹과 차단 분류. `block` 은 막을 종류(설정 `input_pii_policy.block_types`)."""
-    masked, counts = mask_pii(cleanse(text))
+def find_pii(text: str, bars: Bars = Bars(), kinds: Collection[str] = DEFAULT_PII_TYPES) -> list[Finding]:
+    """걸린 자리를 앞에서부터. 자리는 받은 글의 것이고 글은 바꾸지 않음. 가리거나 검수로 보내는 것은 부르는 쪽.
+    `SURE` 부터인 것을 먼저 찾고, 기준이 더 낮으면 나머지 글에서만 이어진 번호를 다시 봄: 낮은 점수가 높은 점수의 자리를 덮지 않게."""
+    return _merged(_find_all(text, bars, kinds))
+
+
+def _rerun_wanted(text: str, cleaned: str, wanted: _Wanted, found: list[Finding]) -> _Wanted | None:
+    if cleaned != text.rstrip() or found:
+        return wanted
+    return wanted._replace(kinds=("salary",)) if "salary" in wanted.kinds else None
+
+
+def _find_raw(text: str, wanted: _Wanted) -> list[Finding]:
+    offsets = list(range(len(text)))
+    clean_offsets = offsets.copy()
+    found = _look(text, wanted, offsets.copy())
+    if (cleaned := _cleanse(text, clean_offsets)) != text and (rerun := _rerun_wanted(text, cleaned, wanted, found)):
+        found += _look(cleaned, rerun, clean_offsets)
+    if "<!--" in text:  # 구분자의 '-'가 인접 번호를 끊지 않도록 닫히지 않은 시작 구분자도 공백으로 봄
+        found += _look(_open_comments(text.translate(_HALFWIDTH)), wanted, offsets)
+    return found
+
+
+def labelled(text: str, found: Iterable[Finding], offsets: list[int] | None = None) -> str:
+    """걸린 자리를 이름표로 바꾼 글. 급여를 찾는 쪽(`salary`)이 읽음: 이름표의 말도 급여를 말하는 글로 봄. 밖으로 내지 않음."""
+    return _replace(text, ((one.start, one.end, LABELS[one.kind]) for one in found), offsets)
+
+
+def hide(text: str, found: Iterable[Finding]) -> str:
+    """걸린 자리의 글자마다 `●`. 빈칸 · 줄바꿈 · `|` · `-` 는 두어 길이와 줄이 그대로(경계 계약 5.5). 반려한 판은 DB 트리거 `fn_hide_rejected_text` 가 같은 모양으로 가림."""
+    return _replace(text, ((one.start, one.end, _LETTER.sub("●", text[one.start:one.end])) for one in found), None)
+
+
+def mask_pii(body: str, bars: Bars = Bars()) -> tuple[str, dict[str, int]]:
+    """(마스킹한 본문, 종류별 건수)."""
+    body = without_format_characters(body)
+    found = find_pii(body, bars)
+    return hide(body, found), {kind: sum(one.kind == kind for one in found) for kind in LABELS}
+
+
+def reason_pii(text: str, block: Collection[str], bars: Bars) -> tuple[str, list[str], list[str]]:
+    """업로드 사유의 기존 정제 후 마스킹과 차단 분류. `block` 은 막을 종류(설정 `input_pii_policy.block_types`)."""
+    masked, counts = mask_pii(cleanse(text), bars)
     found = [kind for kind, n in counts.items() if n]
     return masked, [kind for kind in found if kind in block], [kind for kind in found if kind not in block]
 
 
-def _merge_edits(edits: list[tuple[int, int, str]]) -> list[tuple[int, int, str]]:
-    """정제본에서 이어진 값은 중간 주석까지 가림. 두 탐지 결과가 겹치면 한 번만 치환."""
-    merged: list[tuple[int, int, str]] = []
-    for start, end, label in sorted(edits, key=lambda span: (span[0], -span[1])):
-        if merged and start < merged[-1][1]:
-            left, right, first = merged[-1]
-            merged[-1] = (left, max(end, right), first)
-        else:
-            merged.append((start, end, label))
-    return merged
-
-
-def protect_pii(text: str, block: Collection[str]) -> tuple[str, list[str], bool]:
+def protect_pii(text: str, block: Collection[str], bars: Bars) -> tuple[str, list[str], bool]:
     """신고의 NFC 본문과 정제본을 검사하고, 원문에서 해당 구간만 가림. `block` 은 막을 종류(설정 `input_pii_policy.block_types`)."""
-    masked = False
-    while True:
-        edits: list[tuple[int, int, str]] = []
-        wanted = set(LABELS)
-        offsets = list(range(len(text)))
-        clean_offsets = offsets.copy()
-        cleaned = _cleanse(text, clean_offsets)
-        _, raw = _mask(text, wanted, offsets.copy(), edits)
-        _, clean = _mask(cleaned, wanted, clean_offsets, edits)
-        found = {kind for kind in LABELS if raw[kind] or clean[kind]}
-        # 구분자의 '-'가 인접 번호를 끊지 않도록 닫히지 않은 시작 구분자도 공백으로 봄.
-        if "<!--" in text:
-            _, inner = _mask(_open_comments(text.translate(_HALFWIDTH)), wanted, offsets, edits)
-            found.update(kind for kind in LABELS if inner[kind])
-        blocked = [kind for kind in LABELS if kind in block and kind in found]
-        if blocked or not edits:
-            return text, blocked, masked
+    text, blocked, hidden = _protect(text, block, bars)
+    return text, blocked, bool(hidden)
 
-        for start, end, label in reversed(_merge_edits(edits)):
-            text = text[:start] + label + text[end:]
-        # 치환으로 문맥 거리가 줄어든 경우까지 확인. 매 회차 탐지된 숫자는 제거됨.
-        masked = True
+
+def hide_pii(text: str, bars: Bars) -> tuple[str, list[str]]:
+    """`protect_pii` 와 같되 막지 않고 모든 종류를 가림. (가린 글, 가린 종류)."""
+    text, _, hidden = _protect(text, (), bars)
+    return text, hidden
+
+
+def _protect(text: str, block: Collection[str], bars: Bars) -> tuple[str, list[str], list[str]]:
+    """(가린 글, 막을 종류, 가린 종류). 막을 종류가 있으면 거기서 멈춤."""
+    hidden: set[str] = set()
+    while True:
+        raw = _find_all(text, bars, DEFAULT_PII_TYPES)
+        kinds = {one.kind for one in raw}
+        blocked = [kind for kind in LABELS if kind in block and kind in kinds]
+        if blocked or not raw:
+            return text, blocked, [kind for kind in LABELS if kind in hidden]
+        # 앞의 것을 가려야 드러나는 번호까지 확인. 매 회차 탐지된 숫자는 제거됨.
+        text = hide(text, _merged(raw))
+        hidden |= kinds

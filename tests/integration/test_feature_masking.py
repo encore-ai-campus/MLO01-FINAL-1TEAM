@@ -32,7 +32,7 @@ SECRET = ["인사말", "인사문서말", "올라간말", "R-A-IN", "R-A-OUT", "
 
 
 def edit(pool, ctx) -> ontology_admin.Edit:
-    return ontology_admin.Edit(pool, default_reader(ctx), "t", None, DEFAULTS["ontology_policy"], DEFAULTS["input_pii_policy"].block_types, DEFAULTS["request_limits"], DEFAULTS["document_view_permissions"])
+    return ontology_admin.Edit(pool, default_reader(ctx), "t", None, DEFAULTS["ontology_policy"], DEFAULTS["input_pii_policy"], DEFAULTS["request_limits"], DEFAULTS["document_view_permissions"])
 
 
 @asynccontextmanager

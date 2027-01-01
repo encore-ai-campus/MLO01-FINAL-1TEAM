@@ -16,11 +16,11 @@ from typing import Any
 
 import asyncpg
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
 
 from rag_api.adapters.rest.routes import admin_router, router
 from rag_api.audit.later import drain
 from rag_api.auth import setup as local_auth
+from rag_api.capture.routes import PATH as CAPTURE_PATH
 from rag_api.contracts.common import trace_id
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.age_backend import verify_age_ready
@@ -28,6 +28,7 @@ from rag_api.knowledge_engine.pg_backend import build_search
 from rag_api.knowledge_engine.ports import KeywordIndex
 from rag_api.qa.versions import app_versions
 from rag_api.rules import values as rules
+from rag_api.server_check import app_states, hand_over
 from rag_api.settings import models, ontology
 from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_api.settings.snapshot import load_app_snapshot, reload_app_snapshot
@@ -38,20 +39,24 @@ from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_shared import logs, metrics
 from rag_shared.account_state import check_readable
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
-from rag_shared.chunking import version_chunks
+from rag_shared.chunking import Cut, version_chunks
+from rag_shared.database_gate import DB, RefuseWithoutDatabase, install_health
 from rag_shared.embed_check import Reference, load_reference, same_model_at_start
 from rag_shared.embed_tokens import load_verified_tokenizer
+from rag_shared.env_config import origin
 from rag_shared.errors import install_error_handlers
 from rag_shared.llm import ApproveTransfer, LLMClient
-from rag_shared.llm_options import origin
 from rag_shared.llm_policy import TransferPolicy
 from rag_shared.rate_settings import settings_path, startup_settings
 from rag_shared.rate_limits import create_limiter, watch_policy, watch_settings
 from rag_shared.policy_settings import reject_retired_env
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.request_limits import RequestLimitsMiddleware
+from rag_shared.text_reading.client import text_reader
+from rag_shared.text_reading.settings import TextReadingSettings
 
 log = logging.getLogger(__name__)
+HEALTH_PATH = "/health"
 AUDIT_DRAIN_S = 2.0  # 앱이 끝날 때 남은 쓰기(원문 보기 · 골라 묻기 감사, 답변 기록)를 기다리는 시간 상한. 넘으면 잃은 요청을 알림
 
 
@@ -156,6 +161,7 @@ async def lifespan(app: FastAPI):
         log.warning("ACTIVE_PACKS 환경 변수는 더 이상 사용하지 않으며 무시됩니다(DB system_setting('active_packs') 사용)",
                     extra={"event": "startup.deprecated_env", "code": "ACTIVE_PACKS"})
     cfg = Config.from_env()
+    text_reading = TextReadingSettings.from_env()
     policy = cfg.llm_transfer_policy
     # 없거나 판이 다르면(SHA-256) DB 에 붙기 전에 멈춤(계약 3.4: 900자 추정으로 대신하지 않음)
     tokenizer = load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
@@ -166,6 +172,7 @@ async def lifespan(app: FastAPI):
                                      timeout=cfg.db_connect_timeout_s, server_settings={"timezone": "Asia/Seoul"})
     refreshers: list[asyncio.Task] = []
     llm = None
+    servers = None
     owned_pipe_sync: PipeSyncClient | None = None
     try:
         app.state.rate_limiter = await create_limiter(pool, publisher=True)
@@ -182,7 +189,9 @@ async def lifespan(app: FastAPI):
         if cfg.vector_channel_enabled and not await asyncio.to_thread(_embeds_as_promised, cfg, embed_reference, embed_approval, snap.active_pack):
             embedder, look_at_model = ClosedEmbedder(), _nothing
         else:
-            raw_embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
+            # 질문은 EMBED_TIMEOUT_S 만 기다리고(엔진), 요청은 더 둠: 다시 켜진 서버가 모델을 올리는 1초를 끊으면 영영 못 올림.
+            # shortcut: 서버가 살아 있는데 느리면 요청마다 공용 스레드를 이만큼 쥠(스레드 6개에 초당 질문 4개면 다른 일이 1.5초까지 기다림), 질문이 그만큼 몰리면 임베딩 전용 스레드를 둠
+            raw_embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_warmup_timeout_s, cfg.embed_api_key)
             embedder = PolicyCheckedEmbedder(raw_embedder, cfg, approve=embed_approval)
             look_at_model = partial(follow_stored_model, embedder=embedder, reference_sha256=embed_reference.digest) if cfg.vector_channel_enabled else _nothing
         async with pool.acquire() as conn:
@@ -195,7 +204,8 @@ async def lifespan(app: FastAPI):
             _warn_embed_egress(cfg, policy, app.state.llm_approval, new_pack)
         app.state.cfg, app.state.pool, app.state.account_timeout_s = cfg, pool, cfg.db_connect_timeout_s
         app.state.reads_dept_grants = True  # 한시로 열린 부서는 이 앱에서만 들음(접수 앱은 읽지 않음)
-        app.state.split_version = partial(version_chunks, tok=tokenizer, max_tokens=cfg.embed_max_tokens)  # 신고 상세: 정리된 근거 조각
+        app.state.split_version = lambda version: version_chunks(  # 신고 상세: 정리된 근거 조각
+            version, Cut(tokenizer, cfg.embed_max_tokens, app.state.settings_snapshot.index_profile.chunking))
         app.state.versions = await asyncio.to_thread(app_versions, cfg)  # 답변 기록에 적음
         app.state.settings_snapshot = snap
         app.state.on_pack_change = on_pack_change
@@ -208,10 +218,15 @@ async def lifespan(app: FastAPI):
         app.state.engine, app.state.archive = search.engine, search.archive
         async with pool.acquire() as conn:
             await models.follow(app.state, conn)
+        app.state.text_reader = text_reader(text_reading)
+        log.info("캡처로 묻기의 글자 읽기 서버: %s", "있음" if app.state.text_reader else "없음(기능이 꺼짐)", extra={"event": "startup.text_reading"})
         app.state.llm = llm = LLMClient(cfg, approve=policy.approval(app.state.llm_approval)) if cfg.llm_url else None
+        app.state.servers = servers = app_states(cfg, text_reading, owned_pipe_sync)
+        hand_over(app.state)
         on_pack_change(snap.active_pack)
         if llm and cfg.llm_is_local:  # 첫 답변이 모델 올리기로 20초를 넘겨 대체 응답이 되지 않게 미리 부름(4단계 검토 P2-2). 실패해도 시작
             await _warm_up_llm(llm)
+        refreshers.extend(app.state.servers.start())
         # 한 번의 시도 상한 = max(그 주기, DB 연결 시간 제한): 새 설정 없이 멈춘 연결에서 풀려 다음 주기에 다시
         refreshers.extend((
             asyncio.create_task(_refresh_term_stats(search.keyword, cfg.term_stats_refresh_s,
@@ -229,8 +244,12 @@ async def lifespan(app: FastAPI):
         # 작업마다 suppress(CancelledError) 로 기다리면 바깥 취소(종료 시간 상한)를 삼키고 남은 작업을 끝없이 기다림.
         # gather 는 바깥 취소를 모든 작업에 전하고, 작업 쪽 CancelledError 는 값으로 받음
         await asyncio.gather(*refreshers, return_exceptions=True)
+        if servers is not None:
+            await servers.close()
         if llm:
             await llm.close()
+        if app.state.text_reader is not None:
+            await app.state.text_reader.close()
         if owned_pipe_sync is not None:
             await owned_pipe_sync.close()
         await drain(AUDIT_DRAIN_S)  # 풀을 닫기 전에: 남은 감사 줄이 닫힌 풀에 쓰이지 않게
@@ -242,6 +261,7 @@ def create_app(*, auth_resolver: AuthResolver | None = None,
                pipe_sync_client=None, upload_review_policy: UploadReviewPermissions | None = None) -> FastAPI:
     app = FastAPI(title="rag_api", lifespan=lifespan)
     app.state.llm_approval = llm_approval
+    app.state.text_reader = None
     app.state._injected_pipe_sync_client = pipe_sync_client
     app.state.pipe_sync_client = pipe_sync_client
     if upload_review_policy is not None:  # 시험 통로: 설정 스냅샷의 upload_review_permissions 를 덮음(workflow_policy.upload_review_policy)
@@ -251,7 +271,8 @@ def create_app(*, auth_resolver: AuthResolver | None = None,
     install_error_handlers(app, trace_id)
     local_auth.install(app)
     # 본문 크기 상한도 여기서만. FastAPI(max_body_size=…)를 적으면 라우트마다 물려받아 회사 한도를 덮음
-    app.add_middleware(RequestLimitsMiddleware)
+    app.add_middleware(RequestLimitsMiddleware, own_size={router.prefix + CAPTURE_PATH: ("capture", "max_bytes")})
+    app.add_middleware(RefuseWithoutDatabase, health_path=HEALTH_PATH, trace_id=trace_id)
     metrics.install(app, metrics.API)  # 뒤에 더한 것이 바깥: 본문 크기로 끊은 413 도 셈
     app.add_middleware(logs.TraceLogs, trace_id=trace_id)
     if auth_resolver is not None:
@@ -261,10 +282,7 @@ def create_app(*, auth_resolver: AuthResolver | None = None,
 
         install_mcp(app, mcp_auth_resolver)
 
-    @app.get("/health", include_in_schema=False)
-    async def health() -> JSONResponse:
-        return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
-
+    install_health(app, HEALTH_PATH, (DB,))
     return app
 
 

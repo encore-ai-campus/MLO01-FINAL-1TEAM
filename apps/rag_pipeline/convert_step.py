@@ -1,21 +1,23 @@
 """문서 처리 워커의 첫 단계: 올린 Word · 한글 · PDF 를 글로 바꿈(pipeline.md §4.4).
 
 한 번에 하나만 바꿉니다. 워커는 업로드와 승인 · 되돌리기를 같은 줄에서 가져가므로, 오래 걸리는 PDF 가 워커를 모두 차지하면 승인이
-멈춥니다. 차례는 세션 잠금 하나이고 작업을 가져오기 **전에** 잡습니다. 못 잡은 워커는 바꿀 것이 없는 작업만 고르므로 작업 행 ·
+멈춥니다. 스캔본의 글자를 읽는 동안에도 쥐고 있어, 읽는 시간의 끝은 회사 설정 `scan` 에 있습니다. 차례는 세션 잠금 하나이고 작업을 가져오기 **전에** 잡습니다. 못 잡은 워커는 바꿀 것이 없는 작업만 고르므로 작업 행 ·
 횟수 · 대기 순번이 그대로입니다. 워커가 죽거나 연결이 끊기면 PG 가 잠금을 풉니다.
 """
 import logging
+from contextlib import suppress
 from dataclasses import dataclass
 from time import monotonic
 from typing import Any
 
+import asyncpg
+
 from rag_pipeline.convert.errors import Converted, ConvertError, Limits
-from rag_pipeline.convert.pii_left import kinds_left, left_codes
-from rag_pipeline.convert.process import convert
+from rag_pipeline.convert.process import Reading, convert
 from rag_pipeline.job_setting import JobError, job_policy
 from rag_pipeline.original import Original
 from rag_pipeline.reservation_locks import connection_lost, try_advisory_lock, unlock_advisory
-from rag_shared.salary import salary_notices, tells_of_pay
+from rag_shared.text_reading import ReadFailed
 from rag_shared.upload_formats import MARKDOWN
 
 log = logging.getLogger(__name__)
@@ -34,9 +36,10 @@ class ConvertTurn:
         return self.held
 
     async def give(self) -> None:
-        if self.held and not connection_lost(self.conn):
-            await unlock_advisory(self.conn, CONVERT_LOCK, CONVERT_KEY)
-        self.held = False
+        held, self.held = self.held, False
+        if held and not connection_lost(self.conn):
+            with suppress(asyncpg.PostgresConnectionError, asyncpg.InterfaceError, OSError):
+                await unlock_advisory(self.conn, CONVERT_LOCK, CONVERT_KEY)
 
 
 async def convert_original(worker, conn, job, original: Original) -> tuple[str, tuple[str, ...]]:
@@ -46,38 +49,23 @@ async def convert_original(worker, conn, job, original: Original) -> tuple[str, 
     if original.source_format == MARKDOWN:
         return original.text, ()
     policy = await job_policy(conn, "upload_formats", worker.last_policy, job.trace_id)
-    done = await _converted(original, Limits(policy.max_pages, policy.timeout_seconds, memory_bytes=worker.convert_memory_bytes), job.trace_id)
+    reading = Reading.of(worker.text_reader, await job_policy(conn, "scan", worker.last_policy, job.trace_id))
+    done = await _converted(original, Limits(policy.max_pages, policy.timeout_seconds, memory_bytes=worker.convert_memory_bytes, copy_ban=policy.copy_ban_words), reading, job.trace_id)
     if job.convert_turn is not None:
         await job.convert_turn.give()
     return original.text + done.markdown, done.warnings
 
 
-async def _converted(original: Original, limits: Limits, trace_id: str | None) -> Converted:
-    """변환 실패의 이름은 작업 결과에 그대로 남고 다시 하지 않음."""
+async def _converted(original: Original, limits: Limits, reading: Reading | None, trace_id: str | None) -> Converted:
+    """변환 실패의 이름은 작업 결과에 그대로 남고 다시 하지 않음. 글자 읽기 서버가 답하지 않은 것은 다시 함."""
     started = monotonic()
     try:
-        return await convert(original.file, original.source_format, limits)
+        return await convert(original.file, original.source_format, limits, reading)
     except ConvertError as e:
         log.warning("문서를 글로 바꾸지 못함", extra={"event": "worker.convert_failed", "trace_id": trace_id, "code": e.code,
                                            "format": original.source_format, "duration_ms": round((monotonic() - started) * 1000)})
         raise JobError(e.code) from None
+    except ReadFailed as e:
+        raise JobError(e.job_code) from None
     except OSError:  # 프로세스 수나 메모리가 모자라 띄우지 못함. DB 오류와 갈라 다시 함
         raise JobError("TEMP:CONVERT_START") from None
-
-
-def version_warnings(converted: tuple[str, ...], title: str, masked: str, salaries: int) -> tuple[str, ...]:
-    """판에 남길 경고: 변환 경고, 제목과 가린 본문에 남은 번호, 급여로 보고 가렸거나 급여로 보이는데 남은 것.
-    바꾼 글을 받아 Markdown 으로 다시 올릴 수 있으므로 형식을 가리지 않음."""
-    return (*sorted((*converted, *left_codes(title, masked))), *salary_notices(title, masked, salaries))
-
-
-async def must_be_read(worker, conn, job) -> bool:
-    """올린 사람이 누구든 사람이 본 뒤에 게시할 판인지: 급여로 보이는 것이 있거나(설정이 아님), 가린 뒤에도 막는 종류(설정 `input_pii_policy.block_types`)의
-    번호가 남음."""
-    if tells_of_pay(job.convert_warnings):
-        return True
-    left = kinds_left(job.convert_warnings)
-    if not left:
-        return False
-    policy = await job_policy(conn, "input_pii_policy", worker.last_policy, job.trace_id)
-    return not left.isdisjoint(policy.block_types)

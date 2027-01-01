@@ -24,7 +24,7 @@ from pack_writer import json_line, new_folder, refuse_repository, vector_info, w
 
 from rag_pipeline.embedding_slots import batches
 from rag_pipeline.pack_documents_input import CHUNKS, DOCUMENTS
-from rag_pipeline.pack_input import load_pack
+from rag_pipeline.pack_input import load_pack, pack_cut
 from rag_pipeline.pack_knowledge_input import TERMS
 from rag_pipeline.pack_vectors import vector_row
 from rag_shared.chunking import Chunk, chunk_markdown
@@ -44,7 +44,7 @@ def _start(path: str) -> None:
 
 
 def _chunks(doc: SourceDocument) -> list[Chunk]:
-    return chunk_markdown(doc.meta, doc.body, _tokenizer)
+    return chunk_markdown(doc.meta, doc.body, pack_cut(_tokenizer))
 
 
 def _key(text: str) -> str:

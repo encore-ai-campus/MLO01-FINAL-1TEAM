@@ -9,19 +9,22 @@ import asyncio
 import logging
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
+from functools import partial
 
 import asyncpg
 from fastapi import FastAPI, Request
 
 from rag_pipeline import ingestion, internal_sync
-from rag_pipeline.auth import app_session_client, https_origin, pipeline_auth_context
+from rag_pipeline.auth import app_session_client, ask_app, https_origin, pipeline_auth_context
 from rag_pipeline.config import Config
 from rag_pipeline.reservation_locks import LOCK_SESSION
+from rag_pipeline.server_check import APP, ORIGINAL, briefly, store_probe
 from rag_pipeline.settings_snapshot import load_pipe_snapshot, reload_pipe_snapshot
 from rag_pipeline.storage import build_original_store, check_store
 from rag_shared import logs, metrics
 from rag_shared.account_state import check_readable
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
+from rag_shared.database_gate import DB, DatabaseCheck, RefuseWithoutDatabase, install_health
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
 from rag_shared.rate_settings import startup_settings
@@ -29,8 +32,10 @@ from rag_shared.rate_limits import create_limiter, watch_policy
 from rag_shared.policy_settings import reject_retired_env
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.request_limits import RequestLimitsMiddleware
+from rag_shared.server_state import Probe, ServerStates
 
 log = logging.getLogger(__name__)
+HEALTH_PATH = "/healthz"
 FORMAT_ERRORS = frozenset({400, 413, 415, 422})
 
 
@@ -45,6 +50,16 @@ async def _refresh_settings(app: FastAPI, pool, every_s: float) -> None:
         except Exception as e:
             log.warning("파이프라인 설정 스냅샷 다시 읽기 실패, 다음 주기에 다시: %s", type(e).__name__,
                         extra={"event": "settings.refresh_failed", "code": type(e).__name__})
+
+
+async def _stop_tasks(tasks: list[asyncio.Task]) -> None:
+    if not tasks:
+        return
+    running = list(tasks)
+    tasks.clear()
+    for task in running:
+        task.cancel()
+    await asyncio.gather(*running, return_exceptions=True)
 
 
 @asynccontextmanager
@@ -69,6 +84,7 @@ async def lifespan(app: FastAPI):
     )
     refreshers: list[asyncio.Task] = []
     original_store = None
+    servers: ServerStates | None = None
     try:
         await verify_pipeline_release(pool)
         app.state.account_timeout_s = cfg.auth_timeout_s  # 요청한 사람을 확인하는 시간. APP 에 묻는 것과 같은 값
@@ -94,14 +110,28 @@ async def lifespan(app: FastAPI):
                 app.state.auth_public_origin = https_origin(cfg.auth_public_origin, "PIPE_AUTH_PUBLIC_ORIGIN")
                 app.state.app_session_client = await resources.enter_async_context(
                     app_session_client(cfg.auth_app_origin, cfg.auth_ca_file, timeout=cfg.auth_timeout_s))
-            yield
+            app.state.servers = servers = _states(cfg, app.state.app_session_client)
+            refreshers.extend(servers.start())
+            try:
+                yield
+            finally:
+                await _stop_tasks(refreshers)
     finally:
-        for task in refreshers:
-            task.cancel()
-        await asyncio.gather(*refreshers, return_exceptions=True)
+        await _stop_tasks(refreshers)
+        if servers is not None:
+            await servers.close()
         if original_store is not None:
             original_store.close()
         await pool.close()
+
+
+def _states(cfg: Config, app_session_client) -> ServerStates:
+    states = ServerStates()
+    states.add(DB, DatabaseCheck(cfg.database_url, LOCK_SESSION).probe)
+    states.add(ORIGINAL, store_probe(build_original_store(briefly(cfg), max_attempts=1)))
+    if app_session_client is not None:
+        states.add(APP, Probe(partial(ask_app, app_session_client)))
+    return states
 
 
 def _log_rejected_upload(request: Request, http_status: int, codes: list[str]) -> None:
@@ -119,7 +149,8 @@ def create_app(
 ) -> FastAPI:
     app = FastAPI(title="rag_pipeline", lifespan=lifespan)
     # 본문 크기 상한은 여기서만(업로드만 더 큼). FastAPI · 라우트의 max_body_size 를 적으면 회사 한도를 덮음
-    app.add_middleware(RequestLimitsMiddleware, upload_path=ingestion.router.prefix)
+    app.add_middleware(RequestLimitsMiddleware, own_size={ingestion.router.prefix: ("request_limits", "upload_max_bytes")})
+    app.add_middleware(RefuseWithoutDatabase, health_path=HEALTH_PATH, trace_id=ingestion.trace_id)
     metrics.install(app, metrics.PIPE)  # 뒤에 더한 것이 바깥: 본문 크기로 끊은 413 도 셈
     if upload_review_policy is not None:  # 시험 통로: 설정 스냅샷의 upload_review_permissions 를 덮음(workflow_policy.upload_review_policy)
         app.state.upload_review_policy = upload_review_policy
@@ -143,12 +174,7 @@ def create_app(
         return schema
     app.openapi = openapi
 
-    @app.get("/healthz", include_in_schema=False)
-    async def health() -> dict[str, str]:
-        # The server only starts accepting HTTP after the existing startup
-        # checks for DB, tokenizer and the versioned object bucket.
-        return {"status": "ok"}
-
+    install_health(app, HEALTH_PATH, (DB, ORIGINAL))
     return app
 
 

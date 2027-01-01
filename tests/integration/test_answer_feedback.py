@@ -296,8 +296,8 @@ def test_a_report_that_was_rolled_back_puts_the_moved_row_back(app_account, capl
 
 def test_a_database_without_the_increment_takes_reports_only_while_recording_is_off(app_account, caplog):
     """8.1 을 계획의 순서로 넣을 때(APP 이 먼저, 설정 off)와 뺀 뒤: 신고 접수와 상세가 됨. 끄지 않으면 답변과 같이 503."""
-    rollback = "".join((MIGRATIONS.parents[1] / f"proposals/v2.4/{name}.rollback.sql").read_text(encoding="utf-8") for name in ("answer-llm-version", "answer-record"))
-    forward = "".join((MIGRATIONS / f"{name}.sql").read_text(encoding="utf-8") for name in ("20261226_04_answer_record", "20261231_07_answer_llm_version"))
+    rollback = "".join((MIGRATIONS.parents[1] / f"proposals/v2.4/{name}.rollback.sql").read_text(encoding="utf-8") for name in ("index-profile", "answer-llm-version", "answer-record"))
+    forward = (MIGRATIONS / "20261226_04_answer_record.sql").read_text(encoding="utf-8")
 
     async def run(client, conn):
         await conn.execute(f"BEGIN; SET LOCAL ROLE rag_db_migrator; {rollback} ALTER TABLE public.answer_feedback DROP COLUMN trace_id; COMMIT")
@@ -313,6 +313,7 @@ def test_a_database_without_the_increment_takes_reports_only_while_recording_is_
         finally:
             await conn.execute(f"BEGIN; SET LOCAL ROLE rag_db_migrator; {forward} COMMIT")
             await apply_increment(conn, "20261231_07_answer_llm_version")
+            await apply_increment(conn, "20261231_11_index_profile")
     app_account(run)
 
 

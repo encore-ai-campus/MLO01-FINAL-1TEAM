@@ -8,6 +8,13 @@
 -- The row 20261231_07 stays in db_release.migration_history. Unless the file is applied again at once, an administrator deletes that row
 -- (and only when it is the last one):
 --   DELETE FROM db_release.migration_history WHERE version = '20261231_07';
+DO $undo_order$
+BEGIN
+    IF EXISTS (SELECT FROM pg_catalog.pg_proc WHERE oid = to_regprocedure('public.fn_is_qa_answer(jsonb)') AND prosrc LIKE '%''embedding''%') THEN
+        RAISE EXCEPTION 'Undo 20261231_11 first (index-profile.rollback.sql): it changed the check of qa_answer that is restored here';
+    END IF;
+END;
+$undo_order$;
 LOCK TABLE public.answer_run, public.answer_pending IN SHARE ROW EXCLUSIVE MODE;  -- no record with a name comes in between
 UPDATE public.answer_run SET run = run #- '{versions,llm}' WHERE run -> 'versions' ? 'llm';
 UPDATE public.answer_pending SET run = run #- '{versions,llm}' WHERE run -> 'versions' ? 'llm';

@@ -210,6 +210,10 @@ class Storage(ABC):
     def check(self) -> None:
         """시작할 때 이 종류의 저장소가 스스로 보는 것. 어떤 성질이 있어야 하는지는 공간이 `supports` 로 봄."""
 
+    def ping(self) -> None:
+        """저장소가 응답하는지 가볍게 확인함."""
+        self.find("server-check")
+
     def close(self) -> None:
         return None
 

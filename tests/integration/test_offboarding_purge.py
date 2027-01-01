@@ -11,9 +11,11 @@ from fakes import real_tokenizer_path
 from formats_common import site
 from job_logs import job_logs
 from jobs_common import caller
+from reading_server import reading_server
 from offboarding_common import EMAIL, LEAVER, NUMBER, WORDS, Scene, connect
 from test_api_documents_admin import ADMIN_UID
 from test_ingest_reservation_recovery import rustfs
+from test_pii_review import findings
 
 from rag_pipeline import batch_import
 from rag_pipeline.offboarding.values import MARK
@@ -222,7 +224,7 @@ def test_a_run_out_of_time_goes_on_the_next_night(scene, monkeypatch):
         await k.leaves()
         from rag_pipeline.jobs import offboarding
         with monkeypatch.context() as patched:
-            patched.setattr(offboarding, "time_left", lambda *args: -1.0)
+            patched.setattr(offboarding, "LONGEST_S", -1.0)
             assert await k.purge() == (1, 0, 1) and await k.record() is None  # 세기도 못 함
         assert await k.purge() == (0, 1, 0) and (await k.record())["state"] == "done"
     scene(go)
@@ -460,6 +462,26 @@ def test_a_store_that_does_not_answer_stops_the_run(scene, monkeypatch):
     scene(go)
 
 
+def test_a_waiting_version_is_looked_at_again_after_its_text_changed(scene):
+    """값의 길이가 달라져 뒤의 자리가 밀림: 걸린 자리를 새 글에서 다시 찾아 넣음. 그래서 반려하면 그 자리가 가려짐."""
+    async def go(k: Scene):
+        await k.publish("IT-FIN-701", f"## 제1조 (문의)\n{EMAIL}에게 묻는다. 연락처는 010-2345-6789 이다.\n\n홍길동 과장의 연봉은 5,200만 원이다.\n", title=f"안내 {EMAIL}")
+        waiting = await k.s.version("IT-FIN-701")
+        found = [("phone_number", "010-2345-6789"), ("salary", "5,200만 원")]
+        places = "SELECT array_agg(start_at ORDER BY start_at) FROM document_pii_finding"
+        assert waiting["version_status"] == "pending_review" and await findings(k.owner, waiting["version_id"]) == found
+        before = await k.owner.fetchval(places)
+        await k.leaves()
+        assert (await k.purge())[0] == 0 and EMAIL not in await k.everything()
+        now = await k.s.version("IT-FIN-701")
+        assert now["version_status"] == "pending_review" and await findings(k.owner, now["version_id"]) == found and await k.owner.fetchval(places) != before
+        res = await k.s.call("POST", f"/IT-FIN-701/versions/{now['version_id']}/reject", "admin", json={"reason": "번호를 지움"})
+        assert res.status_code == 200, res.text
+        gone = (await k.s.version("IT-FIN-701"))["raw_markdown"]
+        assert "●●●-●●●●-●●●●" in gone and "5,200" not in gone
+    scene(go)
+
+
 def test_a_version_published_meanwhile_is_computed_again(scene, monkeypatch):
     async def go(k: Scene):
         await k.publish("IT-FIN-701", f"## 제1조 (문의)\n{EMAIL}\n")
@@ -505,6 +527,25 @@ def test_a_file_that_cannot_be_read_is_counted_and_not_removed(scene):
         assert k.original(got["doc_id"], (await k.intakes(got["doc_id"]))[0]["object_version_id"])
         assert (await k.record())["state"] == "open" and len((await k.record())["left_ids"]) == 1
         assert await k.purge() == (0, 1, 0) and (await k.record())["state"] == "done"
+    scene(go)
+
+
+def test_a_scanned_original_is_read_like_any_other(scene, monkeypatch):
+    """읽는 서버가 없거나 멈추면 값이 있는지 몰라 남기고, 읽히면 지움. 그림에서 읽은 글은 틀릴 수 있어 건수로 알림."""
+    async def go(k: Scene):
+        got = await k.s.accepted("규정.pdf", pdf(("", (595, 842), [])), "admin")
+        await k.s.run()
+        version = (await k.intakes(got["doc_id"]))[0]["object_version_id"]
+        await k.leaves()
+        assert await k.purge() == (0, 0, 0) and k.original(got["doc_id"], version)
+        with reading_server() as reader:
+            monkeypatch.setenv("TEXT_READING_ORIGIN", reader.url)
+            reader.status = 500
+            assert await k.purge() == (1, 0, 1) and k.original(got["doc_id"], version)
+            assert len((await k.record())["left_ids"]) == 1
+            reader.status = 200
+            reader.says(f"담당은 {EMAIL} 이다.", top=600)
+            assert await k.purge() == (0, 1, 0) and k.original(got["doc_id"], version) is None
     scene(go)
 
 
@@ -696,7 +737,7 @@ def test_cancelling_purge_during_external_delete_holds_lock_until_thread_finishe
     import threading
     from datetime import time as clock_time
     from rag_pipeline.jobs import Tally
-    from rag_pipeline.jobs.offboarding import NIGHTLY_AT, purge_offboarded
+    from rag_pipeline.jobs.offboarding import purge_offboarded
     from rag_pipeline.storage import ArchiveStore, OriginalStore
 
     async def go(k: Scene):
@@ -741,7 +782,7 @@ def test_cancelling_purge_during_external_delete_holds_lock_until_thread_finishe
             monkeypatch.setenv("DATABASE_URL", k.s.pipe_pool._connect_args[0])
             conn = await asyncpg.connect(k.s.pipe_pool._connect_args[0])
             try:
-                opts = {"since": None, "account": None, "by": None, "nightly_at": NIGHTLY_AT, "dry_run": False}
+                opts = {"since": None, "account": None, "by": None, "dry_run": False}
                 purge_task = asyncio.create_task(purge_offboarded(conn, Tally(), **opts))
                 async with asyncio.timeout(10):
                     while not entered.is_set():

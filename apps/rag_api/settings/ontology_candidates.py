@@ -312,7 +312,7 @@ def _source_values(source: dict, payload: CandidatePayload) -> dict:
 
 async def _create(conn, edit: Edit, task: dict, payload: CandidatePayload) -> tuple[dict, list[str]]:
     sent = ontology_admin.create_fields(edit, _parsed(ConceptCreateRequest, payload.values))
-    sent["description"], warnings = _pii("description", sent["description"], edit.pii_block)
+    sent["description"], warnings = _pii("description", sent["description"], edit.pii_policy)
     had = None
     if payload.source_doc_id is not None:
         source = await _source(conn, payload.source_doc_id)
@@ -326,13 +326,13 @@ async def _update(conn, edit: Edit, task: dict, payload: CandidatePayload) -> tu
     sent = cleaned(_parsed(CandidateUpdate, payload.values).model_dump(exclude_unset=True), edit.limits)
     warnings = []
     if "description" in sent:
-        sent["description"], warnings = _pii("description", sent["description"], edit.pii_block)
+        sent["description"], warnings = _pii("description", sent["description"], edit.pii_policy)
     await _checked_concept(conn, edit, task["target_id"], payload)
     return await ontology_admin.apply_update(conn, edit, task["target_id"], sent), warnings
 
 
 async def _revoke(conn, edit: Edit, task: dict, payload: CandidatePayload) -> tuple[dict, list[str]]:
-    reason, warnings = _pii("reason", task["reason"], edit.pii_block)
+    reason, warnings = _pii("reason", task["reason"], edit.pii_policy)
     await _check_before(conn, edit, task["target_id"], payload)
     return await ontology_admin.apply_revoke(conn, edit, task["target_id"], reason), warnings
 
@@ -341,8 +341,9 @@ APPLY = {"create": _create, "update": _update, "revoke": _revoke}
 
 
 async def approve_candidate(edit: Edit, task_id: UUID, body: CandidateApproveRequest) -> CandidateApproveResponse:
-    note, warnings = _pii("note", body.note, edit.pii_block)
+    note, warnings = _pii("note", body.note, edit.pii_policy)
     async with edit.pool.acquire() as conn, conn.transaction():
+        await lock_dictionary(conn, shared=False)
         task = await _locked_pending(conn, edit, task_id)
         payload = _parsed(CandidatePayload, task["payload"], task_type=task["task_type"])
         tagged = replace(edit, audit={"task_id": str(task_id), "origin": payload.origin})
@@ -354,7 +355,7 @@ async def approve_candidate(edit: Edit, task_id: UUID, body: CandidateApproveReq
 
 
 async def reject_candidate(edit: Edit, task_id: UUID, body: CandidateRejectRequest) -> CandidateResponse:
-    reason, warnings = _pii("reason", body.reason, edit.pii_block)
+    reason, warnings = _pii("reason", body.reason, edit.pii_policy)
     async with edit.pool.acquire() as conn, conn.transaction():
         await _locked_pending(conn, edit, task_id)
         await conn.execute(DECIDE_SQL, task_id, "rejected", edit.ctx.user_id, reason)

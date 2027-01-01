@@ -10,6 +10,7 @@ from uuid import UUID
 import asyncpg
 import pytest
 import yaml
+from fakes import settings_snapshot
 from integration_accounts import feedback_fixture_login
 from test_api_rate_limits import KEY, NOW, app_state, assert_429, http, isolated_db, role_pool, user
 
@@ -17,6 +18,7 @@ from rag_api import main
 from rag_api.feedback import service
 from rag_shared.auth_context import get_auth_context
 from rag_shared.cleanse import cleanse, mask_pii
+from rag_shared.policy_settings import parse_setting
 from rag_shared.rate_settings import DEFAULT_PATH, RateSettings
 from rag_shared.rate_limits import RateLimiter
 
@@ -113,6 +115,7 @@ def test_feedback_intake_stores_onlyreadable_citations_and_redacts(caplog):
             app = main.create_app()
             app.state.pool = pool
             app.state.active_pack = "it_service"
+            app.state.settings_snapshot = settings_snapshot(input_pii_policy=parse_setting("input_pii_policy", {"feedback": "protect"}))
 
             async def auth():
                 return ctx
@@ -174,8 +177,8 @@ def test_feedback_intake_stores_onlyreadable_citations_and_redacts(caplog):
                 assert [stored[k] for k in ("user_id", "dept_code", "knowledge_pack", "feedback_type", "review_status")] == [
                     ctx.user_id, "FIN", "it_service", "error_report", "open"]
                 assert (stored["query_text"], stored["answer_snapshot"], stored["comment"]) == (
-                    "가　질문 <!--무해-->\u200b", "앞  \t\n\n\n\n<!-- 메모 -->\n연락 [연락처]\n뒤",
-                    "<!--연락 [연락처]-->\n| 김합성 과장 급여 | [급여] |\n연락 <!--[연락처]")
+                    "가　질문 <!--무해-->\u200b", "앞  \t\n\n\n\n<!-- 메모 -->\n연락 ●●●●●--●●--●-●●●●-●●●●\n뒤",
+                    "<!--연락 ●●●-●●●●-●●●●-->\n| 김합성 과장 급여 | ●●●●●●●--●●--●●●●●● |\n연락 <!--●●●-●●●●-●●●●")
                 for value in (stored["query_text"], stored["answer_snapshot"], stored["comment"]):
                     assert not any(mask_pii(value)[1].values()) and not any(mask_pii(cleanse(value))[1].values())
                 assert stored["cited_chunk_ids"] == [prior[0], *kept, current[0], base[0], prior[0]]
@@ -268,6 +271,7 @@ def test_feedback_quota_does_not_charge_invalid_requests_or_other_features(monke
             assert (await reader.verify()).limits["employee"]["feedback"].model_dump() == {"minute": 10, "day": 50}
             api = app_state(main.create_app(), writer)
             api.state.pool = pool
+            api.state.settings_snapshot = settings_snapshot(input_pii_policy=parse_setting("input_pii_policy", {"feedback": "protect"}))
             await writer.consume("search", user(), None)
 
             async def usage():

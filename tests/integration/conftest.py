@@ -117,7 +117,9 @@ def shared_dsn():
                           "20261227_06_doc_align", "20261227_11_original_gone",
                           "20261228_03_model_artifact", "20261228_04_answer_label", "20261228_05_model_gate",
                           "20261228_06_training_data", "20261229_01_offboarding_purge", "20261231_02_account_end_date",
-                          "20261231_04_account_access", "20261231_06_document_entry", "20261231_07_answer_llm_version"):
+                          "20261231_04_account_access", "20261231_06_document_entry", "20261231_07_answer_llm_version",
+                          "20261231_10_company_words", "20261231_11_index_profile", "20261231_12_pii_review",
+                          "20261231_13_pii_and_copy_ban"):
             await apply_increment(conn, increment)
         await conn.executemany(
             "INSERT INTO user_account (login_id, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"
@@ -178,7 +180,18 @@ def with_pool(test_dsn):
 
 
 @pytest.fixture
-def api(test_dsn, monkeypatch):
+def engines_up(monkeypatch):
+    """가짜 임베딩 · LLM 은 늘 살아 있음: 없는 주소에 물으면 죽었다고 보아 대체 답이 나옴. 상태를 묻는 것은 test_server_state.py."""
+    from rag_shared.engine_health import Engines
+    from rag_shared.server_state import Probe
+
+    async def answers():
+        pass
+    monkeypatch.setattr(Engines, "_probe", lambda self, url: Probe(answers))
+
+
+@pytest.fixture
+def api(test_dsn, monkeypatch, engines_up):
     """`api(async fn(client, conn), embedder=None, llm=None)` 를 앱 lifespan 안에서 httpx ASGI 전송으로 돌림(검색 API 계획 4.2).
     임베딩 클라이언트는 FakeEmbedder(또는 `embedder`), 답변 LLM 클라이언트는
     FakeLLM(또는 `llm(cfg, approve=...)`)으로 바꿔 실제 임베딩·LLM 서버에 닿지 않음. 설정 환경 변수는 모두 지운 뒤 필요한 것만
