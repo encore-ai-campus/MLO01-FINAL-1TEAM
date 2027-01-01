@@ -219,11 +219,18 @@ async def _existing(conn, sides: Sequence[Side]) -> list:
     return rows
 
 
+async def lock_conflict_pair(conn, doc_ids: Sequence[str]) -> None:
+    """같은 문서 쌍의 충돌 등록 · 후보 승인이 `knowledge_assertion` 과 `review_task` 를 엇갈려 잠그지 않게 직렬화."""
+    d1, d2 = sorted(doc_ids)
+    await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", f"conflict-pair:{d1}:{d2}")
+
+
 async def register(conn, keeper: Keeper, body: ConflictCreateRequest, *, task_id: UUID | None = None) -> UUID:
     """부르는 쪽 트랜잭션 안의 등록. `body.reason` 은 개인정보를 이미 본 글, `task_id` 는 이것으로 답하는 충돌 후보."""
     if body.doc_ids[0] == body.doc_ids[1]:
         raise invalid("doc_ids", "서로 다른 두 문서를 고르세요.")
     sides = await _sides(conn, keeper, body.doc_ids)
+    await lock_conflict_pair(conn, [side.doc_id for side in sides])
     _check_keeper(keeper, sides, sets_priority=body.priority != "setting")
     clauses = dict(zip(body.doc_ids, body.clauses or ("", "")))
     pair = _with_priority(sides, await _checked_clauses(conn, keeper, sides, [clauses[side.doc_id] for side in sides]), body)

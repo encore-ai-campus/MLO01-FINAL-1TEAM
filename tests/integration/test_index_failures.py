@@ -15,7 +15,7 @@ from test_retrieve import REQUESTERS, TODAY, cfg
 from readers import default_reader
 from rag_api.knowledge_engine import pg_backend, pg_graph
 from rag_api.knowledge_engine.pg_backend import build_search
-from rag_api.knowledge_engine.types import RetrievalQuery, Status
+from rag_api.knowledge_engine.types import GraphQuery, RetrievalQuery, Status
 from rag_api.qa.evidence import Judged
 from rag_shared.policy.protection import Gate
 
@@ -122,9 +122,9 @@ def test_unread_relations_mark_the_search_and_are_not_an_empty_graph(test_dsn, b
         try:
             engine = build_search(pool, FakeEmbedder(), cfg(graph_backend=backend, graph_timeout_ms=200), waits=False).engine
             who, query = default_reader(REQUESTERS["hr"]), RetrievalQuery(PROCEDURE, strategy="graph_hybrid", gate=Gate.READ, tuning=tuned())
-            related = lambda: engine.procedure_graph(["T-PUB"], who, today=TODAY, gate=Gate.READ, hops=5)
+            related = lambda: engine.procedure_graph(GraphQuery(["T-PUB"], gate=Gate.READ, hops=5), who, today=TODAY)
             assert (await engine.retrieve(query, who, today=TODAY)).status == Status() and await related()
-            assert await engine.procedure_graph(["T-PUB-SAL"], who, today=TODAY, gate=Gate.READ, hops=5) == []  # 관계가 없는 문서
+            assert await engine.procedure_graph(GraphQuery(["T-PUB-SAL"], gate=Gate.READ, hops=5), who, today=TODAY) == []  # 관계가 없는 문서
             caplog.clear()
             async with locked_relations(test_dsn):
                 found = await engine.retrieve(query, who, today=TODAY)

@@ -115,7 +115,7 @@ def test_which_documents_and_lines_are_compared(mine, theirs, found):
     async def steps(w):
         await w.publish("X-1", **{"dept": "FIN", "body": TWELVE, **theirs})
         await w.publish("X-2", **{"body": TEN, **mine})
-        assert bool(await listed(w)) is found
+        assert bool(await listed(w, "company_admin")) is found
     go(steps)
 
 
@@ -133,17 +133,18 @@ def test_a_grade_a_document_is_neither_compared_nor_shown():
 
 
 def test_nobody_learns_of_a_document_they_cannot_see():
-    """다른 부서의 B급과 부딪침: 담당자 · 검수자의 응답이 후보가 없을 때와 같고, `hold` 여도 게시됨. 볼 수 있는 시스템 관리자에게만 뜸."""
+    """다른 부서의 B급과 부딪침: 담당자 · 검수자 · 기본 ADMIN 의 응답이 후보가 없을 때와 같고, `hold` 여도 게시됨. 볼 수 있는 전사 관리자에게만 뜸."""
     async def steps(w):
         await on_upload(w, "hold")
         await w.publish("FIN-9", dept="FIN", body=TWELVE, allowed=("FIN",))
         await w.publish("HR-27", dept="HR", body=TEN, uploader="hr")
-        assert await current(w, "HR-27") is not None and await listed(w, "hr") == [] and len(await listed(w, "admin")) == 1
-        path = f"{CANDIDATES}/{await only(w)}"
+        assert await current(w, "HR-27") is not None and await listed(w, "hr") == [] and await listed(w, "admin") == [] and len(await listed(w, "company_admin")) == 1
+        path = f"{CANDIDATES}/{await only(w, 'company_admin')}"
         assert await w.refused("hr", "GET", path) == (404, "NOT_FOUND")
+        assert await w.refused("admin", "GET", path) == (404, "NOT_FOUND")
         version = await w.publish("HR-27", body=meal("9천 원"), review=True, uploader="hr")
         diff = f"{DOCUMENTS}/HR-27/versions/{version}/diff"
-        assert [(await w.call(actor, "GET", diff))[1]["conflicts"] != [] for actor in ("hr", "admin")] == [False, True]
+        assert [(await w.call(actor, "GET", diff))[1]["conflicts"] != [] for actor in ("hr", "admin", "company_admin")] == [False, False, True]
         assert (await w.call("hr", "GET", diff))[1]["conflicts_note"] == NOTE
     go(steps)
 
@@ -257,6 +258,24 @@ def test_two_people_saying_yes_at_once_make_one_pair():
         path = f"{CANDIDATES}/{await only(w)}/approve"
         assert sorted([status for status, _ in await asyncio.gather(*(w.call(actor, "POST", path) for actor in ("admin", "company_admin")))]) == [200, 409]
         assert len(await w.rows("FIN-9", "HR-27")) == 2 and len(await w.audits("relation_update")) == 1
+    go(steps)
+
+
+def test_registering_a_pair_and_approving_its_candidate_at_once_never_deadlocks():
+    async def steps(w):
+        await two(w)
+        for n in range(5):
+            task_id = await only(w)
+            got = await asyncio.gather(
+                w.call("admin", "POST", CONFLICTS, {"doc_ids": ["FIN-9", "HR-27"]}),
+                w.call("company_admin", "POST", f"{CANDIDATES}/{task_id}/approve"),
+            )
+            statuses = sorted(status for status, _ in got)
+            assert statuses in ([200, 409], [201, 409]), got
+            assert len(await w.rows("FIN-9", "HR-27")) == 2
+            cid = await w.owner.fetchval("SELECT assertion_id FROM knowledge_assertion WHERE subject_key = 'FIN-9' AND object_key = 'HR-27' AND status = 'approved'")
+            assert (await w.call("company_admin", "POST", f"{CONFLICTS}/{cid}/revoke", {"reason": "반복"}))[0] == 200
+            await w.publish("HR-27", body=meal(f"{8 + n}천 원"))
     go(steps)
 
 

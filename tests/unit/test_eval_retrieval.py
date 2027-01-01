@@ -331,7 +331,8 @@ def test_the_hash_of_the_view_rules_follows_only_what_opens_documents():
     named = {"roles": roles["roles"] | {"EMPLOYEE": {"name": "직원"}}}
     assert sha() == sha(view | {"hide_answers_citing_levels": ["B"]}) == sha(roles=named)
     opened = {"roles": roles["roles"] | {"EMPLOYEE": {"name": "사원", "grade_a": ["own_dept"]}}}
-    assert len({sha(), sha(view | {"rules": view["rules"][:1]}), sha(roles=opened)}) == 3
+    narrowed = view | {"rules": [view["rules"][0] | {"allowed_depts": ["own_dept"]}]}
+    assert len({sha(), sha(narrowed), sha(roles=opened)}) == 3
 
 
 def test_the_score_of_a_question_comes_from_the_way_the_server_searches():

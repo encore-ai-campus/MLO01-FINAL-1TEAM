@@ -33,7 +33,8 @@ def llm_version(cfg: Config) -> str | None:
     if not cfg.llm_url:
         return None
     asked = json.dumps([cfg.llm_url, dict(cfg.llm_request_options)], sort_keys=True)
-    return with_fingerprint(f"{cfg.llm_provider}/{cfg.llm_model}", hashlib.sha256(asked.encode()).hexdigest()[:16])
+    label = name(f"{cfg.llm_provider}/{cfg.llm_model}") or ""
+    return with_fingerprint(label, hashlib.sha256(asked.encode()).hexdigest()[:16])
 
 
 def app_versions(cfg: Config) -> dict[str, str | None]:

@@ -1,10 +1,10 @@
 """한 계정의 역할 · 이용 종료일 · 바로 끄기 · 되살리기. 잠금 · 감사 · 막힌 것의 기록은 틀(`frame.change`)이 하고, 여기는 일마다의 판정 함수와 부르는 자리다."""
-from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import date
 from typing import Any
 
 from rag_api.accounts.contracts import AccountItem, DeactivateRequest, EndDateRequest, ReactivateRequest, RoleChangeRequest
-from rag_api.accounts.frame import Asked, Edit, Locked, Refused, change, check_may, check_other, invalid, keep_one
+from rag_api.accounts.frame import Asked, Edit, Locked, Refused, change, check_may, check_other, invalid, keep_one, maybe_managed
 from rag_api.documents.admin.common import _conflict
 from rag_shared.account_state import check_temporarily_locked, has_grants, try_lock_offboarding_user_xact
 from rag_shared.current_version import today_kst
@@ -22,14 +22,12 @@ ONLY_ONE = "이 역할의 다음 사람을 먼저 정해 주세요. 계정이 �
 REACTIVATE_SQL = "UPDATE user_account SET status = 'active', access_end_date = $2 WHERE user_id = $1"
 
 
-@asynccontextmanager
-async def _maybe_managed(managed_pool: Any):
-    """관리 풀 연결은 `lock_accounts` 보다 먼저 확보해 `managed_accounts` 와 획득 순서를 통일."""
-    if managed_pool is not None:
-        async with managed_pool.acquire() as mconn:
-            yield mconn
-        return
-    yield None
+async def _check_not_locked(locked: Locked, managed_conn: Any) -> None:
+    lock_check = await check_temporarily_locked(locked.conn, [locked.row["user_id"]], managed_conn)
+    if not lock_check.verified:
+        raise _conflict("LOCK_STATE_UNVERIFIED", "일시 잠금 상태를 확인할 수 없어 계정 변경을 보류합니다.")
+    if locked.row["user_id"] in lock_check.locked:
+        raise _conflict("ACCOUNT_LOCKED", "일시 잠금된 계정은 잠금 해제 절차로만 변경할 수 있습니다.")
 
 
 # --- 역할 ------------------------------------------------------------------------------------------------------
@@ -98,12 +96,13 @@ async def set_end_date(asked: Asked, body: EndDateRequest) -> AccountItem:
 
 
 # --- 바로 끄기 ---------------------------------------------------------------------------------------------------
-async def _deactivation(locked: Locked, cause: Cause) -> Edit | None:
+async def _deactivation(locked: Locked, cause: Cause, managed_conn: Any = None) -> Edit | None:
     """감사의 `reason` 은 고른 값이고(새벽 작업이 남기는 줄과 폐기가 그 칸을 값으로 읽음) 적은 글은 `note`. 이미 꺼진 계정은 까닭만 고침: 폐기는 마지막 줄을 보므로
     퇴사로 잘못 끈 사람은 안 지워지고, 퇴사로 고치면 고친 날부터 기다림. 다시 켰다가 끌 필요가 없음."""
     check_may(locked)
     detail = {"reason": cause, "note": locked.reason}
     if locked.row["status"] != "active":
+        await _check_not_locked(locked, managed_conn)
         return None if await closing_reason(locked.conn, locked.row["user_id"]) == cause else Edit(None, (), "deactivate", detail)
     check_other(locked)
     if locked.row["usable"]:
@@ -111,9 +110,10 @@ async def _deactivation(locked: Locked, cause: Cause) -> Edit | None:
     return Edit(DEACTIVATE_SQL, (), "deactivate", detail)
 
 
-async def deactivate(asked: Asked, body: DeactivateRequest) -> AccountItem:
+async def deactivate(asked: Asked, body: DeactivateRequest, managed_pool: Any = None) -> AccountItem:
     """종료일 · 역할 · 겸직 · 한시 열람은 그대로 둠: 되살리면 함께 돌아옴. 다음 요청부터 막히고(`account_state`), 로그인은 로그인 모듈의 트리거가 같은 트랜잭션에서 끊음."""
-    return await change(asked, body.reason, {"cause": body.cause}, lambda locked: _deactivation(locked, body.cause))
+    async with maybe_managed(managed_pool) as mconn:
+        return await change(replace(asked, managed_conn=mconn), body.reason, {"cause": body.cause}, lambda locked: _deactivation(locked, body.cause, mconn))
 
 
 # --- 되살리기 ----------------------------------------------------------------------------------------------------
@@ -121,11 +121,7 @@ async def _reactivation(locked: Locked, last_day: date | None, managed_conn: Any
     check_may(locked)
     if last_day is not None and last_day < today_kst():  # 되살리자마자 다시 막힘
         raise invalid("access_end_date", "오늘이나 그 뒤여야 합니다.")
-    lock_check = await check_temporarily_locked(locked.conn, [locked.row["user_id"]], managed_conn)
-    if not lock_check.verified:
-        raise _conflict("LOCK_STATE_UNVERIFIED", "일시 잠금 상태를 확인할 수 없어 일반 복직을 보류합니다.")
-    if locked.row["user_id"] in lock_check.locked:
-        raise _conflict("ACCOUNT_LOCKED", "일시 잠금된 계정은 잠금 해제 절차로만 복구할 수 있습니다.")
+    await _check_not_locked(locked, managed_conn)
     if not await try_lock_offboarding_user_xact(locked.conn, locked.row["user_id"]):
         raise _conflict("PURGE_IN_PROGRESS", "퇴사자 정보 삭제가 진행 중입니다. 잠시 뒤 다시 시도해 주세요.")
     return Edit(REACTIVATE_SQL, (last_day,), "reactivate", {"access_end_date": _written(last_day)})
@@ -134,5 +130,5 @@ async def _reactivation(locked: Locked, last_day: date | None, managed_conn: Any
 async def reactivate(asked: Asked, body: ReactivateRequest, managed_pool: Any = None) -> AccountItem:
     """꺼진 계정만. 사람이 늘기만 하는 일이라 마지막 사람은 볼 것이 없고, 꺼진 사람은 요청자가 될 수 없어 자기 계정도 볼 것이 없음."""
     last_day = body.access_end_date
-    async with _maybe_managed(managed_pool) as mconn:
-        return await change(asked, body.reason, {"to_access_end_date": _written(last_day)}, lambda locked: _reactivation(locked, last_day, mconn))
+    async with maybe_managed(managed_pool) as mconn:
+        return await change(replace(asked, managed_conn=mconn), body.reason, {"to_access_end_date": _written(last_day)}, lambda locked: _reactivation(locked, last_day, mconn))

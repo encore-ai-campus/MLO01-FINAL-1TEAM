@@ -4,12 +4,13 @@
 겸직은 역할에 따라 A급까지 연다. 그런 바꾸기를 누가 하는지는 틀이 본다. 일반 직원과 인사팀장의 겸직은 막지 않는다(12-27 사용자, 25차 39 · 40줄과 다름).
 """
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import date
 from typing import Any
 from uuid import UUID, uuid4
 
 from rag_api.accounts.contracts import AccountItem, DeptGrantRequest, ExtraDeptsRequest
-from rag_api.accounts.frame import Asked, Edit, Locked, change, check_active, check_may, check_other, invalid
+from rag_api.accounts.frame import Asked, Edit, Locked, change, check_active, check_may, check_other, invalid, maybe_managed
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.documents_admin import OptionalReasonRequest
 from rag_api.documents.admin.common import _conflict
@@ -50,8 +51,9 @@ async def _check_real(conn, field: str, codes: list[str]) -> None:
 
 # --- 한시 열람 ---------------------------------------------------------------------------------------------------
 async def _days(conn, body: DeptGrantRequest) -> tuple[date, date]:
-    first, last = body.valid_from or today_kst(), body.valid_until
-    if first < today_kst():  # 열려 있지 않던 날을 열렸던 것으로 남기지 않게
+    today = today_kst()
+    first, last = body.valid_from or today, body.valid_until
+    if first < today:  # 열려 있지 않던 날을 열렸던 것으로 남기지 않게
         raise invalid("valid_from", "오늘이나 그 뒤여야 합니다.")
     if last < first:
         raise invalid("valid_until", "시작하는 날보다 앞설 수 없습니다.")
@@ -98,8 +100,9 @@ async def _revoking(locked: Locked, grant_id: UUID) -> Edit | None:
     return Edit(REVOKE_SQL, (grant_id, locked.actor), "role_dept_change", _audited("revoke", grant_id, grant))
 
 
-async def revoke_dept(asked: Asked, grant_id: UUID, body: OptionalReasonRequest) -> AccountItem:
-    return await change(asked, body.reason, {"op": "revoke", "grant_id": str(grant_id)}, lambda locked: _revoking(locked, grant_id))
+async def revoke_dept(asked: Asked, grant_id: UUID, body: OptionalReasonRequest, managed_pool: Any = None) -> AccountItem:
+    async with maybe_managed(managed_pool) as mconn:
+        return await change(replace(asked, managed_conn=mconn), body.reason, {"op": "revoke", "grant_id": str(grant_id)}, lambda locked: _revoking(locked, grant_id))
 
 
 # --- 겸직 -------------------------------------------------------------------------------------------------------
@@ -127,5 +130,6 @@ async def _extra_depts(locked: Locked, body: ExtraDeptsRequest) -> Edit | None:
     return Edit(EXTRA_SQL, (after, locked.actor, lent), "role_dept_change", detail)
 
 
-async def set_extra_depts(asked: Asked, body: ExtraDeptsRequest) -> AccountItem:
-    return await change(asked, body.reason, {"add": body.add, "remove": body.remove}, lambda locked: _extra_depts(locked, body))
+async def set_extra_depts(asked: Asked, body: ExtraDeptsRequest, managed_pool: Any = None) -> AccountItem:
+    async with maybe_managed(managed_pool) as mconn:
+        return await change(replace(asked, managed_conn=mconn), body.reason, {"add": body.add, "remove": body.remove}, lambda locked: _extra_depts(locked, body))

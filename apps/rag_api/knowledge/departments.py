@@ -18,6 +18,7 @@ from rag_api.shared.column_update import changed
 from rag_shared.concept_input import invalid
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import view_sql
+from rag_shared.policy_settings import read_policy
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.source_check import COMMON_DEPT, WHOLE
 from rag_shared.sql import Sql, render
@@ -35,6 +36,7 @@ INSERT INTO department (dept_code, default_name, layer_group, ad_group_name, mis
 _LOCK_SQL = """
 SELECT default_name, pack_labels_json::text AS labels, ad_group_name, mission_profile, focus_concept_ids, is_active FROM department WHERE dept_code = $1 FOR UPDATE
 """
+_AUTO_CLASSIFY_LOCK_SQL = "SELECT 1 FROM system_setting WHERE setting_key = 'auto_classify' FOR SHARE"
 _UPDATE_SQL = """
 UPDATE department SET default_name = $2, pack_labels_json = $3::jsonb, ad_group_name = $4, mission_profile = $5, focus_concept_ids = $6, is_active = $7 WHERE dept_code = $1
 """
@@ -110,10 +112,10 @@ async def create_department(keeper: Keeper, body: DepartmentCreateRequest, setti
     return made.model_copy(update={"warnings": warnings})
 
 
-def _check_closable(dept_code: str, settings: DeptSettings) -> None:
+def _check_closable(dept_code: str, hold_dept: str) -> None:
     if dept_code == COMMON_DEPT:
         raise _conflict("COMMON_DEPT", "전사 공통은 끌 수 없습니다.")
-    if dept_code == settings.hold_dept:  # 끄면 이관이 멈춤
+    if dept_code == hold_dept:  # 끄면 이관이 멈춤
         raise _conflict("HOLD_DEPT", "옮겨 오다 보류한 문서를 두는 부서입니다. 설정(auto_classify)에서 다른 부서로 바꾼 뒤에 끄세요.")
 
 
@@ -134,9 +136,10 @@ async def _apply(conn, keeper: Keeper, dept_code: str, sent: dict) -> set[str]:
 
 async def update_department(keeper: Keeper, dept_code: str, body: DepartmentUpdateRequest, settings: DeptSettings) -> DepartmentResponse:
     sent, warnings = _checked(keeper, body.model_dump(exclude_unset=True))
-    if sent.get("is_active") is False:
-        _check_closable(dept_code, settings)
     async with keeper.writing() as conn:
+        if sent.get("is_active") is False:
+            await conn.execute(_AUTO_CLASSIFY_LOCK_SQL)
+            _check_closable(dept_code, (await read_policy(conn, "auto_classify")).hold_dept)
         if await _apply(conn, keeper, dept_code, sent) & _RECOMMENDED_BY:
             await recommend(conn, dept_code, settings.ontology)
         made = await _response(conn, keeper, settings, dept_code)

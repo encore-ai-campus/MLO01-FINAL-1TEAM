@@ -400,6 +400,8 @@ def fake_evaluation(tmp_path, monkeypatch, questions):
 
     class Engine(FakeEngine):
         async def retrieve(self, q, ctx, *, today):
+            if self.results:
+                return await super().retrieve(q, ctx, today=today)
             return qa_result(found, cosine=0.1 if "구내식당" in q.text else 0.9)
 
     class Pool:

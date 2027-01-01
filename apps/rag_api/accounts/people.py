@@ -84,12 +84,8 @@ class Display:
     roles: RolesPolicy
     lock_check: LockCheck = LockCheck()
 
-    def _blocked(self, row: Mapping[str, Any], status: str) -> bool:
-        if row["user_id"] == self.user_id:
-            return True
-        if status != "INACTIVE":
-            return False
-        return (not self.lock_check.verified) or row["user_id"] in self.lock_check.locked
+    def _lock_blocked(self, row: Mapping[str, Any]) -> bool:
+        return row["status"] == "inactive" and (not self.lock_check.verified or row["user_id"] in self.lock_check.locked)
 
     async def items(self, conn, rows: list[Mapping[str, Any]]) -> list[AccountItem]:
         """값이 지워지는 날과 살아 있는 한시 열람은 한 쪽의 사람들 것을 한 번에 읽음."""
@@ -102,20 +98,21 @@ class Display:
 
     def _can(self, row: Mapping[str, Any], role: str, lent: bool) -> list[AccountAction]:
         """요청자가 이 계정에 할 수 있는 일. 어떻게 보내도 막힐 일은 뺌."""
-        status = row["status"].upper()
-        if self._blocked(row, status):
+        if row["user_id"] == self.user_id:
             return []
+        status = row["status"].upper()
         return [action for action in BY_STATUS[status][1] if self.may.may(action, role) and self._gets_through(action, row, lent)]
 
     def _gets_through(self, action: AccountAction, row: Mapping[str, Any], lent: bool) -> bool:
         """설정이 허락한 일이 지나갈 수 있는지: 시스템 관리자와 꺼진 계정은 남은 부서를 거두기만, 겸직으로 A급이 열리는 쪽은 `open_extra_a` 가 있는 사람만."""
         role = row["role"].upper()
         takes_more = row["status"] == "active" and role != ADMIN  # 새 부서를 열 수 있는 계정
-        adds_extra = takes_more and row["usable"]  # 이용 종료일이 지났으면 겸직은 빼기만
         if action == GRANT_DEPT:
             return lent or takes_more
         if action == SET_EXTRA_DEPTS and not row["extra_depts"]:
-            return adds_extra and self._may_open_a(self.roles.extra_opens_a(role))
+            return takes_more and row["usable"] and self._may_open_a(self.roles.extra_opens_a(role))
+        if action in (REACTIVATE, DEACTIVATE) and self._lock_blocked(row):
+            return False
         if action == REACTIVATE:
             return self._may_open_a(self.roles.opened_by_extra(role, row["dept_code"], row["extra_depts"]))
         return True

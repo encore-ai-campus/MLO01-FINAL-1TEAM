@@ -13,8 +13,9 @@ from typing import Any
 from rag_pipeline.chunk_history import demote_version_chunks
 from rag_pipeline.index_dictionary import IndexDictionary, version_index_inputs
 from rag_shared.chunking import Chunk
+from rag_shared.policy.protection import withheld
 from rag_shared.review_tasks import DocTask, close_task, refresh_flags
-from rag_shared.source_check import TEMPLATE, security_level
+from rag_shared.source_check import RULE, TEMPLATE, security_level
 from rag_shared.tokenize import tsv_source
 from rag_shared.upload_formats import MARKDOWN
 from rag_shared.version_header import REPLACES_KEY, render_header
@@ -117,11 +118,13 @@ async def retire(conn, doc_id: str, version_id: uuid.UUID, *, end: date | None =
     await refresh_flags(conn, doc_id)
 
 
-async def link_replaced(conn, head: Mapping[str, Any], trace_id: str | None) -> None:
+async def link_replaced(conn, head: Mapping[str, Any], doc: Mapping[str, Any], trace_id: str | None) -> None:
     """게시한 판이 표준 양식을 대신하면 그 양식에 연결을 남김(04 ERD v2.5 89줄). 양식은 그대로 게시돼 있고, 사규가 내려가도 연결은 이력으로 남음.
     그사이 다른 사규가 먼저 대신했으면 덮지 않음: 칸이 하나라 앞의 이력이 지워짐."""
     template = head.get(REPLACES_KEY)
-    if not template:
+    if not template or head.get("doc_type") != RULE:
+        return
+    if withheld(doc["security_level"]):
         return
     linked = await conn.fetchval("UPDATE document SET replaced_by_doc_id = $2 WHERE doc_id = $1 AND doc_type = $3"
                                  " AND (replaced_by_doc_id IS NULL OR replaced_by_doc_id = $2) RETURNING doc_id", template, head["doc_id"], TEMPLATE)

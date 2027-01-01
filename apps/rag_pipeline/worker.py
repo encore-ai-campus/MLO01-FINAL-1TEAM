@@ -224,6 +224,7 @@ class Worker:
     poll_s: float | None = None
     plan_retries: int | None = None
     retry_delays_s: tuple[int | float, ...] | None = None
+    s3_io_timeout_s: float | None = None
     archive_io_timeout_s: float | None = None
     convert_memory_bytes: int | None = None
     upload_review_policy: UploadReviewPermissions | None = None
@@ -501,7 +502,7 @@ class Worker:
             return
         await refresh_flags(conn, doc_id)
         await point_to_version(conn, vid, head, this_quarter)
-        await link_replaced(conn, head, job.trace_id)
+        await link_replaced(conn, head, doc, job.trace_id)
         await self._edges(conn, head, vid, doc)
         await self._finish(conn, job, "done", None, vid)
         job.published = True
@@ -662,6 +663,7 @@ async def main() -> None:
                                           archive_store=archive_store, graph_sync=graph_sync,
                                           poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
                                           retry_delays_s=cfg.worker_retry_delays_s,
+                                          s3_io_timeout_s=cfg.s3_io_timeout_s,
                                           archive_io_timeout_s=cfg.archive_io_timeout_s,
                                           convert_memory_bytes=cfg.convert_memory_mb << 20, model=Model.of(cfg), closed_gate=closed_gate,
                                           conflict_weights=conflict_weights, last_policy=last_policy).loop(cfg.database_url, stop)

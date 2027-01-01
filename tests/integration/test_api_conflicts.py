@@ -120,10 +120,11 @@ def test_rules_of_two_departments():
         assert status == 201 and out["warnings"] == ["PRIORITY_UNDECIDED"] and out["applied"] == {"doc_id": None, "text": "어느 쪽을 따를지 정해지지 않았습니다. 재무·회계·세무 · 인사·노무에 확인해 주세요."}, out
         status, out = await w.call("admin", "PATCH", f"{CONFLICTS}/{out['conflict_id']}", {"priority": "each_own"})
         assert status == 200 and out["warnings"] == [] and out["applied"]["text"] == "「FIN-1 규정」은(는) 재무·회계·세무에, 「HR-1 규정」은(는) 인사·노무에 적용됩니다.", out
-        await w.register("SLS-B", "CX-B")
+        assert await w.refused("admin", "POST", CONFLICTS, {"doc_ids": ["SLS-B", "CX-B"]}) == (422, "doc_ids")
+        await w.register("SLS-B", "CX-B", actor="company_admin")
         assert (await cards(w, "SLS-B", "both"))[0][3] == "「CX-B 규정」은(는) 고객운영·CS에, 「SLS-B 규정」은(는) B2B영업·마케팅에 적용됩니다."
         assert await cards(w, "SLS-B", "emp") == []  # 겸직이 아니면 상대를 볼 수 없어 카드도 없음
-        await w.register("HR-1", "SLS-B")
+        await w.register("HR-1", "SLS-B", actor="company_admin")
         assert {(c[0], c[2]) for c in await cards(w, "SLS-B", "emp")} == {("HR-1", "SLS-B")}  # 전 직원 공개와 부서 한정이면 부서 한정이 세칙
     go(steps, ("HR-1", dict(dept="HR")), ("FIN-1", {}), ("SLS-B", dict(dept="SLS", allowed=["SLS"])), ("CX-B", dict(dept="CX", allowed=["CX"])))
 
@@ -174,7 +175,8 @@ def test_a_department_opened_for_a_while_is_for_reading_only():
         meal = "## 제3조 (식대)\n평일 점심 식대는 1일 {} 한도로 지원한다.\n"
         await w.publish("SLS-9", dept="SLS", allowed=("SLS",), body=meal.format("12,000원"))
         await w.publish("HR-9", dept="HR", body=meal.format("1만 원"), extra="step_next: [SLS-9]\n")
-        [task] = (await w.call("admin", "GET", CONFLICTS + "/candidates"))[1]["candidates"]
+        assert (await w.call("admin", "GET", CONFLICTS + "/candidates"))[1]["candidates"] == []
+        [task] = (await w.call("company_admin", "GET", CONFLICTS + "/candidates"))[1]["candidates"]
         rules = DEFAULTS["feature_permissions"]
         everyone = rules.model_copy(update={"rules": (*rules.rules, *(rule.model_copy(update={"who": rules.rules[0].who.model_copy(update={"roles": ("DEPT_MANAGER",)})}) for rule in rules.rules))})
         w.set(feature_permissions=everyone)
@@ -214,8 +216,8 @@ def test_calling_a_document_one_cannot_see_is_audited_and_looks_like_a_missing_o
             assert await asyncio.wait_for(register("hr", "CO-1", "SLS-B"), 5) == missing
         await w.denied()
 
-        cid = await w.register("CO-1", "SLS-B")
-        [step] = [r for r in (await w.call("admin", "GET", RELATIONS, doc_id="SLS-B"))[1]["relations"] if r["relation_type"] == "precedes"]
+        cid = await w.register("CO-1", "SLS-B", actor="company_admin")
+        [step] = [r for r in (await w.call("company_admin", "GET", RELATIONS, doc_id="SLS-B"))[1]["relations"] if r["relation_type"] == "precedes"]
         w.set(feature_permissions=feature_rules(("DEPT_MANAGER", "all", ["edit_dictionary", "review_knowledge"]), ("ADMIN", "all", ["review_knowledge", "edit_dictionary"])))
         for method, path, body in (("PATCH", CONFLICTS + "/{}", {"clauses": ["", ""]}), ("POST", CONFLICTS + "/{}/confirm", None), ("POST", CONFLICTS + "/{}/revoke", {"reason": "x"})):
             for actor in ("hr", "fin"):
@@ -297,9 +299,10 @@ def test_a_change_that_turns_the_priority_over_asks_the_keeper_again():
         await w.access("SLS-1", "D")  # 전 직원 공개끼리: 그대로 정해지지 않음
         assert await w.tasks("conflict_pair") == []
         await w.access("SLS-1", "B", "SLS")  # 이제 영업 세칙이 우선
-        [pair] = [p for p in await listed(w) if p["conflict_id"] == cid]
+        assert [p for p in await listed(w, "admin") if p["conflict_id"] == cid] == []
+        [pair] = [p for p in await listed(w, "company_admin") if p["conflict_id"] == cid]
         assert pair["applied"]["doc_id"] == "SLS-1" and pair["recheck"] and await w.tasks("conflict_pair") == [(cid, "pending", "priority_changed")]
-        assert (await w.call("admin", "POST", f"{CONFLICTS}/{cid}/confirm"))[0] == 200
+        assert (await w.call("company_admin", "POST", f"{CONFLICTS}/{cid}/confirm"))[0] == 200
         w.set(document_conflicts=conflict_setting(priority="ask_owner"))  # 회사가 늘 물어보라고 정했으면 뒤집힐 것이 없음
         await w.access("SLS-1", "C")
         assert [t[1] for t in await w.tasks("conflict_pair")] == ["approved"]

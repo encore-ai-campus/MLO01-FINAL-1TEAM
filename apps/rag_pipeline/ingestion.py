@@ -25,7 +25,7 @@ from rag_pipeline.job_without_document import without_document
 from rag_pipeline.settings_snapshot import request_pipe_departments
 from rag_pipeline.storage import UploadReservation, VersionRef
 from rag_pipeline.take_in import Arrival, take_in
-from rag_pipeline.upload_docs import EVENTS_RESPONSES, JOB_ERRORS, UPLOAD_BODY, UPLOAD_RESPONSES, Accepted, JobView as _JobView
+from rag_pipeline.upload_docs import EVENTS_RESPONSES, JOB_ERRORS, UPLOAD_BODY, UPLOAD_RESPONSES, Accepted, JobView
 from rag_pipeline.upload_file import read_upload, upload_format
 from rag_pipeline.warning_codes import normalize_warning_codes
 from rag_shared import audit
@@ -60,11 +60,6 @@ def trace_id(request: Request) -> str:
     if not hasattr(request.state, "trace_id"):
         request.state.trace_id = f"adm-{uuid.uuid4().hex}"
     return request.state.trace_id
-
-
-class JobView(_JobView):
-    """문서를 볼 수 없는 `view_uploads` 요청자에는 `doc_id` 도 null."""
-    doc_id: str | None = None
 
 
 async def put_raw(state, doc_id: str, data: bytes, reservation: UploadReservation) -> VersionRef:

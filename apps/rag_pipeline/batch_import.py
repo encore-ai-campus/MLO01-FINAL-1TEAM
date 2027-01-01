@@ -36,7 +36,7 @@ from rag_pipeline.storage import OriginalStore, StorageError, StorageNotFoundErr
 from rag_pipeline.take_in import Arrival, take_in
 from rag_pipeline.warning_codes import normalize_warning_codes
 from rag_shared import logs
-from rag_shared.account_state import is_usable
+from rag_shared.account_state import usable
 from rag_shared.current_version import today_kst
 from rag_shared.errors import ApiError
 from rag_shared.packs import parse_active_packs_setting
@@ -60,13 +60,14 @@ FROM document_intake i WHERE i.intake_id = $1
 """
 RESERVED_SQL = "SELECT EXISTS (SELECT FROM pipeline_job WHERE reservation_intake_id = $1)"
 STATE_SQL = """
-SELECT EXISTS (SELECT FROM pipeline_job WHERE doc_lineage_key = $1) AS is_busy, d.doc_id, d.security_level, d.dept_owner, d.allowed_depts,
+SELECT EXISTS (SELECT FROM pipeline_job WHERE doc_lineage_key = $1) AS is_busy, d.doc_id, d.doc_type, d.security_level, d.dept_owner, d.allowed_depts,
        d.current_version_id IS NOT NULL AS is_published, d.current_version_id = newest.version_id AS is_newest, newest.via IS DISTINCT FROM $2 AS is_touched,
        EXISTS (SELECT FROM document_version v WHERE v.doc_id = $1 AND v.version_status = 'pending_review') AS is_waiting
 FROM (SELECT) AS one LEFT JOIN document d ON d.doc_id = $1
 LEFT JOIN LATERAL (SELECT v.version_id, i.via FROM document_version v LEFT JOIN document_intake i ON i.intake_id = v.source_intake_id
                    WHERE v.doc_id = $1 ORDER BY v.created_at DESC LIMIT 1) AS newest ON TRUE
 """
+BY_ROLE_SQL = f"SELECT role FROM user_account u WHERE u.user_id = $1 AND {usable('u')}"
 SAVED_SQL = "SELECT EXISTS (SELECT FROM system_setting WHERE setting_key = 'auto_classify')"
 FROM_TEXT = {"DATA:EMPTY_BODY", "DATA:TOO_MANY_CHUNKS", "DATA:EMBED_TOKEN_LIMIT"}  # 같은 글이면 다시 해도 같은 실패. 다른 것은 파일 밖의 까닭일 수 있음
 
@@ -94,6 +95,7 @@ class Header:
     values: dict[str, Any]
     fallback: dict[str, Any]
     warnings: tuple[str, ...] = ()
+    accepted_doc_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -138,6 +140,7 @@ class Importer:
     by: uuid.UUID
     apply: bool
     timeout_s: float
+    by_role: str | None = None
 
     async def line(self, source: SourceFile) -> Line:
         try:
@@ -172,7 +175,7 @@ class Importer:
         if document is None:
             return Header(True, self._new_document(text, judged) | today, marks)
         kept = await pg_previous(self.pool)(document["doc_id"])
-        return Header(False, today, {**kept, "security_level": document["security_level"], **marks}, why)
+        return Header(False, today, {**kept, "security_level": document["security_level"], **marks}, why, document["doc_type"])
 
     async def _take(self, text: ImportedText, earlier: Earlier, header: Header, needs_review: bool) -> None:
         """업로드와 같은 검사를 지난 것만 접수함. 확인만 하는 때는 검사까지."""
@@ -187,7 +190,8 @@ class Importer:
         await take_in(PgIntake(self.pool), self._put, Arrival(
             doc_id, prefix, header.is_new, str(self.by), f"batch-{uuid.uuid4().hex}",
             Reservation(str(earlier.intake_id), meta["doc_type"], warnings, needs_review, scope, text.uploaded.source_format,
-                        stated={"mode": "new" if header.is_new else "new_version"}),
+                        stated={"mode": "new" if header.is_new else "new_version"},
+                        accepted_role=self.by_role, accepted_doc_type=header.accepted_doc_type),
             {"via": BATCH, "reason": ""}), lambda number: text.uploaded.stored(written(number), rewritten=True))
 
     async def _earlier(self, path: str) -> Earlier:
@@ -298,7 +302,8 @@ async def _import(pool, cfg: Config, args, found: tuple[list[SourceFile], list[s
             raise RuntimeError("다른 이관이 도는 중입니다")
         if not await conn.fetchval(TAKES_BATCH_SQL):
             raise RuntimeError("이관한 문서를 DB 가 받지 않습니다. 증분 20261231_06 을 먼저 넣습니다")
-        if not await is_usable(conn, args.by):
+        role = await conn.fetchval(BY_ROLE_SQL, args.by)
+        if role is None:
             raise RuntimeError("--by 는 활성 계정이고 이용 종료일이 지나지 않아야 합니다")
         if args.apply and not await conn.fetchval(SAVED_SQL):
             raise RuntimeError(f"설정 auto_classify 를 저장한 적이 없습니다. 보류한 문서를 둘 부서(hold_dept, 지금은 {DEFAULT_AUTO_CLASSIFY.hold_dept})에 직원이 없는지 보고,"
@@ -309,7 +314,7 @@ async def _import(pool, cfg: Config, args, found: tuple[list[SourceFile], list[s
         log.info("이관을 시작함", extra={"event": "batch_import.started", "trace_id": run})
         print(head(args.share, args.folder, args.only))
         lines = []
-        async for line in import_files(Importer(pool, store, rules, args.share, args.by, args.apply, cfg.s3_io_timeout_s), *found):
+        async for line in import_files(Importer(pool, store, rules, args.share, args.by, args.apply, cfg.s3_io_timeout_s, by_role=role), *found):
             print(line, flush=True)  # 중간에 멈춰도 어디까지 했는지 보이게
             lines.append(line)
         log.info("이관을 마침: %s", dict(Counter(line.outcome for line in lines)), extra={"event": "batch_import.ended", "trace_id": run})

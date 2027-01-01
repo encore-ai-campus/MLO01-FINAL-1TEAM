@@ -364,13 +364,19 @@ def test_temporarily_locked_account_cannot_be_reactivated_and_needs_unlock(monke
                     assert await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE target_user_id = $1", uid("locked")) == 0
                     assert await owner.fetchval("SELECT count(*) FROM upmutok_accounts.account_lock WHERE user_id = $1", uid("locked")) == 1
 
-                    # 1. 관리 풀·직접 읽기 권한이 없는 구성: 감사 부재로 풀지 않고 목록 후보 제외(`can=[]`) · 복직 보류(`409 LOCK_STATE_UNVERIFIED`)
+                    # 1. 관리 풀·직접 읽기 권한이 없는 구성: 감사 부재로 풀지 않고 목록 후보 제외(`can=[]`) · 복직·비활성화 보류(`409 LOCK_STATE_UNVERIFIED`)
                     app.state.managed_account_pool = None
                     listed_unverified = await found(client, "company_admin", status="INACTIVE")
                     assert listed_unverified["locked"]["can"] == [] and listed_unverified["normal_off"]["can"] == []
                     for target_name in ("locked", "normal_off"):
                         st, body = await back(client, "company_admin", target_name)
                         assert (st, body["error"]["code"], body["error"]["detail"]["reason"]) == (409, "CONFLICT", "LOCK_STATE_UNVERIFIED")
+                    deact_u = await client.post(
+                        f"/admin/v1/accounts/{uid('locked')}/deactivate",
+                        headers={"x-actor": "company_admin"}, json={"cause": "resigned"},
+                    )
+                    assert (deact_u.status_code, deact_u.json()["error"]["code"], deact_u.json()["error"]["detail"]["reason"]) == (409, "CONFLICT", "LOCK_STATE_UNVERIFIED")
+                    assert await audits(owner, "deactivate") == []
                     assert await owner.fetchval("SELECT status FROM user_account WHERE user_id = $1", uid("locked")) == "inactive"
                     assert await owner.fetchval("SELECT count(*) FROM upmutok_accounts.account_lock WHERE user_id = $1", uid("locked")) == 1
                     assert await owner.fetchval("SELECT count(*) FROM upmutok_auth.session WHERE user_id = $1", uid("locked")) == 0
@@ -381,6 +387,12 @@ def test_temporarily_locked_account_cannot_be_reactivated_and_needs_unlock(monke
                     assert listed["locked"]["can"] == [] and listed["normal_off"]["can"] == ["reactivate", "deactivate"]
                     status, body = await back(client, "company_admin", "locked")
                     assert (status, body["error"]["code"], body["error"]["detail"]["reason"]) == (409, "CONFLICT", "ACCOUNT_LOCKED")
+                    deact_l = await client.post(
+                        f"/admin/v1/accounts/{uid('locked')}/deactivate",
+                        headers={"x-actor": "company_admin"}, json={"cause": "resigned"},
+                    )
+                    assert (deact_l.status_code, deact_l.json()["error"]["code"], deact_l.json()["error"]["detail"]["reason"]) == (409, "CONFLICT", "ACCOUNT_LOCKED")
+                    assert await audits(owner, "deactivate") == []
                     assert await owner.fetchval("SELECT status FROM user_account WHERE user_id = $1", uid("locked")) == "inactive"
                     assert await owner.fetchval("SELECT count(*) FROM upmutok_accounts.account_lock WHERE user_id = $1", uid("locked")) == 1
                     assert await audits(owner, "reactivate") == []
@@ -546,6 +558,38 @@ def test_concurrent_unlock_and_reactivate_under_pool_saturation(monkeypatch, poo
                             assert await owner.fetchval("SELECT count(*) FROM upmutok_accounts.account_lock WHERE user_id = $1", uid(name)) == 0
                             rows = [line for line in await audits(owner, "reactivate") if line["target"] == uid(name)]
                             assert len(rows) == 1 and rows[0].get("event") == "unlock"
+            finally:
+                await auth_pool.close()
+                await managed_pool.close()
+    asyncio.run(run())
+
+
+def test_concurrent_deactivate_and_password_change_have_no_deadlock_or_503(monkeypatch):
+    """동일 계정의 즉시 비활성화(deactivate)와 본인 비밀번호 변경(me/password)을 동시 실행해도 교착·503 0건."""
+    import httpx
+    from rag_api.auth.login import COOKIE
+
+    async def run():
+        async with two_apps(monkeypatch) as (owner, client, _):
+            app = client._transport.app
+            dsn = await owner.fetchval("SELECT 'postgresql://postgres@127.0.0.1:' || inet_server_port() || '/' || current_database()")
+            origin, company, auth_pool, managed_pool = await _setup_managed_local(owner, app, dsn)
+            try:
+                await add(owner, "company_admin", "company_admin")
+                for idx in range(4):
+                    name = f"pw_race_{idx}"
+                    await _add_local_person(owner, company, name, "employee", "pw-user12", hr_active=True, dept="HR", emp_no=f"P90{idx}")
+                    tok = await app.state.login_service.verify(f"role-{name}", "pw-user12", "127.0.0.1")
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin, cookies={COOKIE: tok}) as user_http:
+                        deact_res, pw_res = await asyncio.gather(
+                            client.post(f"/admin/v1/accounts/{uid(name)}/deactivate", headers={"x-actor": "company_admin"}, json={"cause": "resigned"}),
+                            user_http.post("/api/v1/auth/accounts/me/password", headers={"Origin": origin},
+                                           json={"password": "pw-user12", "new_password": "new-pw-1234", "confirmation": "new-pw-1234"}),
+                        )
+                    assert deact_res.status_code == 200, deact_res.text
+                    assert pw_res.status_code in (200, 401, 403), (pw_res.status_code, pw_res.text)
+                    assert await owner.fetchval("SELECT status FROM user_account WHERE user_id = $1", uid(name)) == "inactive"
+                    assert await owner.fetchval("SELECT count(*) FROM upmutok_auth.session WHERE user_id = $1", uid(name)) == 0
             finally:
                 await auth_pool.close()
                 await managed_pool.close()

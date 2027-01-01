@@ -37,6 +37,11 @@ async def lock_accounts(conn) -> None:
     await conn.execute("SELECT pg_advisory_xact_lock(1, hashtext($1))", ACCOUNT_LOCK)
 
 
+async def lock_login_user(conn, user_id: UUID) -> None:
+    """로그인 · 비밀번호 변경과 계정 행 잠금 순서를 맞춤."""
+    await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", f"upmutok-login-user:{user_id}")
+
+
 async def try_lock_offboarding_user_xact(conn, user_id: UUID) -> bool:
     """되살리기 트랜잭션 안에서 호출: 해당 계정의 외부 저장소 삭제가 진행 중이면 False(기다리지 않아 교착 없음)."""
     return bool(await conn.fetchval("SELECT pg_try_advisory_xact_lock($1, hashtext($2))", OFFBOARDING_USER_LOCK_CLASS, str(user_id)))

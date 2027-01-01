@@ -13,7 +13,7 @@ import asyncpg
 from rag_pipeline.config import Config
 from rag_shared.cleanse import mask_pii
 from rag_shared.salary import salary_notices
-from rag_shared.version_header import body_of
+from rag_shared.version_header import body_of, own_header
 
 PAGE = 200
 NEXT_SQL = """
@@ -36,7 +36,8 @@ def _found(row) -> str | None:
     text, counts = mask_pii(body_of(row["raw_markdown"] or ""), ["salary"])
     if counts["salary"]:
         return "급여가 남음"
-    return "확인 필요" if salary_notices(row["title"], text, 0) else None
+    title = own_header(row["raw_markdown"], row["doc_id"]).get("title") or row["title"]
+    return "확인 필요" if salary_notices(title, text, 0) else None
 
 
 async def main() -> int:

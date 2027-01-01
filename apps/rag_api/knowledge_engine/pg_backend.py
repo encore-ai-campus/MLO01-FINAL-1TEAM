@@ -17,7 +17,7 @@ from rag_api.contracts.search import ArchiveSearchResponse
 from rag_api.knowledge_engine.acl import (AccessFilter, Account, AuthorizationScope, Sql, access_filter, hidden_predicate,
                                           predicate, render, scope_predicate_sql, visible_predicate)
 from rag_api.knowledge_engine.engine import KnowledgeEngine, wait_out
-from rag_api.knowledge_engine.failures import index_failure
+from rag_api.knowledge_engine.failures import _OUR_FAULT, index_failure
 from rag_api.knowledge_engine.pg_graph import PgGraphStore, edge_of
 from rag_api.knowledge_engine.ports import (ArchiveQuery, Embedder, GraphEdge, GraphStore, IndexUnavailable, KeywordHit,
                                             LawRow, VectorHit)
@@ -295,6 +295,8 @@ class PgLawIndex:
             return []
         try:
             rows = await _fetch_with(self.pool, (PLAN_PER_CALL,), LAW_KEYWORD_SQL, where=_law_where(today, numbered), q=query, k=k)
+        except _OUR_FAULT:
+            raise
         except _LAW_DB_ERRORS as exc:
             raise IndexUnavailable("법령 키워드 색인 조회 실패") from exc
         rows = sorted(rows, key=lambda r: (-r["bm25"], r["chunk_id"]))
@@ -310,6 +312,8 @@ class PgLawIndex:
         try:
             rows = await _vector_fetch(self.pool, LAW_VECTOR_SQL, _law_where(today, numbered), vector, k,
                                        settings=(PLAN_PER_CALL, f"hnsw.ef_search = {int(self.ef_search)}"))
+        except _OUR_FAULT:
+            raise
         except _LAW_DB_ERRORS as exc:
             raise IndexUnavailable("법령 벡터 색인 조회 실패") from exc
         rows = sorted(rows, key=lambda r: (r["distance"], r["chunk_id"]))

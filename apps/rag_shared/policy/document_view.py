@@ -85,7 +85,7 @@ def restored_view(stored: Mapping[str, Any]) -> Viewer:
     """`stored_view` 가 적은 것 → 접수한 때 그 사람이 볼 수 있던 범위."""
     def names(value):
         return None if value is None else tuple(value)
-    return Viewer(tuple(Group(names(g["depts"]), names(g["doc_types"])) for g in stored["groups"]), names(stored["grade_a"]), tuple(stored["lent"]))
+    return Viewer(tuple(Group(names(g["depts"]), names(g["doc_types"])) for g in stored["groups"]), names(stored["grade_a"]), tuple(stored.get("lent", ())))
 
 
 def _codes(names: Iterable[str], ctx: AuthContext) -> tuple[str, ...]:

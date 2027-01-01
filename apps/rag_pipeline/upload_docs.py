@@ -25,7 +25,7 @@ class Accepted(BaseModel):
 class JobView(BaseModel):
     """Job.view() 와 같은 필드 · 순서. trace_id 는 그 작업을 접수한 요청의 값(DB 열은 null 을 허용)."""
     job_id: str
-    doc_id: str
+    doc_id: str | None
     status: Literal["accepted", "processing", "published", "pending_review", "rejected", "skipped", "failed"]
     doc_version: str | None
     version_id: str | None

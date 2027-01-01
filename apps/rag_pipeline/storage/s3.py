@@ -278,16 +278,24 @@ class S3Storage(Storage):
         """지울 객체. 이관한 판은 그 이름의 객체 판을 모두."""
         if not isinstance(version, _Kept):
             return [{"Key": version.key, "VersionId": version.version_id}]
+        objects: list[dict[str, str]] = []
         with _s3_errors():
-            listed = self.client.list_object_versions(Bucket=self.bucket, Prefix=version.place)
-        return [{"Key": version.place, "VersionId": item["VersionId"]} for kind in ("Versions", "DeleteMarkers") for item in listed.get(kind, ())]
+            for page in self.client.get_paginator("list_object_versions").paginate(Bucket=self.bucket, Prefix=version.place):
+                objects.extend(
+                    {"Key": version.place, "VersionId": item["VersionId"]}
+                    for kind in ("Versions", "DeleteMarkers")
+                    for item in page.get(kind, ())
+                    if item["Key"] == version.place
+                )
+        return objects
 
     def delete(self, versions: Sequence[StoredVersion]) -> None:
         """판까지 지움(버킷이 지난 판을 남겨 두어도 남지 않게)."""
-        for start in range(0, len(versions), DELETE_AT_ONCE):
-            objects = [obj for v in versions[start:start + DELETE_AT_ONCE] for obj in self._objects(v)]
+        objects = [obj for v in versions for obj in self._objects(v)]
+        for start in range(0, len(objects), DELETE_AT_ONCE):
+            batch = objects[start:start + DELETE_AT_ONCE]
             with _s3_errors():
-                errors = self.client.delete_objects(Bucket=self.bucket, Delete={"Objects": objects, "Quiet": True}).get("Errors")
+                errors = self.client.delete_objects(Bucket=self.bucket, Delete={"Objects": batch, "Quiet": True}).get("Errors")
             if errors:
                 denied = all(error.get("Code") == "AccessDenied" for error in errors)
                 raise (StorageAccessError if denied else StorageTransientError)(

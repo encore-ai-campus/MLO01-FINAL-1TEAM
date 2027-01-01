@@ -206,6 +206,7 @@ async def accept_removal(conn, missing: Missing, gone_version: str) -> bool:
     """지움 하나를 접수하고 작업을 넣음. 그 사이 현행이 바뀌었거나 작업이 생겼으면 하지 않음."""
     trace_id = f"reconcile-{uuid.uuid4().hex}"  # 16차 116줄
     async with conn.transaction():
+        await conn.execute("SELECT pg_advisory_xact_lock(5, hashtext($1))", missing.doc_id)
         if not await conn.fetchval(STILL_SQL, missing.doc_id, missing.version_id):
             return False
         uri = original_uri(missing.doc_id)
@@ -221,8 +222,9 @@ async def reconcile_originals(pool, store: OriginalStore, *, timeout_s: float, p
     async with pool.acquire() as conn, advisory_lock(conn, RECONCILE_LOCK, "originals") as held:
         if not held:
             return
-        policy = await read_policy(conn, "original_reconcile")
+        await read_policy(conn, "original_reconcile")
         seen = await survey(conn, store, timeout_s=timeout_s, list_timeout_s=max(period_s, timeout_s))
+        policy = await read_policy(conn, "original_reconcile")
         memory = await Memory.read(conn)
         verdict = judge(memory.new_only(seen), memory.since, policy, GAP_PERIODS * period_s)
         close = verdict.close if await conn.fetchval(CAN_CLOSE_SQL) else ()  # 증분 20261231_06 전의 DB 는 내린 기록을 받지 않음

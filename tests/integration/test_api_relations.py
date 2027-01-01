@@ -103,25 +103,25 @@ def test_what_is_hidden_and_who_may_enter():
     async def steps(w):
         await w.publish("EXIT-1", dept="HR", allowed=["HR"])  # B급
         await w.publish("BUY-1", extra=LINKED)
-        assert (await _only(w))["object"]["restricted"] is False  # 시스템 관리자는 기본으로 B급을 모두 봄
+        assert (await w.call("admin", "GET", RELATIONS))[1]["relations"] == []  # 기본 ADMIN(COMMON) 은 타 부서 B급 관계를 보지 않음
+        assert (await _only(w, "company_admin"))["object"]["restricted"] is False
         for actor in ("fin", "emp"):
             assert (await w.refused(actor, "GET", RELATIONS)) == (403, "ROLE_REQUIRED")
         # 사전 편집을 받은 부서장: 볼 수 없는 문서의 줄은 줄째로 없음
         w.set(feature_permissions=feature_rules(("DEPT_MANAGER", "all", ["edit_dictionary"]), ("ADMIN", "all", ["edit_dictionary"])))
         assert (await w.call("fin", "GET", RELATIONS))[1]["relations"] == [] and (await _only(w, "hr"))["object"]["title"] == "EXIT-1 규정"
-        aid = (await _only(w))["assertion_id"]
+        aid = (await _only(w, "company_admin"))["assertion_id"]
         assert (await w.refused("fin", "POST", f"{RELATIONS}/{aid}/revoke", {"reason": "x"})) == (404, "NOT_FOUND")
-        # 회사가 시스템 관리자의 보기를 좁히면 번호와 표시만
-        from view_rules import MINE, rule, settings
+        assert (await w.refused("admin", "POST", f"{RELATIONS}/{aid}/revoke", {"reason": "x"})) == (404, "NOT_FOUND")
+        # 회사가 시스템 관리자의 보기를 전 부서로 열면 보임
+        from view_rules import rule, settings
         from rag_shared.policy_settings import parse_setting
-        w.set(document_view_permissions=parse_setting("document_view_permissions", settings(rule(MINE, ["ADMIN"]))))
-        assert (await _only(w))["object"] == {"doc_id": "EXIT-1", "title": None, "restricted": True}
-        await w.access("BUY-1", "B", "FIN")
+        w.set(document_view_permissions=parse_setting("document_view_permissions", settings(rule("all", ["ADMIN"]))))
+        assert (await _only(w))["object"] == {"doc_id": "EXIT-1", "title": "EXIT-1 규정", "restricted": False}
         await w.access("EXIT-1", "A", "HR")
         assert (await w.refused("admin", "POST", f"{RELATIONS}/{aid}/revoke", {"reason": "x"})) == (404, "NOT_FOUND")
-        assert ("admin", "EXIT-1", "grade_a_denied") in (denied := await w.denied()) and "BUY-1" not in {doc for _, doc, _ in denied}  # 번호는 보이는 문서라 막은 까닭이 아님
+        assert ("admin", "EXIT-1", "grade_a_denied") in (denied := await w.denied()) and "BUY-1" not in {doc for _, doc, _ in denied}
         w.set()
-        await w.access("BUY-1", "C")
         assert (await w.call("admin", "GET", RELATIONS))[1]["relations"] == []
         assert (await w.refused("admin", "POST", f"{RELATIONS}/{aid}/revoke", {"reason": "x"})) == (404, "NOT_FOUND")
         # 개인정보가 든 사유

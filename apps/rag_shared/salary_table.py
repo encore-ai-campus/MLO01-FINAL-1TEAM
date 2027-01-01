@@ -255,7 +255,7 @@ def _beside_pay(row: Sequence[_Cell]) -> set[int]:
     for c, cell in enumerate(row):
         if _is_pay(cell.label):
             follows = True
-            has_value = ":" in cell.text
+            has_value = ":" in cell.text or "：" in cell.text
         else:
             follows = has_value = follows and _continues(cell)
         if has_value:

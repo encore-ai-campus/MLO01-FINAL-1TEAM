@@ -773,7 +773,7 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
                         for case in cases:
                             t = time.perf_counter()
                             await engine.retrieve(
-                                RetrievalQuery(case["query"], strategy=strategy, law_min=evidence.similarity_min if bench_with_laws else None, gate=Gate.READ, tuning=tuning),
+                                RetrievalQuery(case["query"], strategy=strategy, law_min=evidence.similarity_min if bench_with_laws else None, gate=Gate.READ, tuning=tuning, ranker=trial.ranker),
                                 asker(case, company), today=today,
                             )
                             cached.check_error()
@@ -785,7 +785,7 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
                         async with sem:
                             t = time.perf_counter()
                             await engine.retrieve(
-                                RetrievalQuery(case["query"], strategy=strategy, law_min=evidence.similarity_min if bench_with_laws else None, gate=Gate.READ, tuning=tuning),
+                                RetrievalQuery(case["query"], strategy=strategy, law_min=evidence.similarity_min if bench_with_laws else None, gate=Gate.READ, tuning=tuning, ranker=trial.ranker),
                                 asker(case, company), today=today,
                             )
                             cached.check_error()

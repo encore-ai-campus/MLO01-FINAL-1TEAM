@@ -22,30 +22,14 @@ from pydantic import BaseModel, ValidationError
 
 from rag_api.contracts.common import page_cursor, page_key
 from rag_api.contracts.ontology import Concept
-from rag_api.contracts.ontology_candidates import (
-    Candidate,
-    CandidateApproveRequest,
-    CandidateApproveResponse,
-    CandidateListQuery,
-    CandidateListResponse,
-    CandidateRejectRequest,
-    CandidateResponse,
-)
+from rag_api.contracts.ontology_candidates import (Candidate, CandidateApproveRequest, CandidateApproveResponse, CandidateListQuery,
+                                                   CandidateListResponse, CandidateRejectRequest, CandidateResponse)
 from rag_api.documents.admin.common import _conflict, _to_kst
 from rag_api.settings import ontology_admin
 from rag_api.settings.ontology_admin import ACL_FIELDS, WHOLE_DEPTS, Edit, _pii
 from rag_shared.concept_access import concept_view_sql
-from rag_shared.concept_candidates import (
-    CONCEPT_TASK,
-    SOURCE_TYPES,
-    TASK_TYPES,
-    CandidatePayload,
-    CandidateScope,
-    CandidateUpdate,
-    may_add_words,
-    request_scope,
-    still_for_the_same_people,
-)
+from rag_shared.concept_candidates import (CONCEPT_TASK, SOURCE_TYPES, TASK_TYPES, CandidatePayload, CandidateScope, CandidateUpdate,
+                                           may_add_words, request_scope, still_for_the_same_people)
 from rag_shared.concept_input import ConceptCreateRequest, cleaned
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError

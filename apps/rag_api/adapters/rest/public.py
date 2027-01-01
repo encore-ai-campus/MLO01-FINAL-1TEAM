@@ -177,7 +177,12 @@ async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: D
                                 request_reader(request, ctx), tid, ip=client_ip(request))
 
 
+def _no_store(response: Response) -> None:
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+
+
 @router.get("/documents/{doc_id}/compare", summary="지난 판과 현행 판 비교",
+            dependencies=[Depends(_no_store)],
             responses={
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                 **error_responses({
@@ -187,10 +192,9 @@ async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: D
                     422: "VALIDATION_FAILED: doc_version 이 없거나 지금 현행인 판임",
                     429: None, 500: None, 503: None}),
             })
-async def compare_document(request: Request, response: Response, ctx: Ctx, doc_id: DocIdPath,
+async def compare_document(request: Request, ctx: Ctx, doc_id: DocIdPath,
                            doc_version: Annotated[PgText, Query(min_length=1, max_length=DOC_VERSION_MAX)]) -> DocumentComparison:
     """고른 지난 판이 지금 현행 판과 달라진 줄. 원문 보기로 열 수 있는 판만 견줍니다."""
-    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "document", tid)
     visit = documents.Visit(request.app.state.pool, request_reader(request, ctx), request_display(request), tid, client_ip(request), today_kst())

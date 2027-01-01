@@ -89,7 +89,7 @@ class _Order:
 def time_left(now: datetime, nightly_at: clock_time) -> float:
     """이번 실행이 쓸 수 있는 초."""
     local = now.astimezone(KST)
-    bundles = [datetime.combine(local + timedelta(days=day), nightly_at, KST) for day in (0, 1)]
+    bundles = [datetime.combine(local + timedelta(days=day), nightly_at, KST) for day in (-1, 0, 1)]
     if any(at - STOP_BEFORE <= local < at + START_AFTER for at in bundles):
         raise JobConfigError(f"새벽 묶음({nightly_at:%H:%M})의 10분 앞부터 30분 뒤까지는 시작하지 않습니다")
     return min(LONGEST_S, *((at - STOP_BEFORE - local).total_seconds() for at in bundles if at > local))
@@ -210,9 +210,11 @@ async def _unmark_tx(conn, row) -> None:
         await conn.execute(UNMARK_SQL, row["intake_id"])
 
 
-async def _unmark_if_present(conn, store, row) -> None:
+async def _unmark_if_present(conn, store, row, timeout_s: float) -> None:
     async with lock_offboarding_users(conn, [row["user_id"]]):
-        if await asyncio.to_thread(store.has_version, row["doc_lineage_key"], row["object_version_id"]):
+        async with asyncio.timeout(timeout_s):
+            present = await asyncio.to_thread(store.has_version, row["doc_lineage_key"], row["object_version_id"])
+        if present:
             await _unmark_tx(conn, row)
 
 
@@ -221,10 +223,11 @@ async def _reconcile_reactivated(conn, users: Collection[UUID]) -> None:
     rows = await conn.fetch(_REACTIVATED_REMOVALS_SQL, list(users)) if users else ()
     if not rows:
         return
-    store = build_original_store(job_config())
+    cfg = job_config()
+    store = build_original_store(cfg)
     try:
         for row in rows:
-            await _unmark_if_present(conn, store, row)
+            await _unmark_if_present(conn, store, row, cfg.s3_io_timeout_s)
     finally:
         store.close()
 

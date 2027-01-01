@@ -10,7 +10,7 @@ from rag_api.contracts.conflict_candidates import (CandidateDecisionResponse, Co
 from rag_api.documents.admin.access import _unseen_reason
 from rag_api.documents.admin.common import _conflict
 from rag_api.knowledge import pairs
-from rag_api.knowledge.access import Keeper
+from rag_api.knowledge.access import Keeper, lock_documents
 from rag_api.knowledge.candidate_lines import details, documents_of, summary
 from rag_api.knowledge.contracts import CLAUSE_MAX, CandidateApproveRequest, CandidateListQuery, ConflictCreateRequest, ConflictResponse
 from rag_api.knowledge.tasks import decide, read_candidate, read_tasks, seen_sql, task_not_found
@@ -58,6 +58,11 @@ async def get_candidate(keeper: Keeper, task_id: UUID) -> ConflictCandidateRespo
 
 async def _undecided(conn, keeper: Keeper, task_id: UUID) -> tuple[dict, bool]:
     """잠근 후보와, 올린 판이 아직 검수 대기인지. 대기 판은 그 판의 머리말로도 볼 수 있어야 함."""
+    seen = seen_sql(keeper.who.view, keeper.depts, waiting=True) + Sql(" AND t.target_type = $?", (VERSION_PAIR,))
+    if preview := await read_tasks(conn, seen, Sql("t.task_id = $?", (task_id,))):
+        docs = preview[0]["payload"]["docs"]
+        await lock_documents(conn, docs)
+        await pairs.lock_conflict_pair(conn, docs)
     task = await read_candidate(conn, keeper, task_id, answering=True)
     if task["status"] != "pending":
         raise _conflict("CANDIDATE_DECIDED", "이미 답한 후보입니다.")

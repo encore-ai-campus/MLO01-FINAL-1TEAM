@@ -871,7 +871,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                            "case_status": case_status,
                            "r3_insufficient": llm.last is None and r.result == "insufficient_evidence" and not case_status,
                            "too_few_documents": any(p.short for p in llm.trail.shown),
-                           "judged": [attempt["judged"] for attempt in llm.trail.run({})["attempts"]],
+                           "judged": [attempt["judged"] for attempt in llm.trail.run({"llm": None})["attempts"]],
                            **inspect(r, last_retrieved, llm.last,
                                      company.evidence.evidence_chunks, lambda d: d in laws or visible(meta, case, d, company), current_tag, titles, sent=llm.sent, grade_a=grade_a),
                            "is_fallback": bool(last_retrieved and last_retrieved.status.is_fallback)}
