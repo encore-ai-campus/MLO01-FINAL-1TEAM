@@ -8,8 +8,50 @@ from ipaddress import ip_address
 from math import ceil
 
 from rag_api.audit import service as audit
+from rag_shared.account_state import closed, expired, usable
 from rag_shared.auth_context import LOCAL_SESSION_COOKIE as COOKIE
 from rag_shared.errors import ApiError
+
+_EXPIRED = object()
+_REVOKE_USER_SQL = """
+UPDATE upmutok_auth.session SET token_hash = NULL,
+  revoked_at = CASE WHEN expires_at > statement_timestamp() THEN statement_timestamp() ELSE revoked_at END
+WHERE user_id = $1 AND token_hash IS NOT NULL
+"""
+_REVOKE_TOKEN_SQL = """
+UPDATE upmutok_auth.session SET token_hash = NULL,
+  revoked_at = CASE WHEN expires_at > statement_timestamp() THEN statement_timestamp() ELSE revoked_at END
+WHERE token_hash = $1 AND revoked_at IS NULL
+"""
+_OBSERVE_SQL = f"""
+SELECT a.user_id, a.name, a.dept_code, a.extra_depts, a.role,
+       greatest(1, ceil(extract(epoch FROM s.expires_at - clock_timestamp()) * 1000))::bigint
+           AS session_remaining_ms,
+       {expired('a')} AS expired
+FROM upmutok_auth.session AS s JOIN public.user_account AS a USING (user_id)
+WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > clock_timestamp()
+  AND a.status = 'active' AND a.auth_provider = 'local'
+"""
+_TOUCH_SQL = f"""
+UPDATE upmutok_auth.session AS s
+   SET last_seen = greatest(s.last_seen, statement_timestamp()),
+       expires_at = greatest(s.last_seen, statement_timestamp()) + $2::interval
+  FROM public.user_account AS a
+ WHERE s.token_hash = $1 AND s.user_id = a.user_id AND s.revoked_at IS NULL
+   AND s.expires_at > clock_timestamp() AND {usable('a')}
+   AND a.auth_provider = 'local'
+RETURNING a.user_id, a.name, a.dept_code, a.extra_depts, a.role
+"""
+_REVOKE_EXPIRED_SQL = f"""
+UPDATE upmutok_auth.session AS s
+   SET token_hash = NULL,
+       revoked_at = statement_timestamp()
+  FROM public.user_account AS a
+ WHERE s.token_hash = $1 AND s.user_id = a.user_id AND s.revoked_at IS NULL
+   AND s.expires_at > clock_timestamp() AND a.status = 'active'
+   AND {expired('a')} AND a.auth_provider = 'local'
+RETURNING 1
+"""
 
 PASSWORD_HASH = re.compile(r"\$2[aby]\$(?:0[4-9]|1[0-6])\$[./A-Za-z0-9]{53}")
 # A fixed bcrypt salt and checksum for comparisons without a usable account row.
@@ -105,7 +147,20 @@ class LoginService:
         if blocked_until:
             raise throttled((blocked_until - now).total_seconds())
 
-    async def verify(self, identifier, password, address, *, application=False, trace_id=None):
+    async def reauthenticate(self, user_id, session, password, address, role=None):
+        # Resolve the identifier from the active account, never from the form.
+        row = await self.pool.fetchrow(
+            f"SELECT u.login_id, {expired('u')} AS expired FROM public.user_account u WHERE u.user_id=$1 "
+            "AND u.status='active' AND u.auth_provider='local'", user_id,
+        )
+        if not row:
+            raise ApiError(403, "REAUTH_REQUIRED", "관리자 재인증이 필요합니다.")
+        if row["expired"]:
+            await self.logout(session)
+            raise closed("ACCOUNT_EXPIRED")
+        await self.verify(row["login_id"], password, address, reauth=(user_id, digest(session)), reauth_role=role)
+
+    async def verify(self, identifier, password, address, *, application=False, trace_id=None, reauth=None, reauth_role=None):
         await self.count_ip(address)
         login_id = identifier.strip().lower()
         key = hmac.digest(self.secret, login_id.encode(), "sha256")
@@ -123,8 +178,8 @@ class LoginService:
             if locked and locked > now:
                 raise throttled((locked - now).total_seconds())
             account = await conn.fetchrow(
-                """SELECT user_id, status, password_hash, auth_provider
-                   FROM public.user_account WHERE login_id = $1""", login_id,
+                f"""SELECT u.user_id, u.status, u.password_hash, u.auth_provider, {expired('u')} AS expired
+                   FROM public.user_account u WHERE u.login_id = $1""", login_id,
             )
             stored = account and account["auth_provider"] == "local" and account["password_hash"]
             valid_hash = bool(stored and PASSWORD_HASH.fullmatch(stored))
@@ -159,64 +214,88 @@ class LoginService:
                 status = account["status"]
                 if status == "inactive" or (not application and status != "active"):
                     error = ApiError(403, "ACCOUNT_UNAVAILABLE", "이 계정은 현재 이용할 수 없습니다.")
+                elif reauth is not None:
+                    error = await self._check_reauth(conn, account, (reauth, stored, reauth_role))
                 elif application:
                     result = {"status": status, "can_edit": status == "revision_requested"}
                 else:
-                    await conn.fetchval(
-                        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-                        f"upmutok-login-user:{account['user_id']}",
-                    )
-                    eligible = await conn.fetchval(
-                        """SELECT EXISTS (
-                           SELECT FROM public.user_account WHERE user_id = $1 AND status = 'active'
-                             AND auth_provider = 'local' AND password_hash = $2
-                        )""", account["user_id"], stored,
-                    )
-                    if not eligible:
-                        raise ApiError(403, "ACCOUNT_UNAVAILABLE", "이 계정은 현재 이용할 수 없습니다.")
-                    token = secrets.token_urlsafe(32)
-                    issued_at = await conn.fetchval("SELECT clock_timestamp()")
-                    await conn.execute(
-                        """UPDATE upmutok_auth.session SET token_hash = NULL,
-                             revoked_at = CASE WHEN expires_at > $2 THEN $2 ELSE revoked_at END
-                           WHERE user_id = $1 AND token_hash IS NOT NULL""",
-                        account["user_id"], issued_at,
-                    )
-                    await conn.execute(
-                        """INSERT INTO upmutok_auth.session
-                             (user_id, token_hash, created_at, last_seen, expires_at)
-                           VALUES ($1, $2, $3, $3, $4)""",
-                        account["user_id"], digest(token), issued_at, issued_at + self.session_idle,
-                    )
-                    await audit.record_login(conn, account["user_id"], trace_id, address)
-                    result = token
+                    result, error = await self._issue_session(conn, account["user_id"], stored, (trace_id, address))
         if error:
             raise error
         return result
 
+    async def _check_reauth(self, conn, account, details):
+        reauth, stored, reauth_role = details
+        if account["expired"]:
+            await conn.execute(_REVOKE_USER_SQL, account["user_id"])
+            return closed("ACCOUNT_EXPIRED")
+        # Reuse login throttling and bcrypt without issuing or revoking a login session.
+        if account["user_id"] != reauth[0] or not await conn.fetchval(
+            f"""SELECT EXISTS (
+                SELECT FROM upmutok_auth.session s JOIN public.user_account a USING (user_id)
+                WHERE s.user_id=$1 AND s.token_hash=$2 AND s.revoked_at IS NULL
+                  AND s.expires_at > clock_timestamp() AND ($4::text IS NULL OR a.role=$4)
+                  AND {usable('a')} AND a.auth_provider='local' AND a.password_hash=$3
+            )""", *reauth, stored, reauth_role,
+        ):
+            raise ApiError(403, "REAUTH_REQUIRED", "관리자 재인증이 필요합니다.")
+        return None
+
+    async def _issue_session(self, conn, user_id, stored, audit_meta):
+        trace_id, address = audit_meta
+        await conn.fetchval("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", f"upmutok-login-user:{user_id}")
+        row = await conn.fetchrow(
+            f"""SELECT u.status = 'active' AS active, {expired('u')} AS expired
+               FROM public.user_account u WHERE u.user_id = $1 AND u.auth_provider = 'local' AND u.password_hash = $2""",
+            user_id, stored,
+        )
+        if not row or not row["active"]:
+            raise ApiError(403, "ACCOUNT_UNAVAILABLE", "이 계정은 현재 이용할 수 없습니다.")
+        if row["expired"]:
+            await conn.execute(_REVOKE_USER_SQL, user_id)
+            return None, closed("ACCOUNT_EXPIRED")
+        token = secrets.token_urlsafe(32)
+        issued_at = await conn.fetchval("SELECT clock_timestamp()")
+        await conn.execute(
+            """UPDATE upmutok_auth.session SET token_hash = NULL,
+                 revoked_at = CASE WHEN expires_at > $2 THEN $2 ELSE revoked_at END
+               WHERE user_id = $1 AND token_hash IS NOT NULL""",
+            user_id, issued_at,
+        )
+        await conn.execute(
+            """INSERT INTO upmutok_auth.session (user_id, token_hash, created_at, last_seen, expires_at)
+               VALUES ($1, $2, $3, $3, $4)""",
+            user_id, digest(token), issued_at, issued_at + self.session_idle,
+        )
+        await audit.record_login(conn, user_id, trace_id, address)
+        return token, None
+
     async def session(self, token, *, observe=False):
         if not token or len(token) != 43:
             return None
-        async with self.pool.acquire() as conn:
-            if observe:
-                return await conn.fetchrow(
-                    """SELECT a.user_id, a.name, a.dept_code, a.extra_depts, a.role,
-                              greatest(1, ceil(extract(epoch FROM s.expires_at - clock_timestamp()) * 1000))::bigint
-                                  AS session_remaining_ms
-                       FROM upmutok_auth.session AS s JOIN public.user_account AS a USING (user_id)
-                       WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > clock_timestamp()
-                         AND a.status = 'active' AND a.auth_provider = 'local'""", digest(token),
-                )
-            return await conn.fetchrow(
-                """UPDATE upmutok_auth.session AS s
-                   SET last_seen = greatest(s.last_seen, statement_timestamp()),
-                       expires_at = greatest(s.last_seen, statement_timestamp()) + $2::interval
-                   FROM public.user_account AS a
-                   WHERE s.token_hash = $1 AND s.user_id = a.user_id AND s.revoked_at IS NULL
-                     AND s.expires_at > clock_timestamp() AND a.status = 'active'
-                     AND a.auth_provider = 'local'
-                   RETURNING a.user_id, a.name, a.dept_code, a.extra_depts, a.role""", digest(token), self.session_idle,
-            )
+        token_hash = digest(token)
+        async with self.pool.acquire() as conn, conn.transaction():
+            found = await (self._observe(conn, token_hash) if observe else self._touch(conn, token_hash))
+        if found is _EXPIRED:
+            raise closed("ACCOUNT_EXPIRED")
+        return found
+
+    async def _observe(self, conn, token_hash):
+        row = await conn.fetchrow(_OBSERVE_SQL, token_hash)
+        if row is None:
+            return None
+        if row["expired"]:
+            await conn.execute(_REVOKE_TOKEN_SQL, token_hash)
+            return _EXPIRED
+        return {k: row[k] for k in row.keys() if k != "expired"}
+
+    async def _touch(self, conn, token_hash):
+        row = await conn.fetchrow(_TOUCH_SQL, token_hash, self.session_idle)
+        if row is not None:
+            return row
+        if await conn.fetchval(_REVOKE_EXPIRED_SQL, token_hash):
+            return _EXPIRED
+        return None
 
     async def logout(self, token):
         if token and len(token) == 43:

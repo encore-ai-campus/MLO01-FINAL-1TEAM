@@ -21,6 +21,7 @@ from rag_api.knowledge_engine.term_stats import TermStats, evidence_union_covera
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.qa import service as qa_service
 from rag_api.qa.evidence import Judged, Question, judge
+from rag_api.qa.trail import AnswerTrail
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept, OntologyDictionary
 from rag_api.shared.config import Config
@@ -126,8 +127,8 @@ def test_qa_service_says_whether_it_is_a_procedure_question(monkeypatch):
         qa_service, "judge", lambda res, asked, stats, rule: seen.append(asked.procedure) or Judged(True, 10),
     )
     eng = FakeEngine(result([chunk("A")]))
-    asyncio.run(qa_service.answer(eng, None, RULES, SETTINGS, QARequest(question="정산 기한"), default_reader(FIN), "t1", D1, pool=None, ip=None))
-    asyncio.run(qa_service.answer(eng, None, RULES, SETTINGS, QARequest(question=STEPS[0]), default_reader(FIN), "t2", D1, pool=None, ip=None))
+    asyncio.run(qa_service.answer(eng, None, RULES, SETTINGS, QARequest(question="정산 기한"), default_reader(FIN), "t1", D1, trail=AnswerTrail()))
+    asyncio.run(qa_service.answer(eng, None, RULES, SETTINGS, QARequest(question=STEPS[0]), default_reader(FIN), "t2", D1, trail=AnswerTrail()))
     assert seen == [False, True]
 
 
@@ -249,7 +250,7 @@ def test_hierarchical_disabled_expansion_or_zero_related_weight_skips_extra_lane
     ports = _MultiLanePorts({"지결 기한": [orig_row]}, [], [row("REL-1", doc_id="XX-FIN-901", bm25=None)])
     res_off = asyncio.run(
         ports.engine().retrieve(
-            RetrievalQuery("지결 기한", gate=Gate.READ, tuning=TUNING), default_reader(HR), today=D1
+            RetrievalQuery("지결 기한", gate=Gate.READ, tuning=tuned(expansion__mode="off")), default_reader(HR), today=D1
         )
     )
     assert ports.keyword_queries == [("지결 기한", K)] and ports.rep_calls == []

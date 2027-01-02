@@ -22,18 +22,18 @@ def _covered_sql(rule: Rule, ctx: AuthContext, d: str) -> list[Sql]:
     return parts
 
 
-def _seen_sql(who: Reader, d: str) -> list[Sql]:
-    """문서 정보 갈래에서 볼 수 있어야 하는 조건. 볼 수 없어도 지나가는 사람이면 비어 있음."""
-    return [] if passes_unseen(Gate.RECORD, who) else [view_sql(who.view, d)]
+def _seen_sql(who: Reader, d: str, gate: Gate = Gate.RECORD) -> list[Sql]:
+    """`gate` 갈래에서 볼 수 있어야 하는 조건. 볼 수 없어도 지나가는 사람이면 비어 있음."""
+    return [] if passes_unseen(gate, who) else [view_sql(who.view, d)]
 
 
-def visible_clauses(g: Granted, d: str = "d") -> list[Sql]:
+def visible_clauses(g: Granted, d: str = "d", *, gate: Gate = Gate.RECORD) -> list[Sql]:
     """규칙마다 보이는 문서의 조건(같은 것은 한 번)."""
     found: list[Sql] = []
     for rule in g.rules:
         if rule.scope == "own_dept" and own_dept(g.ctx) is None:
             continue
-        parts = _covered_sql(rule, g.ctx, d) + _seen_sql(g.who, d)
+        parts = _covered_sql(rule, g.ctx, d) + _seen_sql(g.who, d, gate)
         clause = joined(parts, " AND ") if parts else Sql("TRUE")
         clause = Sql("(") + clause + Sql(")") if len(parts) > 1 else clause
         if clause not in found:

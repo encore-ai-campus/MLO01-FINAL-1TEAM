@@ -103,22 +103,24 @@ def shared_dsn():
         await conn.execute("ALTER TABLE public.system_setting OWNER TO rag_db_migrator")  # 서버처럼 이관 역할이 주인
         await apply_increment(conn, "20261210_01_document_workflow_review")
         await apply_increment(conn, "20261220_01_ingest_accepted_scope")
+        # Match isolated_db's audit and retention prerequisites. The retention
+        # helper also restores the common table owner after a --no-owner dump.
+        await apply_increment(conn, "20261220_02_audit_policy_ojt_actions")
+        await apply_increment(conn, "20261223_01_retention_policy")
         await apply_increment(conn, "20261223_05_stored_value_checks")  # 팩 설치 · 사전 읽기 · 접수가 저장 값 제약 아래에서 도는지
         await apply_increment(conn, "20261223_02_system_setting_checks")
         await apply_increment(conn, "20261226_01_upload_formats")  # 접수 · 워커 · 문서 관리가 읽고 쓰는 형식 칸
         await apply_increment(conn, "20261226_03_narrow_document_access")  # 되돌리기 · 되살리기가 열람 값을 좁히는 함수
         await apply_increment(conn, "20261226_04_answer_record")  # 답변마다 두 줄을 씀
-        await apply_increment(conn, "20261231_07_answer_llm_version")  # 그 줄에 LLM 의 이름
-        await apply_increment(conn, "20261227_03_admin_without_extra_depts")
-        await apply_increment(conn, "20261228_03_model_artifact")  # 답변이 쓰는 모델을 두는 표
-        await apply_increment(conn, "20261228_04_answer_label")  # 신고 상세가 읽는 표시 칸
-        await apply_increment(conn, "20261228_05_model_gate")
-        await apply_increment(conn, "20261228_06_training_data")  # 표시된 답변만 주는 함수
-        await apply_increment(conn, "20261227_11_original_gone")
-        await apply_increment(conn, "20261229_01_offboarding_purge")  # 계정 찾기가 읽는 폐기의 기록
-        await apply_increment(conn, "20261231_02_account_end_date")  # 두 앱이 시작할 때와 요청마다 보는 칸
-        await apply_increment(conn, "20261231_04_account_access")  # 서버가 시작할 때와 요청마다 보는 표
-        await apply_increment(conn, "20261231_06_document_entry")  # 워커가 판에 남기는 급여의 경고
+        for increment in ("20261225_02_scheduled_jobs", "20261227_01_document_permissions", "20261227_02_upload_review_permissions",
+                          "20261227_03_admin_without_extra_depts", "20261227_04_document_view_permissions", "20261227_05_account_roles",
+                          "20261227_06_doc_align", "20261227_11_original_gone",
+                          "20261228_03_model_artifact", "20261228_04_answer_label", "20261228_05_model_gate",
+                          "20261228_06_training_data", "20261229_01_offboarding_purge", "20261231_02_account_end_date",
+                          "20261231_04_account_access", "20261231_06_document_entry", "20261231_07_answer_llm_version",
+                          "20261231_10_company_words", "20261231_11_index_profile", "20261231_12_pii_review",
+                          "20261231_13_pii_and_copy_ban"):
+            await apply_increment(conn, increment)
         await conn.executemany(
             "INSERT INTO user_account (login_id, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"
             " VALUES ($1, $2, $3, $4::varchar, $5, $6, $7, CASE WHEN $4::varchar IS NULL THEN NULL ELSE NOW() END)"
@@ -178,7 +180,18 @@ def with_pool(test_dsn):
 
 
 @pytest.fixture
-def api(test_dsn, monkeypatch):
+def engines_up(monkeypatch):
+    """가짜 임베딩 · LLM 은 늘 살아 있음: 없는 주소에 물으면 죽었다고 보아 대체 답이 나옴. 상태를 묻는 것은 test_server_state.py."""
+    from rag_shared.engine_health import Engines
+    from rag_shared.server_state import Probe
+
+    async def answers():
+        pass
+    monkeypatch.setattr(Engines, "_probe", lambda self, url: Probe(answers))
+
+
+@pytest.fixture
+def api(test_dsn, monkeypatch, engines_up):
     """`api(async fn(client, conn), embedder=None, llm=None)` 를 앱 lifespan 안에서 httpx ASGI 전송으로 돌림(검색 API 계획 4.2).
     임베딩 클라이언트는 FakeEmbedder(또는 `embedder`), 답변 LLM 클라이언트는
     FakeLLM(또는 `llm(cfg, approve=...)`)으로 바꿔 실제 임베딩·LLM 서버에 닿지 않음. 설정 환경 변수는 모두 지운 뒤 필요한 것만

@@ -51,8 +51,10 @@ UNREADABLE = {
 @pytest.mark.parametrize("role", ["ADMIN", "DEPT_MANAGER"])
 def test_review_access_table(doc, head, reason, role):
     access = _review_access(default_reader(_ctx(role, "FIN")), doc, {"head": head[:HEAD_CHARS]})
-    # ADMIN 은 통과(이유가 있으면 변경점 doc_view), 그 밖은 이유가 있으면 막힘
-    assert access == (reason is not None and role != "ADMIN", reason)
+    # 기본값에서 ADMIN 은 review_a · grade_a 없음 → 자기 부서 A급도 못 봄(부서 관리자는 자기 부서 A급 검수 가능)
+    want = ("grade_a_denied" if role == "ADMIN" and doc is A_FIN_DOC and head is A_FIN_HEAD else reason)
+    assert access == (want is not None, want)
+    assert _review_access(default_reader(_ctx("COMPANY_ADMIN", "FIN")), doc, {"head": head[:HEAD_CHARS]}) == (False, None)
 
 
 @pytest.mark.parametrize(("doc", "head"), [
@@ -61,9 +63,9 @@ def test_review_access_table(doc, head, reason, role):
     (C_DOC, _head("allowed_depts: [HR]")),
 ])
 def test_a_manager_reviews_only_what_the_own_department_may_read(doc, head):
-    """19차 39줄 "본인이 `allowed_depts` 에 포함된 경우만". 시스템 관리자는 다른 부서 B급도 봄."""
+    """19차 39줄 "본인이 `allowed_depts` 에 포함된 경우만". 시스템 관리자도 기본값에서는 못 보는 문서를 검수하지 못함(12-31 사용자)."""
     assert _review_access(default_reader(_ctx("DEPT_MANAGER", "FIN")), doc, {"head": head}) == (True, "dept_forbidden")
-    assert _review_access(default_reader(_ctx("ADMIN", "FIN")), doc, {"head": head}) == (False, None)
+    assert _review_access(default_reader(_ctx("ADMIN", "FIN")), doc, {"head": head}) == (True, "dept_forbidden")
 
 
 def test_review_access_counts_extra_depts():

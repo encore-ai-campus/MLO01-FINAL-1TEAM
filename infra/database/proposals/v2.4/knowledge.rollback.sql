@@ -114,7 +114,7 @@ IMMUTABLE
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
-    by_dept CONSTANT TEXT[] := ARRAY['review_feedback', 'edit_dept_questions'];
+    by_dept CONSTANT TEXT[] := ARRAY['review_feedback', 'edit_dept_questions', 'view_uploads'];
     v_rule JSONB;
 BEGIN
     IF NOT (public.fn_setting_is_object(p_value, ARRAY['rules'], ARRAY['rules'])
@@ -126,7 +126,7 @@ BEGIN
             public.fn_setting_is_object(v_rule, ARRAY['who', 'scope', 'actions'], ARRAY['who', 'scope', 'actions'])
             AND public.fn_setting_is_who(v_rule -> 'who')
             AND public.fn_setting_is_list(v_rule -> 'actions', by_dept || ARRAY['view_audit', 'edit_dictionary', 'export_golden',
-                                          'manage_packs', 'edit_public_questions'], 1)
+                                          'manage_packs', 'edit_public_questions', 'edit_settings'], 1)
             AND (v_rule -> 'scope' = '"all"'::jsonb
                  OR ((v_rule -> 'scope' = '"own_dept"'::jsonb
                       OR (public.fn_setting_is_codes(v_rule -> 'scope', 32) AND NOT v_rule -> 'scope' ? '*'))

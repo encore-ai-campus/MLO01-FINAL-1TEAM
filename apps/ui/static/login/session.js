@@ -18,15 +18,22 @@ function notifyTabs(kind = "expired") {
   }
 }
 
+function clearPackPassword() {
+  const password = document.querySelector('#pack-switch-form input[type="password"][name="password"]');
+  if (password) password.value = "";
+}
+
 function leave(destination) {
   if (leaving) return;
   leaving = true;
+  clearHandoff();
+  clearPackPassword();
   document.dispatchEvent(new Event("upmutok:session-change"));
   document.body.hidden = true;
   location.replace(destination);
 }
 
-export function signedIn(destination) {
+function clearHandoff() {
   try {
     for (const key of Object.keys(sessionStorage)) {
       if (key.startsWith("upmutok.gw.handoff.")) sessionStorage.removeItem(key);
@@ -34,6 +41,9 @@ export function signedIn(destination) {
     sessionStorage.removeItem("upmutok.login_id");
     sessionStorage.removeItem("upmutok.settings.reauth");
   } catch {}
+}
+
+export function signedIn(destination) {
   notifyTabs("signed-in");
   leave(destination === home ? destination : home);
 }
@@ -93,6 +103,7 @@ if (account) {
     timer = setTimeout(() => verify(true), Math.min(ms, 2147483647));
   }
   function lockView(message) {
+    clearPackPassword();
     if (!lock) {
       lock = document.createElement("dialog");
       const notice = document.createElement("p");
@@ -117,6 +128,8 @@ if (account) {
   }
   function unlock() {
     if (!lock) return;
+    // Discard any autofill while the form was hidden, without resetting the draft.
+    clearPackPassword();
     lock.close();
     lock.remove();
     lock = null;
@@ -125,8 +138,8 @@ if (account) {
       delete element.dataset.sessionLocked;
     });
   }
-  async function verify(observe) {
-    if (leaving || document.hidden) return;
+  async function verify(observe, initial = false) {
+    if (leaving || (document.hidden && !initial)) return;
     if (hasDeadline && Date.now() >= deadline && !lock) {
       lockView("로그인 상태를 확인하고 있습니다.");
     }
@@ -164,6 +177,9 @@ if (account) {
       document.addEventListener(name, activity, {passive: true, capture: true});
     }
   }
+  // A sign-in can finish between the HTML response and channel subscription.
+  // Reconcile once after subscribing, without refreshing an idle session.
+  verify(true, true);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) verify(true);
   });

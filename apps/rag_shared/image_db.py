@@ -26,6 +26,8 @@ def features(service, apps=APPS):
         selected.append("ingest_accepted_scope")
     if _keeps_upload_format(api / "documents/admin/common.py" if service == "APP" else pipe / "intake_store.py"):
         selected.append("upload-formats")
+    if service == "PIPE" and _writes_accepted_basis(pipe / "intake_store.py"):
+        selected.append("ingest_accepted_basis")
     return ",".join(selected)
 
 
@@ -44,6 +46,10 @@ def _has_acl_denied(intake):
 
 def _writes_accepted_scope(store):
     return store.is_file() and "accepted_allowed_depts" in store.read_text(encoding="utf-8")  # 20261220_01 접수 범위 쓰기
+
+
+def _writes_accepted_basis(store):
+    return store.is_file() and "accepted_role" in store.read_text(encoding="utf-8")  # 20261227_06 접수 때의 역할 · 문서 종류 쓰기
 
 
 def _keeps_upload_format(source):

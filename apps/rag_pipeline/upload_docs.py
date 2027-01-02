@@ -25,15 +25,17 @@ class Accepted(BaseModel):
 class JobView(BaseModel):
     """Job.view() 와 같은 필드 · 순서. trace_id 는 그 작업을 접수한 요청의 값(DB 열은 null 을 허용)."""
     job_id: str
-    doc_id: str
+    doc_id: str | None
     status: Literal["accepted", "processing", "published", "pending_review", "rejected", "skipped", "failed"]
     doc_version: str | None
     version_id: str | None
     queue_position: int | None = Field(description="앞에 기다리는 작업의 수. 바꿀 문서(Word · 한글 · PDF)는 하나씩 처리해, 그 밖의 작업은 앞의 문서들을 세지 않음")
     errors: list[str] = Field(description=ERRORS_TEXT)
     warnings: list[str] = Field(description="접수 때의 경고와, 문서를 글로 바꾼 판이면 변환 경고"
-                                "(`WARN:CONVERT_{이름}:{개수}`, 쪽을 알면 뒤에 `:p3,p5-7`). `WARN:SALARY_HIDDEN:{개수}` 는 특정 사람의 급여로 보고 가린 자리의 수, "
-                                "`WARN:SALARY_LEFT:{개수}` 는 가린 뒤에도 급여로 보이는 금액이 남은 절의 수(특정 사람의 급여인지 확인). 둘 가운데 하나라도 있으면 올린 사람이 누구든 검수 대기가 됨. "
+                                "(`WARN:CONVERT_{이름}:{개수}`, 쪽을 알면 뒤에 `:p3,p5-7`). "
+                                "걸린 개인정보는 종류와 개수만: `WARN:CONVERT_PII_{종류}:{개수}`(쪽이 있으면 그림에서 숫자를 잘못 읽어 자리를 짚지 못한 것), `WARN:SALARY_HIDDEN:{개수}` 는 특정 사람의 급여로 찾은 자리의 수, "
+                                "`WARN:SALARY_LEFT:{개수}` 는 급여인지, 누구의 것인지 사람이 확인할 금액의 수. 하나라도 있으면 올린 사람이 누구든 검수 대기가 됨. "
+                                "`WARN:CONVERT_SCANNED_PAGE`(그림에서 읽은 쪽)나 `WARN:CONVERT_OCR_LAYER`(스캔한 그림에 입힌 글자)가 있어도 늘 검수 대기이고, `STAMP`(도장에 가린 글) · `MAYBE_TABLE`(자리로 세운 표) · `CHART_READ`(그래프에서 읽은 값)의 쪽을 원본과 견줌. "
                                 "`WARN:DEPT_OWNER_DIFF` · `WARN:CHANGED_SINCE_IMPORT` 는 이관한 문서의 새 판이 검수로 간 까닭(다시 분류한 부서가 다름 · 이관한 뒤 사람이 바꿈). "
                                 "`WARN:REPLACES_TAKEN` 은 양식을 다른 사규가 먼저 대신해 이어지지 않았음. 없으면 빈 배열입니다.")
     accepted_at: str
@@ -87,7 +89,7 @@ UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-dat
         "source_url": {"type": "string", "format": "uri", "description": "참고한 원문의 주소(http · https)"}}}}}}}
 
 UPLOAD_RESPONSES = error_responses({
-    400: (f"VALIDATION_FAILED: 머리말 글 값 · 업로드 사유에 {_PII_BLOCK_TEXT} 모양이 있음, 머리말 글 값에 특정 사람의 급여가 있음", IssuesError),
+    400: (f"VALIDATION_FAILED: 업로드 사유에 {_PII_BLOCK_TEXT} 모양이 있음", IssuesError),
     401: None,
     403: "ROLE_REQUIRED: 워크플로우 정책상 허용되지 않은 역할·업로드 방식·문서 유형·보안 등급·소관 부서 · "
          + ACCOUNT_403,
@@ -107,6 +109,20 @@ JOB_ERRORS = error_responses({  # 경로 인자(job_id 문자열)뿐이라 422 �
     403: "ROLE_REQUIRED · " + ACCOUNT_403,
     404: "NOT_FOUND: 없는 job_id, 남의 job_id, 작업 결과 보관 기간(기본 90일, 회사 설정)이 지난 job_id",
     500: None, 503: None})
+
+_HEADER = {"type": "string"}
+ORIGINAL_RESPONSES = {
+    200: {"description": "올린 파일 그대로. Markdown 은 저장한 글이라, 화면 입력으로 올렸으면 서버가 쓴 머리말이 앞에 있음",
+          "content": {media_type: {"schema": {"type": "string", "format": "binary"}} for media_type in dict.fromkeys(f.media_type.partition(";")[0] for f in FORMATS.values())},
+          "headers": {"Content-Disposition": {"description": 'attachment; filename="<doc_id>_<doc_version>.<형식>"', "schema": _HEADER},
+                      "Cache-Control": {"schema": _HEADER | {"const": "private, no-store"}},
+                      "X-Content-Type-Options": {"schema": _HEADER | {"const": "nosniff"}}}},
+    **error_responses({
+        401: None,
+        403: "ROLE_REQUIRED: 문서는 보이지만 올린 사람이 아니고 이 판을 검수할 규칙이 없음 · " + ACCOUNT_403,
+        404: "NOT_FOUND: 없는 문서·판, 올린 사람도 검수자도 아님, 볼 수 없는 문서 · 판(관리자도), 퇴사자 폐기로 지웠거나 저장소에 없는 원본",
+        409: "REVIEW_VERSION_CHANGED: 반려된 판이 아님",
+        422: None, 429: None, 500: None, 503: "SERVICE_UNAVAILABLE: 원본 저장소나 DB 에서 읽지 못함"})}
 
 # OpenAPI 3.1 확장에 표시할 SSE 한 건의 모양. data 는 조회(4.1)와 같은 본문의 JSON
 SSE_ITEM = {"type": "object", "required": ["event", "data"], "properties": {

@@ -12,9 +12,9 @@ import asyncpg
 import httpx
 import openai
 import pytest
-from company_rules import ADMIN_PUBLISHES
+from company_rules import ADMIN_PUBLISHES, MANAGER_PUBLISHES
 from integration_accounts import LOGIN
-from integration_common import FakeEmbedder
+from integration_common import FakeEmbedder, intake_basis
 from fakes import real_tokenizer_path
 from openapi_check import check, sse_items
 from requester import headers, install, requester
@@ -87,8 +87,20 @@ def _own_rows(test_dsn):
         finally:
             await conn.close()
     asyncio.run(sql("DELETE FROM pipeline_job"))
+    async def set_policy():
+        conn = await asyncpg.connect(test_dsn)
+        try:
+            await conn.execute(
+                "INSERT INTO system_setting (setting_key, setting_value) VALUES ('upload_review_permissions', $1::jsonb)"
+                " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value",
+                MANAGER_PUBLISHES.model_dump_json(),
+            )
+        finally:
+            await conn.close()
+    asyncio.run(set_policy())
     yield
-    asyncio.run(sql("DELETE FROM pipeline_job", "DELETE FROM knowledge_assertion WHERE source_doc_id LIKE $1",
+    asyncio.run(sql("DELETE FROM system_setting WHERE setting_key = 'upload_review_permissions'",
+                    "DELETE FROM pipeline_job", "DELETE FROM knowledge_assertion WHERE source_doc_id LIKE $1",
                     "DELETE FROM pipeline_job_result WHERE doc_lineage_key LIKE $1", "DELETE FROM document WHERE doc_id LIKE $1",
                     "DELETE FROM document_intake WHERE doc_lineage_key LIKE $1"))
 
@@ -101,9 +113,10 @@ async def upload(pool, store: MemoryOriginalStore, text: str, doc_id: str, *, is
               trace_id="adm-w", requires_review=is_batch)
     if is_batch:
         job.intake_id = str(uuid.uuid5(uuid.NAMESPACE_URL, job.job_id))
+    basis = await intake_basis(pool, uploader, doc_id)
     async with intake.upload_session(job.job_id) as session:
         await session.reserve(job.job_id, doc_id, uploader=uploader, new_doc=False, trace_id="adm-w",
-                              reservation=Reservation(job.intake_id, "official_policy", job.warnings, requires_review=is_batch))
+                              reservation=Reservation(job.intake_id, "official_policy", job.warnings, requires_review=is_batch, **basis))
         await session.prepare_put(job.job_id, job.sha256, len(data))
         ref = store.put(doc_id, data, intake_id=job.intake_id, uploaded_by=uploader)
         job.object_uri, job.object_version = ref.uri, ref.version_id
@@ -313,18 +326,24 @@ def test_document_created_by_someone_else_meanwhile_makes_the_worker_plan_again(
     assert seen == ["new_doc", "version_up"] and r["outcome"] == "done" and n == 1
 
 
+class Picky(CountingEmbedder):
+    """살아 있는 서버: 다시 하기 전의 짧은 물음에는 답하고, 문서의 조각에서만 실패."""
+    def embed_passages(self, texts):
+        return FakeEmbedder.embed_passages(self, texts) if texts == ["확인"] else super().embed_passages(texts)
+
+
 def test_embedding_timeout_retries_later_then_gives_up_and_wrong_dimension_fails_at_once(with_pool, tok):
     """T11: 시간 초과는 pending + 시도 수 + 다음 시각으로 되돌리고, 상한을 넘으면 TEMP:RETRY_EXHAUSTED. 차원 오류는 OPS 로 바로 끝. 현행 그대로."""
     async def go(pool):
         s3 = MemoryOriginalStore()
         timeout = openai.APITimeoutError(request=None)
         j = await upload(pool, s3, doc("IT-FIN-806"), "IT-FIN-806")
-        w = make(pool, s3, tok, CountingEmbedder(fail=timeout))
+        w = make(pool, s3, tok, Picky(fail=timeout))
         await run_all(pool, w)
         after_one = await pool.fetchrow("SELECT job_status, attempt_count, next_run_at - now() AS wait, locked_by FROM pipeline_job"
                                         " WHERE job_id = $1", uuid.UUID(j.job_id))
         ready = "UPDATE pipeline_job SET next_run_at = now() WHERE job_id = $1"
-        for _ in range(3):
+        for _ in range(4):
             await pool.execute(ready, uuid.UUID(j.job_id))
             await run_all(pool, w)
         k = await upload(pool, s3, doc("IT-FIN-807"), "IT-FIN-807")
@@ -334,7 +353,7 @@ def test_embedding_timeout_retries_later_then_gives_up_and_wrong_dimension_fails
     after_one, r, k, docs = with_pool(go)
     assert (after_one["job_status"], after_one["attempt_count"], after_one["locked_by"]) == ("pending", 1, None)
     assert timedelta(seconds=5) < after_one["wait"] <= timedelta(seconds=10)
-    assert (r["outcome"], r["result_code"], r["attempt_count"]) == ("failed", "TEMP:RETRY_EXHAUSTED:TEMP:EMBED_TIMEOUT", 3)
+    assert (r["outcome"], r["result_code"], r["attempt_count"]) == ("failed", "TEMP:RETRY_EXHAUSTED:TEMP:EMBED_TIMEOUT", 4)
     assert (k["outcome"], k["result_code"]) == ("failed", "OPS:EMBED_RESPONSE") and docs == 0
 
 
@@ -397,13 +416,37 @@ def test_dept_owner_changed_by_the_admin_screen_fails_the_new_version(with_pool,
     assert (r["outcome"], r["result_code"], title) == ("failed", "DATA:DEPT_OWNER_CHANGED", "외주 대금 정산 안내")
 
 
-def test_claim_waits_for_earlier_job_of_the_same_lineage_and_skips_locked_lineage(with_pool, tok):
-    """같은 계보는 한 번에 하나, 먼저 온 작업이 다시 시도를 기다리면 뒤 작업도 기다림(불변식 9, §4.6). 다른 세션이 계보 잠금을 쥐면 넘어감."""
+@pytest.mark.parametrize("first, second, state, claimed", [
+    ("ingest", "ingest", "later", "second"), ("ingest", "ingest", "due", "first"), ("ingest", "ingest", "processing", None),
+    ("restore", "ingest", "later", None), ("ingest", "restore", "later", None), ("delete", "ingest", "later", None), ("ingest", "delete", "later", None)])
+def test_only_an_upload_passes_an_earlier_upload_that_waits_to_be_tried_again(with_pool, tok, first, second, state, claimed):
+    """같은 계보는 한 번에 하나이고 온 차례대로(불변식 9, §4.6). 다시 할 때를 기다리는 올리기를 뒤의 올리기가 지나가는 것만 예외."""
+    async def go(pool):
+        s3 = MemoryOriginalStore()
+        jobs = [await upload(pool, s3, doc("IT-FIN-823", title=title), "IT-FIN-823") for title in ("첫째", "둘째")]
+        ids = {name: uuid.UUID(j.job_id) for name, j in zip(("first", "second"), jobs)}
+        async with pool.acquire() as conn:
+            change = conn.transaction()
+            await change.start()
+            await conn.execute("ALTER TABLE pipeline_job DISABLE TRIGGER USER; ALTER TABLE pipeline_job DROP CONSTRAINT chk_pipeline_job_type_refs")  # 종류만 바꿔 차례를 봄
+            for name, kind in (("first", first), ("second", second)):
+                await conn.execute("UPDATE pipeline_job SET job_type = $2 WHERE job_id = $1", ids[name], kind)
+            await conn.execute("UPDATE pipeline_job SET next_run_at = now() + $2 * interval '1 hour', job_status = $3 WHERE job_id = $1", ids["first"],
+                               1 if state == "later" else 0, "processing" if state == "processing" else "pending")
+            row = await conn.fetchrow(W.CLAIM_SQL, [], True, "md")
+            await change.rollback()
+        await pool.execute("DELETE FROM pipeline_job WHERE doc_lineage_key = 'IT-FIN-823'")
+        return next((name for name, job_id in ids.items() if row and row["job_id"] == job_id), None)
+    assert with_pool(go) == claimed
+
+
+def test_claim_waits_for_a_due_earlier_job_and_skips_a_locked_lineage(with_pool, tok):
+    """먼저 온 작업의 계보 잠금을 다른 세션이 쥐고 있으면 뒤 작업도 가져가지 않고 넘어감."""
     async def go(pool):
         s3 = MemoryOriginalStore()
         first = await upload(pool, s3, doc("IT-FIN-823"), "IT-FIN-823")
         second = await upload(pool, s3, doc("IT-FIN-823", title="둘째"), "IT-FIN-823")
-        await pool.execute("UPDATE pipeline_job SET next_run_at = now() + interval '1 hour' WHERE job_id = $1", uuid.UUID(first.job_id))
+        await pool.execute("UPDATE pipeline_job SET job_status = 'processing' WHERE job_id = $1", uuid.UUID(first.job_id))
         other = await upload(pool, s3, doc("IT-FIN-824"), "IT-FIN-824")
         w = make(pool, s3, tok)
         async with pool.acquire() as holder, pool.acquire() as conn:

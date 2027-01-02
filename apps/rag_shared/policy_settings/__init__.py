@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from rag_shared.auth_context import AuthContext, pin_settings_snapshot
 from rag_shared.policy.document_view import Reader, reader
+from rag_shared.policy.features import Features, features
 from rag_shared.policy_settings.account_permissions import DEFAULT_ACCOUNT_PERMISSIONS, AccountPermissions
 from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.anomaly_rules import DEFAULT_ANOMALY_RULES, AnomalyRules
@@ -23,6 +24,7 @@ from rag_shared.policy_settings.answer_texts import DEFAULT_ANSWER_TEXTS, Answer
 from rag_shared.policy_settings.auto_classify import DEFAULT_AUTO_CLASSIFY, AutoClassifyPolicy
 from rag_shared.policy_settings.builder_limits import DEFAULT_BUILDER_LIMITS, BuilderLimits
 from rag_shared.policy_settings.candidate_extraction import DEFAULT_CANDIDATE_EXTRACTION, CandidateExtractionPolicy
+from rag_shared.policy_settings.capture import DEFAULT_CAPTURE, CapturePolicy
 from rag_shared.policy_settings.dept_grants import DEFAULT_DEPT_GRANTS, DeptGrantsPolicy
 from rag_shared.policy_settings.document_conflicts import DEFAULT_DOCUMENT_CONFLICTS, DocumentConflicts
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions
@@ -32,6 +34,7 @@ from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMEN
 from rag_shared.policy_settings.document_workflow_policy import DocumentWorkflowPolicy
 from rag_shared.policy_settings.feature_permissions import DEFAULT_FEATURE_PERMISSIONS, FeaturePermissions, from_admin_features
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
+from rag_shared.policy_settings.index_profile import DEFAULT_INDEX_PROFILE, IndexProfile
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.law_sync import DEFAULT_LAW_SYNC, LawSyncPolicy
 from rag_shared.policy_settings.model_gate import DEFAULT_MODEL_GATE, ModelGate
@@ -41,9 +44,11 @@ from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.original_reconcile import DEFAULT_ORIGINAL_RECONCILE, OriginalReconcilePolicy
 from rag_shared.policy_settings.pack_gate import DEFAULT_PACK_GATE, DEFAULT_PACK_GATE_MODE, PackGate, PackGateMode
 from rag_shared.policy_settings.qa_history import DEFAULT_QA_HISTORY, QaHistoryPolicy
+from rag_shared.policy_settings.question_words import DEFAULT_QUESTION_WORDS, QuestionWords
 from rag_shared.policy_settings.request_limits import DEFAULT_REQUEST_LIMITS, RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import DEFAULT_RETENTION_POLICY, RetentionPolicy
 from rag_shared.policy_settings.roles import DEFAULT_ROLES, RolesPolicy
+from rag_shared.policy_settings.scan import DEFAULT_SCAN, ScanPolicy
 from rag_shared.policy_settings.search_tuning import DEFAULT_SEARCH_TUNING, SearchTuning
 from rag_shared.policy_settings.training_data import DEFAULT_TRAINING_DATA, TrainingData
 from rag_shared.policy_settings.upload_formats import DEFAULT_UPLOAD_FORMATS, UploadFormatsPolicy
@@ -134,9 +139,13 @@ KEYS: dict[str, type[BaseModel]] = {
     "builder_limits": BuilderLimits,
     "original_reconcile": OriginalReconcilePolicy,
     "auto_classify": AutoClassifyPolicy,
+    "capture": CapturePolicy,
+    "scan": ScanPolicy,
+    "question_words": QuestionWords,
+    "index_profile": IndexProfile,
 }
-# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync · offboarding_purge · candidate_extraction · original_reconcile · auto_classify 는 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_conflicts 는 워커가 작업마다, document_terms 는 DB 트리거가, answer_record 의 기간과 anomaly_rules 는 DB 함수가 읽음
-PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "roles", "builder_limits")
+# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync · offboarding_purge · candidate_extraction · original_reconcile · auto_classify · index_profile 은 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_conflicts · scan 은 워커가 작업마다, document_terms 는 DB 트리거가, answer_record 의 기간과 anomaly_rules 는 DB 함수가 읽음
+PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "document_permissions", "roles", "feature_permissions", "builder_limits")
 DEFAULTS: dict[str, BaseModel] = {
     "upload_review_permissions": DEFAULT_UPLOAD_REVIEW_PERMISSIONS,
     "feedback_policy": FeedbackPolicy(),
@@ -171,6 +180,10 @@ DEFAULTS: dict[str, BaseModel] = {
     "builder_limits": DEFAULT_BUILDER_LIMITS,
     "original_reconcile": DEFAULT_ORIGINAL_RECONCILE,
     "auto_classify": DEFAULT_AUTO_CLASSIFY,
+    "capture": DEFAULT_CAPTURE,
+    "scan": DEFAULT_SCAN,
+    "question_words": DEFAULT_QUESTION_WORDS,
+    "index_profile": DEFAULT_INDEX_PROFILE,
 }
 
 
@@ -236,12 +249,23 @@ def request_reader(request, ctx: AuthContext) -> Reader:
     return reader(ctx, view_policy(request), role_policy(request))
 
 
+def request_features(request, ctx: AuthContext) -> Features:
+    """요청에 고정한 `feature_permissions` 에서 이 사람이 하는 관리 화면의 일(APP · PIPE 공용). 경로의 문과 화면의 목록(`ui/context`)이 같이 씀."""
+    return features(request_reader(request, ctx), request_policy(request, "feature_permissions").rules)
+
+
 async def read_policy(conn, key: str) -> BaseModel:
     """스냅샷 없이 도는 작업이 DB 에서 바로 읽음. 행이 없으면 기본값, 틀린 값은 `ValueError`(pydantic).
     옮긴 키의 두 행은 한 문장으로 읽음: 사이에 첫 저장이 끼어도 섞이지 않게."""
     rows = {r["setting_key"]: r["val"] for r in await conn.fetch(STORED_SQL, stored_keys([key]))}
     name = stored_row(key, rows)
     return DEFAULTS[key] if name is None else parse_stored(key, name, rows[name])
+
+
+async def read_features(conn, ctx: AuthContext) -> Features:
+    """`request_features` 와 같은 판정을 요청에 고정한 값이 아니라 DB 의 지금 값으로."""
+    who = reader(ctx, await read_policy(conn, "document_view_permissions"), await read_policy(conn, "roles"))
+    return features(who, (await read_policy(conn, "feature_permissions")).rules)
 
 
 def read_policies(rows: Mapping[str, tuple[str, int]], keys: Iterable[str], current=None) -> dict[str, BaseModel]:

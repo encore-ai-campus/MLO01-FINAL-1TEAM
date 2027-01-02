@@ -24,10 +24,12 @@ import asyncpg
 
 from rag_pipeline.auto_classify import Classified, Company, Term, classify, looks_top_secret
 from rag_pipeline.batch_files import CannotImport, ImportedText, SourceFile, find_files, folder_under, read_file, same_name_twice
-from rag_pipeline.batch_report import HELD, MOVED, PUBLISHED, REFUSED, SKIPPED, WAITS, WHY, Line, head, total
+from rag_pipeline.batch_report import HELD, MOVED, PUBLISHED, REFUSED, SCANNED, SKIPPED, WAITS, WHY, Line, head, total
 from rag_pipeline.config import Config
 from rag_pipeline.convert.errors import CHANGED_SINCE_IMPORT, DEPT_OWNER_DIFF
+from rag_pipeline.convert.process import Reading
 from rag_pipeline.document_lookup import pg_previous
+from rag_pipeline.document_pii import staff_of
 from rag_pipeline.intake_store import BATCH, PgIntake, Reservation
 from rag_pipeline.offboarding.accounts import account_number
 from rag_pipeline.publish import AUTO
@@ -36,7 +38,7 @@ from rag_pipeline.storage import OriginalStore, StorageError, StorageNotFoundErr
 from rag_pipeline.take_in import Arrival, take_in
 from rag_pipeline.warning_codes import normalize_warning_codes
 from rag_shared import logs
-from rag_shared.account_state import is_usable
+from rag_shared.account_state import usable
 from rag_shared.current_version import today_kst
 from rag_shared.errors import ApiError
 from rag_shared.packs import parse_active_packs_setting
@@ -45,7 +47,8 @@ from rag_shared.policy_settings.auto_classify import DEFAULT_AUTO_CLASSIFY, Auto
 from rag_shared.policy_settings.upload_formats import UploadFormatsPolicy
 from rag_shared.processing import read_source
 from rag_shared.source_check import security_level, validate_source
-from rag_shared.source_header import header_pii, number_prefix, trial_number, with_header
+from rag_shared.source_header import number_prefix, trial_number, with_header
+from rag_shared.text_reading.client import scan_reader
 
 log = logging.getLogger(__name__)
 TAKES_BATCH_SQL = "SELECT prosrc LIKE '%batch_import%' FROM pg_proc WHERE oid = 'public.fn_guard_pipeline_intake_link()'::regprocedure"
@@ -60,13 +63,14 @@ FROM document_intake i WHERE i.intake_id = $1
 """
 RESERVED_SQL = "SELECT EXISTS (SELECT FROM pipeline_job WHERE reservation_intake_id = $1)"
 STATE_SQL = """
-SELECT EXISTS (SELECT FROM pipeline_job WHERE doc_lineage_key = $1) AS is_busy, d.doc_id, d.security_level, d.dept_owner, d.allowed_depts,
+SELECT EXISTS (SELECT FROM pipeline_job WHERE doc_lineage_key = $1) AS is_busy, d.doc_id, d.doc_type, d.security_level, d.dept_owner, d.allowed_depts,
        d.current_version_id IS NOT NULL AS is_published, d.current_version_id = newest.version_id AS is_newest, newest.via IS DISTINCT FROM $2 AS is_touched,
        EXISTS (SELECT FROM document_version v WHERE v.doc_id = $1 AND v.version_status = 'pending_review') AS is_waiting
 FROM (SELECT) AS one LEFT JOIN document d ON d.doc_id = $1
 LEFT JOIN LATERAL (SELECT v.version_id, i.via FROM document_version v LEFT JOIN document_intake i ON i.intake_id = v.source_intake_id
                    WHERE v.doc_id = $1 ORDER BY v.created_at DESC LIMIT 1) AS newest ON TRUE
 """
+BY_ROLE_SQL = f"SELECT role FROM user_account u WHERE u.user_id = $1 AND {usable('u')}"
 SAVED_SQL = "SELECT EXISTS (SELECT FROM system_setting WHERE setting_key = 'auto_classify')"
 FROM_TEXT = {"DATA:EMPTY_BODY", "DATA:TOO_MANY_CHUNKS", "DATA:EMBED_TOKEN_LIMIT"}  # 같은 글이면 다시 해도 같은 실패. 다른 것은 파일 밖의 까닭일 수 있음
 
@@ -81,7 +85,6 @@ class Rules:
     policy: AutoClassifyPolicy
     formats: UploadFormatsPolicy
     max_bytes: int
-    block_types: Sequence[str]
     pack: str
     company: Company
     departments: Mapping[str, bool]
@@ -94,6 +97,7 @@ class Header:
     values: dict[str, Any]
     fallback: dict[str, Any]
     warnings: tuple[str, ...] = ()
+    accepted_doc_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -108,12 +112,13 @@ async def load_rules(conn) -> Rules:
     pack = parse_active_packs_setting(await conn.fetchval("SELECT setting_value::text FROM system_setting WHERE setting_key = 'active_packs'"))
     terms = [Term(row["dept_owner"], tuple(row["words"])) for row in await conn.fetch(TERMS_SQL, pack)]
     active = {row["dept_code"]: row["is_active"] for row in departments}
-    company = Company(terms, {row["dept_code"]: row["default_name"] for row in departments}, frozenset(code for code, on in active.items() if on))
+    pii = await read_policy(conn, "input_pii_policy")
+    company = Company(terms, {row["dept_code"]: row["default_name"] for row in departments}, frozenset(code for code, on in active.items() if on), pii, await staff_of(conn))
     policy = await read_policy(conn, "auto_classify")
     if policy.hold_dept not in company.active:
         raise RuntimeError("보류한 문서를 둘 부서(설정 auto_classify.hold_dept)가 없거나 폐지됐습니다")
     return Rules(policy, await read_policy(conn, "upload_formats"), (await read_policy(conn, "request_limits")).upload_max_bytes,
-                 (await read_policy(conn, "input_pii_policy")).block_types, pack, company, active)
+                 pack, company, active)
 
 
 def receipt_number(share: str, path: str, nth: int) -> uuid.UUID:
@@ -138,6 +143,8 @@ class Importer:
     by: uuid.UUID
     apply: bool
     timeout_s: float
+    reading: Reading | None = None  # 스캔본을 읽는 법
+    by_role: str | None = None
 
     async def line(self, source: SourceFile) -> Line:
         try:
@@ -152,17 +159,17 @@ class Importer:
             return Line(source.path, REFUSED, " ".join(exc.extra.get("issues", ())) or exc.message)
 
     async def _one(self, source: SourceFile) -> Line:
-        text = await read_file(source, self.rules.formats, self.rules.max_bytes)
+        text = await read_file(source, self.rules.formats, self.rules.max_bytes, self.reading)
         earlier = await self._earlier(source.path)
         document = await self._document(earlier.receipt, text) if earlier.receipt else None
         if looks_top_secret(text.paper):
             raise CannotImport("극비로 보임. 등급을 정해 직접 올릴 것")
         judged = classify(text.paper, self.rules.company, self.rules.policy)
         why = _why_review(document, judged.dept) if document else ()
-        needs_review = any((judged.hold, why, not self.rules.policy.publish_clear))
+        needs_review = any((judged.hold, why, text.from_picture, not self.rules.policy.publish_clear))
         await self._take(text, earlier, await self._header(text, judged, document, why), needs_review)
         outcome = PUBLISHED if not needs_review else HELD if judged.hold and document is None else WAITS
-        reason = " ".join(filter(None, (WHY.get(judged.hold), why and MOVED, document and "(새 판)")))
+        reason = " ".join(filter(None, (WHY.get(judged.hold), why and MOVED, text.from_picture and SCANNED, document and "(새 판)")))
         return Line(source.path, outcome, reason, judged, document and document["dept_owner"])
 
     async def _header(self, text: ImportedText, judged: Classified, document: Mapping[str, Any] | None, why: tuple[str, ...]) -> Header:
@@ -172,7 +179,7 @@ class Importer:
         if document is None:
             return Header(True, self._new_document(text, judged) | today, marks)
         kept = await pg_previous(self.pool)(document["doc_id"])
-        return Header(False, today, {**kept, "security_level": document["security_level"], **marks}, why)
+        return Header(False, today, {**kept, "security_level": document["security_level"], **marks}, why, document["doc_type"])
 
     async def _take(self, text: ImportedText, earlier: Earlier, header: Header, needs_review: bool) -> None:
         """업로드와 같은 검사를 지난 것만 접수함. 확인만 하는 때는 검사까지."""
@@ -187,7 +194,8 @@ class Importer:
         await take_in(PgIntake(self.pool), self._put, Arrival(
             doc_id, prefix, header.is_new, str(self.by), f"batch-{uuid.uuid4().hex}",
             Reservation(str(earlier.intake_id), meta["doc_type"], warnings, needs_review, scope, text.uploaded.source_format,
-                        stated={"mode": "new" if header.is_new else "new_version"}),
+                        stated={"mode": "new" if header.is_new else "new_version"},
+                        accepted_role=self.by_role, accepted_doc_type=header.accepted_doc_type),
             {"via": BATCH, "reason": ""}), lambda number: text.uploaded.stored(written(number), rewritten=True))
 
     async def _earlier(self, path: str) -> Earlier:
@@ -237,10 +245,9 @@ class Importer:
         """업로드와 같은 머리말 검사."""
         meta = read_source(text).meta
         errors, found = validate_source(meta, departments=self.rules.departments, had=header.fallback.get("allowed_depts", ()))
-        blocked, warned = header_pii(meta, self.rules.block_types)
-        if errors or blocked:
-            raise CannotImport(" ".join((*errors, *blocked)))
-        return meta, normalize_warning_codes([*found, *warned, *header.warnings])
+        if errors:
+            raise CannotImport(" ".join(errors))
+        return meta, normalize_warning_codes([*found, *header.warnings])
 
     async def _put(self, doc_id: str, data: bytes, reservation) -> VersionRef:
         async with asyncio.timeout(self.timeout_s):
@@ -298,18 +305,20 @@ async def _import(pool, cfg: Config, args, found: tuple[list[SourceFile], list[s
             raise RuntimeError("다른 이관이 도는 중입니다")
         if not await conn.fetchval(TAKES_BATCH_SQL):
             raise RuntimeError("이관한 문서를 DB 가 받지 않습니다. 증분 20261231_06 을 먼저 넣습니다")
-        if not await is_usable(conn, args.by):
+        role = await conn.fetchval(BY_ROLE_SQL, args.by)
+        if role is None:
             raise RuntimeError("--by 는 활성 계정이고 이용 종료일이 지나지 않아야 합니다")
         if args.apply and not await conn.fetchval(SAVED_SQL):
             raise RuntimeError(f"설정 auto_classify 를 저장한 적이 없습니다. 보류한 문서를 둘 부서(hold_dept, 지금은 {DEFAULT_AUTO_CLASSIFY.hold_dept})에 직원이 없는지 보고,"
                                " 늘 보류할 부서(sensitive_depts)와 함께 정책 화면에서 저장한 뒤 다시 돌립니다")
         await check_store(store, timeout_s=cfg.s3_io_timeout_s)
         rules = await load_rules(conn)
+        reading = Reading.of(await opened.enter_async_context(scan_reader()), await read_policy(conn, "scan"))
         run = f"batch-{uuid.uuid4().hex}"
         log.info("이관을 시작함", extra={"event": "batch_import.started", "trace_id": run})
         print(head(args.share, args.folder, args.only))
         lines = []
-        async for line in import_files(Importer(pool, store, rules, args.share, args.by, args.apply, cfg.s3_io_timeout_s), *found):
+        async for line in import_files(Importer(pool, store, rules, args.share, args.by, args.apply, cfg.s3_io_timeout_s, reading, by_role=role), *found):
             print(line, flush=True)  # 중간에 멈춰도 어디까지 했는지 보이게
             lines.append(line)
         log.info("이관을 마침: %s", dict(Counter(line.outcome for line in lines)), extra={"event": "batch_import.ended", "trace_id": run})

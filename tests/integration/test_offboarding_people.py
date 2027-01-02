@@ -132,7 +132,7 @@ def test_counting_is_inside_the_time_limit(scene, monkeypatch):
             return await real(*args)
         with monkeypatch.context() as patched:
             patched.setattr(offboarding, "count_documents", slow)
-            patched.setattr(offboarding, "time_left", lambda *args: 0.5)
+            patched.setattr(offboarding, "LONGEST_S", 0.5)
             assert await k.purge() == (1, 0, 1) and await untouched(k, "IT-FIN-801")
         assert await k.purge() == (0, 1, 0)
     scene(go)

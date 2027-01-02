@@ -1,0 +1,33 @@
+{% set admin = account.role == 'admin' %}
+<header class="people-heading">
+  <div>
+    <h1>{{ '계정 관리' if admin else '팀원 계정 신청' }}</h1>
+    <p>{{ '인사 심사 근거를 확인한 후 직원 계정을 최종 승인합니다.' if admin else '소속 부서의 인사 정보에 등록된 직원만 신청할 수 있습니다.' }}</p>
+  </div>
+  <button type="button" class="btn btn-secondary" id="people-refresh">목록 새로고침</button>
+</header>
+<p role="status" id="people-result"></p>
+<section class="panel people-tools" aria-labelledby="candidate-title">
+  <h2 id="candidate-title"><label for="candidate-recipient">{{ '부서장 등록' if admin else '신청 대상' }}</label></h2>
+  <select class="select" id="candidate-recipient" disabled aria-describedby="candidate-state"></select>
+  <button type="button" class="btn btn-primary" id="apply-account" disabled>{{ '부서장 등록' if admin else '계정 신청' }}</button>
+</section>
+<p id="candidate-state" role="status"></p>
+<section class="panel people-directory" id="applications" aria-labelledby="applications-title">
+  <div class="people-tools">
+    <h2 id="applications-title">계정 신청 내역</h2>
+    <label for="application-filter">처리 상태</label>
+    <select class="select" id="application-filter">
+      <option value="pending">승인 대기</option><option value="">전체</option>
+      <option value="approved">승인</option><option value="rejected">반려</option>
+      <option value="cancelled">취소</option>
+    </select>
+  </div>
+  <p id="application-state" role="status"></p>
+  <table class="data-table" hidden>
+    <caption>계정 신청자와 심사 상태</caption>
+    <thead><tr><th scope="col">이름</th><th scope="col">소속 부서</th><th scope="col">역할</th><th scope="col">상태</th><th scope="col">신청 내용</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</section>
+{% include "_account_directory.html" %}

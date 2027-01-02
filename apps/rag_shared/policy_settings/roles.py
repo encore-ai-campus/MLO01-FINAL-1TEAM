@@ -97,10 +97,10 @@ class RolesPolicy(PolicyModel):
         return frozenset(extra_depts) - {dept_code} if self.extra_opens_a(key) else frozenset()
 
 
-# 회사가 안 바꿨을 때(서비스 기획서 v2.0 46 ~ 48줄, 14차 37줄, 19차 36줄, 25차 36 ~ 38줄): 사원과 신입은 A급을 못 봄
+# 회사가 안 바꿨을 때: 전사 관리자만 전 부서, 부서 관리자만 자기 · 겸직 부서 A급. 시스템 관리자 · 사원 · 신입은 A급을 못 봄
 DEFAULT_ROLES = RolesPolicy.model_validate({"roles": {
     "COMPANY_ADMIN": {"name": "전사 관리자"},
-    "ADMIN": {"name": "시스템 관리자", "grade_a": ["own_dept"], "can": ["change_a_access", "review_a", "edit_permissions"]},
+    "ADMIN": {"name": "시스템 관리자", "can": ["change_a_access"]},
     "DEPT_MANAGER": {"name": "부서 관리자", "grade_a": ["own_dept", "extra_depts"]},
     "EMPLOYEE": {"name": "사원"},
     "NEW_HIRE": {"name": "신입"},

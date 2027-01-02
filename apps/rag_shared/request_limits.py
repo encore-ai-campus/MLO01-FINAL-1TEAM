@@ -3,7 +3,7 @@
 요청 모델은 앱이 뜰 때 만들어지므로 숫자를 박지 않고, 이 요청이 고정한 설정 판의 값을 `ContextVar` 로 넘긴다
 (FastAPI 가 본문 검증에 값을 넘길 자리를 주지 않음). 오류의 종류 · 글 · 순서는 pydantic 의 `max_length` · `le` 와 같다.
 """
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Annotated, Any
@@ -37,18 +37,18 @@ def current_limits() -> RequestLimitsPolicy:
 
 class RequestLimitsMiddleware:
     """요청 처음에 설정 판을 고정하고 그 판의 한도를 끝까지 씀. 스냅샷이 아직 없으면 기본값.
-    본문 크기도 그 판의 값으로 받는 도중에 끊음(413): `upload_path` 로의 POST 만 `upload_max_bytes`, 나머지는 `max_body_bytes`."""
+    본문 크기도 그 판의 값으로 받는 도중에 끊음(413): `own_size` 에 적힌 경로로의 POST 는 그 설정의 칸(설정 키, 칸), 나머지는 `max_body_bytes`."""
 
-    def __init__(self, app: ASGIApp, upload_path: str | None = None) -> None:
-        self.app, self.upload_path = app, upload_path
+    def __init__(self, app: ASGIApp, own_size: Mapping[str, tuple[str, str]]) -> None:
+        self.app, self.own_size = app, own_size
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         limits = request_policy(Request(scope), "request_limits")
         path = scope["path"].removeprefix(scope.get("root_path", ""))
-        is_upload = scope["method"] == "POST" and path == self.upload_path
-        size = limits.upload_max_bytes if is_upload else limits.max_body_bytes
+        own = self.own_size.get(path) if scope["method"] == "POST" else None
+        size = getattr(request_policy(Request(scope), own[0]), own[1]) if own else limits.max_body_bytes
         with limits_scope(limits):
             await RequestBodyLimitMiddleware(self.app, size)(scope, receive, send)
 

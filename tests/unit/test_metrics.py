@@ -17,19 +17,21 @@ from rag_shared import audit, metrics
 HTTP = {"http_requests_total": {"status"}, "http_request_duration_seconds": set()}
 AUDIT = {"rag_audit_events_total": {"action"}, "rag_audit_write_failures_total": {"action"}}
 DENIED = {"rag_acl_denied_requests_total": {"reason"}, "rag_rate_limit_alerts_total": {"kind"}}
-API = HTTP | AUDIT | DENIED | {
+SERVERS = {"rag_dependency_up": {"dependency"}}
+API = HTTP | AUDIT | DENIED | SERVERS | {
     "rag_search_latency_seconds": set(), "rag_qa_latency_seconds": set(), "rag_embed_latency_seconds": set(),
     "rag_ke_stage_duration_seconds": {"stage"}, "rag_search_fallback_total": {"reason"}, "rag_qa_fallback_total": {"reason"},
     "rag_search_llm_calls_total": set(), "rag_search_over_min_total": set(), "rag_qa_insufficient_total": set(), "rag_qa_citations_dropped_total": set(),
     "rag_feedback_link_failures_total": set(), "rag_feedback_received_total": {"type"}, "rag_qa_llm_slot_wait_seconds": set(),
-    "rag_model_info": {"slot"}, "rag_model_shadow_total": {"slot", "agree"}, "rag_model_skipped_total": {"slot", "reason"}}
-WORKER = AUDIT | {
+    "rag_model_info": {"slot"}, "rag_model_shadow_total": {"slot", "agree"}, "rag_model_skipped_total": {"slot", "reason"},
+    "rag_text_reading_latency_seconds": set(), "rag_capture_total": {"outcome"}}
+WORKER = AUDIT | SERVERS | {
     "pipeline_documents_total": {"outcome"}, "pipeline_last_success_timestamp_seconds": set(), "rag_ingest_duration_seconds": set(),
     "rag_ingest_embed_slot_wait_seconds": set(), "rag_reconcile_diff_total": {"kind"}, "rag_ingest_queue_items": {"status"},
     "rag_ingest_queue_oldest_pending_seconds": set(), "rag_ingest_processing_stuck_items": set(),
     "rag_pipeline_checkpoint_age_seconds": {"pipeline"}, "rag_documents_pending_review_items": set(),
     "rag_documents_unverified_items": set(), "rag_documents_consistency_errors": set(), "rag_review_tasks_pending_items": {"type"},
-    "rag_ingest_masked_items_total": {"kind"}, "rag_embedding_swap_stopped_seconds": set(), "rag_conflict_check_unfinished_total": set(), "rag_reconcile_held_items": set(), "rag_reconcile_unregistered_items": set()}
+    "rag_embedding_swap_stopped_seconds": set(), "rag_conflict_check_unfinished_total": set(), "rag_reconcile_held_items": set(), "rag_reconcile_unregistered_items": set()}
 COUNTS = {"queue": {"pending": 2}, "oldest_pending_s": 3.5, "stuck": 0, "checkpoint_age_s": {"retag": 60.0},
           "pending_review": 1, "review_tasks": {"doc_classify": 1}, "inconsistent": 0, "originals_held": 0, "originals_unknown": 0, "swap_s": 60.0}
 
@@ -47,7 +49,7 @@ def value(text: str, name: str, **labels) -> float:
     return sum(s.value for s in samples(text) if s.name == name and s.labels == labels)
 
 
-@pytest.fixture(params=[(api_main, API), (pipe_main, HTTP | AUDIT | DENIED)], ids=["api", "pipe"])
+@pytest.fixture(params=[(api_main, API), (pipe_main, HTTP | AUDIT | DENIED | SERVERS)], ids=["api", "pipe"])
 def app_and_names(request):
     module, names = request.param
     return module.create_app(), names
@@ -56,6 +58,7 @@ def app_and_names(request):
 def test_each_app_shows_only_its_own_metrics_without_login(app_and_names):
     app, names = app_and_names
     request(app, "GET", "/no-such-path")  # 상태는 처음 난 뒤부터 나옴
+    metrics.dependency_up("db", True)
     response = request(app, "GET", metrics.PATH)
     assert response.status_code == 200 and response.headers["content-type"].startswith("text/plain; version=")
     assert shape(response.text) == names
@@ -74,6 +77,7 @@ def test_worker_metrics_and_monitoring_names():
     metrics.db_counts.put(COUNTS, 60)
     metrics.unverified.put({"unverified": 0}, 60)
     metrics.job_ended("done", 12.0)
+    metrics.dependency_up("db", True)
     text = metrics.generate_latest(metrics.registry(metrics.WORKER)).decode()
     metrics.db_counts.forget()
     metrics.unverified.forget()
@@ -155,7 +159,6 @@ def test_a_broken_metric_never_reaches_the_caller(monkeypatch):
     metrics.citations_dropped(1)
     metrics.feedback_received("like")
     metrics.llm_slot_waited(1.0)
-    metrics.items_masked({"phone_number": 1})
     metrics.feedback_link_failed()
     metrics.model_in_use("ranking", 1)
     metrics.model_shadow("ranking", True)
@@ -165,7 +168,7 @@ def test_a_broken_metric_never_reaches_the_caller(monkeypatch):
     metrics.job_ended("done", 1.0)
     metrics.embed_slot_waited(1.0)
     metrics.reconcile_found("reservation")
-    assert request(api_main.create_app(), "GET", "/health").status_code == 200
+    assert request(api_main.create_app(), "GET", "/health").status_code == 503  # 앱의 답 그대로(DB 없음)
 
 
 def test_llm_calls_count_only_inside_a_search():

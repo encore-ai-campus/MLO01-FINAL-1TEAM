@@ -49,9 +49,10 @@ def test_a_closed_department_stays_in_the_documents_it_was_in():
         # 용어도 같음
         await concept(w, "TERM", level="B", depts=["FIN", "TF_OLD"])
         path = "/admin/v1/ontology/concepts/TERM"
-        assert (await w.call("admin", "PATCH", path, {"allowed_depts": ["FIN", "TF_OLD", "SLS"]}))[0] == 200
-        assert await w.refused("admin", "PATCH", path, {"allowed_depts": ["FIN", "TF_OLD", "TF_NEW"]}) == (422, "allowed_depts")
-        assert await w.refused("admin", "PATCH", path, {"dept_owner": "TF_OLD"}) == (422, "dept_owner")
+        assert await w.refused("admin", "PATCH", path, {"allowed_depts": ["FIN", "TF_OLD", "SLS"]}) == (404, "NOT_FOUND")
+        assert (await w.call("company_admin", "PATCH", path, {"allowed_depts": ["FIN", "TF_OLD", "SLS"]}))[0] == 200
+        assert await w.refused("company_admin", "PATCH", path, {"allowed_depts": ["FIN", "TF_OLD", "TF_NEW"]}) == (422, "allowed_depts")
+        assert await w.refused("company_admin", "PATCH", path, {"dept_owner": "TF_OLD"}) == (422, "dept_owner")
         for body in ({"security_level": "B", "allowed_depts": ["FIN", "TF_OLD", "TF_NEW"]}, {"dept_owner": "TF_OLD"}):
             assert (await change("BUY-1", **body))[0] == 422, body
         assert (await change("BUY-2", security_level="B", allowed_depts=["FIN", "TF_OLD"]))[0] == 422
@@ -96,10 +97,10 @@ def test_a_department_is_made_changed_and_turned_off():
         await w.owner.execute("UPDATE user_account SET extra_depts = '{TF_AI_SEC}' WHERE login_id = 'k-both'")
         # 활성 팩의 이름표가 있으면 그것이 보임
         path = f"{DEPARTMENTS}/TF_AI_SEC"
-        status, out = await w.call("admin", "PATCH", path, {"pack_labels": {"it_service": "보안 TF", "ecommerce": "몰 보안"}, "default_name": "AI 보안 특별팀"})
+        status, out = await w.call("company_admin", "PATCH", path, {"pack_labels": {"it_service": "보안 TF", "ecommerce": "몰 보안"}, "default_name": "AI 보안 특별팀"})
         assert status == 200 and (out["dept_name"], out["default_name"], out["people"], out["owned_documents"]) == ("보안 TF", "AI 보안 특별팀", 2, 1), out
         status, out = await w.call("admin", "PATCH", path, {"is_active": False, "default_name": "AI 보안 특별팀"})
-        assert status == 200 and (out["is_active"], out["people"], out["owned_documents"]) == (False, 2, 1)
+        assert status == 200 and (out["is_active"], out["people"], out["owned_documents"]) == (False, 2, 0)
         assert (await w.call("admin", "PATCH", path, {"is_active": False}))[0] == 200  # 바뀐 것이 없음
         assert (await w.call("admin", "PATCH", f"{DOCUMENTS}/SEC-2/acl", {"security_level": "B", "allowed_depts": ["FIN", "TF_AI_SEC"]}))[0] == 422
         listed = {d["dept_code"]: d for d in (await w.call("admin", "GET", DEPARTMENTS))[1]["departments"]}
@@ -134,9 +135,13 @@ def test_refused_departments():
         w.set()
         assert await w.refused("admin", "PATCH", f"{DEPARTMENTS}/COMMON", {"is_active": False}) == (409, "COMMON_DEPT")
         # 이관하다 보류한 문서를 두는 부서를 끄면 이관이 멈춤: 설정에서 다른 부서로 바꾼 뒤에
-        w.set(auto_classify=DEFAULTS["auto_classify"].model_copy(update={"hold_dept": "TF_X"}))
+        held = DEFAULTS["auto_classify"].model_copy(update={"hold_dept": "TF_X"})
+        await w.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('auto_classify', $1::jsonb)"
+                              " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value", held.model_dump_json())
+        w.set(auto_classify=held)
         assert await w.refused("admin", "PATCH", f"{DEPARTMENTS}/TF_X", {"is_active": False}) == (409, "HOLD_DEPT")
         assert (await w.call("admin", "PATCH", f"{DEPARTMENTS}/TF_X", {"default_name": "보류함"}))[0] == 200
+        await w.owner.execute("DELETE FROM system_setting WHERE setting_key = 'auto_classify'")
         w.set()
         assert await w.refused("admin", "PATCH", f"{DEPARTMENTS}/NONE", {"is_active": False}) == (404, "NOT_FOUND")
         for body in ({"default_name": None}, {"is_active": None}, {"focus_concept_ids": None}, {"pack_labels": {"other": "이름"}}, {"dept_code": "TF_Y"}):
@@ -157,7 +162,7 @@ def test_the_count_of_documents_shows_only_what_the_viewer_may_see():
         await w.access("HR-3", "A", "HR")
         w.set(feature_permissions=feature_rules(("DEPT_MANAGER", "all", ["manage_departments"]), ("ADMIN", "all", ["manage_departments"])))
         counts = {actor: {d["dept_code"]: d["owned_documents"] for d in (await w.call(actor, "GET", DEPARTMENTS))[1]["departments"]}["HR"] for actor in ("company_admin", "admin", "hr", "fin")}
-        assert counts == {"company_admin": 3, "admin": 2, "hr": 3, "fin": 1}
+        assert counts == {"company_admin": 3, "admin": 1, "hr": 3, "fin": 1}
     go(steps)
 
 
@@ -174,7 +179,7 @@ def test_who_sees_a_recommendation_and_which_terms():
         await concept(w, "OPEN", "SEC-B", "SEC-D")
         w.set(feature_permissions=feature_rules(("DEPT_MANAGER", "own_dept", ["review_knowledge"]), ("ADMIN", "all", ["manage_departments", "review_knowledge"]),
                                                 ("EMPLOYEE", "all", ["manage_departments"])))
-        out = await add(w, focus_concept_ids=["HR-ONLY", "OPEN"])
+        out = await add(w, actor="company_admin", focus_concept_ids=["HR-ONLY", "OPEN"])
         assert await recommended(w) == [("SEC-B TF_AI_SEC", "CX", "focus"), ("SEC-D TF_AI_SEC", "CX", "focus")] and "SEC-" not in str(out) and out["warnings"] == []
         ids = dict(await w.owner.fetch("SELECT payload_json -> 'docs' ->> 0, task_id::text FROM review_task WHERE status = 'pending'"))
         task = f"{TASKS}/{ids['SEC-B']}"
@@ -183,16 +188,17 @@ def test_who_sees_a_recommendation_and_which_terms():
             "task_id": 0, "kind": "dept_recommend", "status": "pending", "reason": "focus", "doc_id": "SEC-B", "title": "SEC-B 규정", "dept_owner": "CX", "dept_name": out["dept_name"], "created_at": 0,
             "recommendation": {"dept_code": "TF_AI_SEC", "dept_name": "TF_AI_SEC", "concepts": [{"concept_id": "OPEN", "canonical_term": "OPEN"}]}, "law_change": None, "trace_id": 0}
         assert out["created_at"].endswith("+09:00")
-        assert [c["concept_id"] for c in (await w.call("admin", "GET", task))[1]["recommendation"]["concepts"]] == ["HR-ONLY", "OPEN"]
+        assert [c["concept_id"] for c in (await w.call("company_admin", "GET", task))[1]["recommendation"]["concepts"]] == ["HR-ONLY", "OPEN"]
+        assert await w.refused("admin", "GET", task) == (404, "NOT_FOUND")
         # 맞은 용어를 하나도 볼 수 없으면 용어로 맞았다는 것도 안 나옴
         await concept(w, "HR-TWO", "SEC-E", level="B", depts=["HR"])
         await w.publish("SEC-E", dept="CX", allowed=["CX"], body="## 제1조 (목적)\n다른 글.\n")
-        assert (await w.call("admin", "PATCH", f"{DEPARTMENTS}/TF_AI_SEC", {"focus_concept_ids": ["HR-ONLY", "OPEN", "HR-TWO"]}))[0] == 200
+        assert (await w.call("company_admin", "PATCH", f"{DEPARTMENTS}/TF_AI_SEC", {"focus_concept_ids": ["HR-ONLY", "OPEN", "HR-TWO"]}))[0] == 200
         only = await w.owner.fetchval("SELECT task_id FROM review_task WHERE target_id = 'SEC-E TF_AI_SEC' AND status = 'pending'")
-        for actor, reason, terms in (("cx", "mission", []), ("admin", "focus", ["HR-TWO"])):
+        for actor, reason, terms in (("cx", "mission", []), ("company_admin", "focus", ["HR-TWO"])):
             seen = (await w.call(actor, "GET", f"{TASKS}/{only}"))[1]
             assert (seen["reason"], [c["concept_id"] for c in seen["recommendation"]["concepts"]]) == (reason, terms), actor
-        for actor in ("hr", "fin", "sls"):
+        for actor in ("admin", "hr", "fin", "sls"):
             for ask in (("GET", task), ("POST", task + "/decision", {"decision": "reject"})):
                 assert await w.refused(actor, *ask) == (404, "NOT_FOUND"), actor
         assert await w.refused("emp", "GET", task) == (403, "ROLE_REQUIRED")
@@ -269,16 +275,16 @@ def test_answers_to_a_recommendation():
         status, out = await answer("cx", "SEC-1", "reject", note="우리만 씀")
         assert status == 200 and (out["status"], out["audit_log_id"]) == ("rejected", None)
         assert tuple(await w.owner.fetchrow("SELECT decided_by, decision_note FROM review_task WHERE task_id = $1::uuid", ids["SEC-1"])) == (uid("cx"), "우리만 씀")
-        w.lent["admin"] = ("CX",)
-        status, out = await answer("admin", "SEC-2", "approve", note="TF 가 함께 씀")
+        assert await w.refused("admin", "POST", f"{TASKS}/{ids['SEC-2']}/decision", {"decision": "approve"}) == (404, "NOT_FOUND")
+        status, out = await answer("company_admin", "SEC-2", "approve", note="TF 가 함께 씀")
         assert status == 200 and out["status"] == "approved", out
         [log] = await w.audits("doc_acl_update")
-        assert log | {"trace_id": 0} == {"action": "doc_acl_update", "actor": uid("admin"), "doc_id": "SEC-2", "task_id": ids["SEC-2"], "before": {"allowed_depts": ["CX"]},
+        assert log | {"trace_id": 0} == {"action": "doc_acl_update", "actor": uid("company_admin"), "doc_id": "SEC-2", "task_id": ids["SEC-2"], "before": {"allowed_depts": ["CX"]},
                                          "after": {"allowed_depts": ["CX", "TF_AI_SEC"]}, "reason": "TF 가 함께 씀", "trace_id": 0}
         assert await w.owner.fetchval("SELECT decision_note FROM review_task WHERE task_id = $1::uuid", ids["SEC-2"]) is None  # 까닭은 감사 한 줄에
-        for actor, decision in (("admin", "approve"), ("cx", "reject")):
+        for actor, decision in (("company_admin", "approve"), ("cx", "reject")):
             assert (await answer(actor, "SEC-2", decision))[1]["error"]["detail"]["reason"] == "TASK_DECIDED"
-        status, back = await w.call("admin", "POST", f"{DOCUMENTS}/SEC-2/acl/rollback", {"log_id": out["audit_log_id"]})
+        status, back = await w.call("company_admin", "POST", f"{DOCUMENTS}/SEC-2/acl/rollback", {"log_id": out["audit_log_id"]})
         assert status == 200 and back["allowed_depts"] == ["CX"]
         # 답한 것은 목적을 다시 저장해도 안 뜸
         assert (await w.call("admin", "PATCH", f"{DEPARTMENTS}/TF_AI_SEC", {"mission_profile": "인공지능 접근 통제"}))[0] == 200
@@ -307,6 +313,9 @@ def test_two_people_at_once_and_a_failed_audit():
         got = await asyncio.gather(*(w.call(actor, "PATCH", f"{DEPARTMENTS}/TF_AI_SEC", {"mission_profile": f"접근 통제 {actor}"}) for actor in ("admin", "company_admin")))
         assert [status for status, _ in got] == [200, 200] and len(await recommended(w)) == 1
         task = await w.owner.fetchval("SELECT task_id FROM review_task WHERE status = 'pending'")
+        from view_rules import rule, settings
+        from rag_shared.policy_settings import parse_setting
+        w.set(document_view_permissions=parse_setting("document_view_permissions", settings(rule("all", ["ADMIN"]))))
         got = await asyncio.gather(*(w.call(actor, "POST", f"{TASKS}/{task}/decision", {"decision": "approve"}) for actor in ("admin", "company_admin")))
         assert sorted(status for status, _ in got) == [200, 409] and len(await w.audits("doc_acl_update")) == 1
     go(steps)
@@ -345,3 +354,57 @@ def test_a_conflict_is_answered_on_its_own_screen():
             assert await w.refused("sls", *ask) == (404, "NOT_FOUND")
         assert await w.refused("admin", "GET", f"{TASKS}/{uid('none')}") == (404, "NOT_FOUND")
     go(steps)
+
+
+def test_concurrent_department_deactivation_and_hold_dept_save_never_deadlock_or_leave_inactive_hold_dept(monkeypatch):
+    """부서 비활성화와 auto_classify.hold_dept 저장이 동시에 와도 교착·불일치가 없어야 한다(최초 저장 포함)."""
+    from integration_common import apply_increment
+    from test_api_policy_settings import POLICIES_URL
+    from test_api_request_limits import ADMIN, running
+
+    base = DEFAULTS["auto_classify"].model_dump(mode="json")
+
+    async def run():
+        async with running(monkeypatch) as (owner, _app, client, _):
+            await apply_increment(owner, "20261209_01_review_task_update_grant")
+            for idx, (dept, expected_ver) in enumerate((("INBOX_ZERO", 0), ("INBOX_NEXT", 1))):
+                await owner.execute(
+                    "INSERT INTO department (dept_code, default_name, layer_group) VALUES ($1, $1, 'common')",
+                    dept,
+                )
+                if idx == 1:
+                    await owner.execute(
+                        "INSERT INTO department (dept_code, default_name, layer_group) VALUES ('INBOX_SEED', 'INBOX_SEED', 'common')"
+                    )
+                    r0 = await client.put(
+                        f"{POLICIES_URL}/auto_classify",
+                        headers=ADMIN,
+                        json={"version": 0, "value": base | {"hold_dept": "INBOX_SEED"}, "reason": "초기 저장"},
+                    )
+                    assert r0.status_code == 200, r0.text
+
+                async def deactivate():
+                    return await client.patch(f"{DEPARTMENTS}/{dept}", headers=ADMIN, json={"is_active": False})
+
+                async def set_hold():
+                    return await client.put(
+                        f"{POLICIES_URL}/auto_classify",
+                        headers=ADMIN,
+                        json={"version": expected_ver, "value": base | {"hold_dept": dept}, "reason": "보류함 지정"},
+                    )
+
+                r_dept, r_pol = await asyncio.gather(deactivate(), set_hold())
+                assert (r_dept.status_code, r_pol.status_code) in ((200, 422), (409, 200)), (
+                    dept, r_dept.status_code, r_dept.text, r_pol.status_code, r_pol.text,
+                )
+                is_active = await owner.fetchval("SELECT is_active FROM department WHERE dept_code = $1", dept)
+                saved_hold = await owner.fetchval(
+                    "SELECT setting_value ->> 'hold_dept' FROM system_setting WHERE setting_key = 'auto_classify'"
+                )
+                if r_pol.status_code == 200:
+                    assert is_active is True and saved_hold == dept
+                else:
+                    assert is_active is False and saved_hold != dept
+                await owner.execute("DELETE FROM system_setting WHERE setting_key = 'auto_classify'")
+
+    asyncio.run(run())

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from fakes import SIZES, cut_by
 
 from rag_shared.chunking import ChunkTokenLimitExceeded, TooManyChunks, _fit_cut, chunk_markdown, version_chunks
 from rag_shared.chunk_split import (
@@ -33,7 +34,7 @@ def _tok(kure):
 
 
 def chunks(body: str, **meta):
-    return chunk_markdown({**META, **meta}, body, TOK)
+    return chunk_markdown({**META, **meta}, body, cut_by(TOK))
 
 
 def lens(cs):
@@ -66,7 +67,7 @@ def test_paths_without_chapter_or_clause_and_headings_that_are_not_split_points(
 
 
 def test_chunk_id_follows_doc_version_and_chapter_defaults_come_from_embed_text():
-    cs = chunk_markdown({"doc_id": "T-DOC-002", "title": "제목", "doc_version": "v2.3"}, "## 장\n본문", TOK)
+    cs = chunk_markdown({"doc_id": "T-DOC-002", "title": "제목", "doc_version": "v2.3"}, "## 장\n본문", cut_by(TOK))
     assert cs[0].chunk_id == "T-DOC-002::v2.3::c001"
     assert cs[0].embed_text == "[제목 | ch00 공통·미분류 | 장]\n본문"
 
@@ -272,7 +273,7 @@ def test_final_passage_keeps_the_law_lead_in_the_budget_and_retains_the_body():
 
 def test_final_passage_rechecks_number_width_at_a_configured_limit():
     chapter, content = "절" * 9, "다" * 4000
-    cs = chunk_markdown(META, f"## {chapter}\n{content}", TOK, max_tokens=40)
+    cs = chunk_markdown(META, f"## {chapter}\n{content}", cut_by(TOK, 40))
     assert 100 < len(cs) <= 999
     assert [c.section_path for c in cs] == [f"{chapter} (분할 {i}/{len(cs)})" for i in range(1, len(cs) + 1)]
     assert "".join(c.content for c in cs) == content
@@ -300,7 +301,7 @@ def test_repair_finds_a_standalone_bpe_prefix_between_offsets(word, chapter, lim
     numbered = embed_text(META["title"], META["chapter_id"], META["chapter_name"], f"{chapter} (분할 1/2)", "")
     assert count_embed_tokens(TOK, numbered + word[0]) == limit + 1
     assert count_embed_tokens(TOK, numbered + word) == limit
-    cs = chunk_markdown(META, f"## {chapter}\n{body}", TOK, max_tokens=limit)
+    cs = chunk_markdown(META, f"## {chapter}\n{body}", cut_by(TOK, limit))
     assert [c.content for c in cs] == [word, "가", "나다"] + ["다"] * 5
     assert check_passages(cs, cap=limit) == [limit] * len(cs)
 
@@ -322,7 +323,7 @@ def test_no_fitting_bpe_prefix_does_not_reencode_the_long_tail():
     header = embed_text(META["title"], META["chapter_id"], META["chapter_name"], heading, "")
     body = "🍒" + "다" * 16_000
     counted = CountedTokenizer()
-    assert _fit_cut(body, lambda text: header + text, counted, 1024) == 0
+    assert _fit_cut(body, lambda text: header + text, cut_by(counted)) == 0
     assert len(counted.sizes) <= 6
     assert max(counted.sizes) < 2_000
 
@@ -337,9 +338,9 @@ def test_long_table_limits_tokenizer_work(heading_size, cell_size, max_calls, ma
     counted = CountedTokenizer()
     if heading_size == 1100:
         with pytest.raises(ChunkTokenLimitExceeded):
-            chunk_markdown(META, body, counted)
+            chunk_markdown(META, body, cut_by(counted))
     else:
-        cs = chunk_markdown(META, body, counted)
+        cs = chunk_markdown(META, body, cut_by(counted))
         assert len(cs) == 173 and max(check_passages(cs)) == 1024
         assert all(c.content.startswith(head) for c in cs)
         assert "".join(c.content.removeprefix(head) for c in cs) == row
@@ -365,7 +366,7 @@ def test_chunk_markdown_matches_the_published_chunks_files():
             continue
         meta = {"version_tag": "v1.0", "chapter_id": "ch00", "chapter_name": "공통·미분류", **yaml.safe_load(m.group(1))}
         meta.setdefault("doc_version", meta.pop("version_tag"))  # COMPAT(version_tag): 정제본은 옛 키를 씀
-        got = [(c.chunk_id, c.section_path, c.content, c.embed_text) for c in chunk_markdown(meta, m.group(2).strip(), TOK)]
+        got = [(c.chunk_id, c.section_path, c.content, c.embed_text) for c in chunk_markdown(meta, m.group(2).strip(), cut_by(TOK))]
         exp = [tuple(c[k].rstrip("\n") for k in ("chunk_id", "section_path", "content", "embed_text"))
                for c in want.get(f"{meta['doc_id']}::{meta['doc_version']}", [])]
         assert got == exp, path.name
@@ -384,7 +385,7 @@ def _ref_chunks(meta, body):
 
 
 def _ours(meta, body):
-    return [(c.chunk_id, c.section_path, c.content, c.embed_text) for c in chunk_markdown(meta, body, TOK)]
+    return [(c.chunk_id, c.section_path, c.content, c.embed_text) for c in chunk_markdown(meta, body, cut_by(TOK))]
 
 
 def test_dummy_samples_match_the_spec():
@@ -492,8 +493,8 @@ def test_repaired_inputs_keep_their_result(body, n, sha):
 
 
 def test_fit_cut_direct_results():
-    assert _fit_cut(" \n ", lambda t: "[h]\n" + t, TOK, 1024) == 0  # 공백뿐
-    assert _fit_cut("었aingΩthe👍다.섰Ω었습니다🍒1리Ω빨다.1", lambda t: "[h]\n" + t, TOK, 22) == 16  # 이분 탐색이 줄이는 쪽
+    assert _fit_cut(" \n ", lambda t: "[h]\n" + t, cut_by(TOK)) == 0  # 공백뿐
+    assert _fit_cut("었aingΩthe👍다.섰Ω었습니다🍒1리Ω빨다.1", lambda t: "[h]\n" + t, cut_by(TOK, 22)) == 16  # 이분 탐색이 줄이는 쪽
 
 
 @pytest.mark.parametrize(("body", "max_tokens", "error", "message"), [
@@ -506,7 +507,7 @@ def test_fit_cut_direct_results():
 ])
 def test_failures_keep_type_and_whole_message(body, max_tokens, error, message):
     with pytest.raises(error) as caught:
-        chunk_markdown(META, body, TOK, max_tokens)
+        chunk_markdown(META, body, cut_by(TOK, max_tokens))
     assert type(caught.value) is error and str(caught.value) == message
 
 
@@ -516,9 +517,9 @@ def test_law_chunks_are_numbered_past_999():
 
     def numbers(count):
         body = "".join(f"## 제{n}장\n{'가' * 20}\n" for n in range(count))
-        return [c.chunk_id.rpartition("::")[2] for c in chunk_markdown(law, body, TOK)]
+        return [c.chunk_id.rpartition("::")[2] for c in chunk_markdown(law, body, cut_by(TOK))]
     assert numbers(1000)[-2:] == ["c999", "c1000"] and numbers(1000)[:2] == ["c001", "c002"]
-    assert len(chunk_markdown(law, "## 장\n" + "\n\n".join(["가" * 870] * 1000), TOK)) == 1000
+    assert len(chunk_markdown(law, "## 장\n" + "\n\n".join(["가" * 870] * 1000), cut_by(TOK))) == 1000
     assert numbers(9999)[-1] == "c9999"
     with pytest.raises(TooManyChunks, match="^LAW-API-000001: 조각 10000개 > 9999$"):
         numbers(10000)
@@ -595,10 +596,10 @@ def _gen_part(rng):
 def _spec_pairs(ref):
     return {
         "sections": (_gen_body, ref.split_sections, _sections, 300),
-        "table": (_gen_table, lambda t: ref.split_oversized_table(t, 1100), _split_table, 300),
-        "paragraph": (_gen_paragraph, lambda p: ref.split_single_paragraph(p, 880), _split_paragraph, 200),
-        "block": (_gen_block, lambda t: ref.split_oversized_block(t, 880), _split_block, 200),
-        "tokens": (_gen_part, ref.split_to_token_budget, lambda part, budget: _split_tokens(TOK, part, budget), 60),
+        "table": (_gen_table, lambda t: ref.split_oversized_table(t, 1100), lambda t: _split_table(t, SIZES), 300),
+        "paragraph": (_gen_paragraph, lambda p: ref.split_single_paragraph(p, 880), lambda p: _split_paragraph(p, SIZES), 200),
+        "block": (_gen_block, lambda t: ref.split_oversized_block(t, 880), lambda t: _split_block(t, SIZES), 200),
+        "tokens": (_gen_part, ref.split_to_token_budget, lambda part, budget: _split_tokens(TOK, part, budget, SIZES.orphan_tail_chars), 60),
     }
 
 
@@ -616,10 +617,52 @@ def test_split_functions_match_the_spec_one_by_one(name):
 def test_the_stored_text_of_a_version_splits_into_the_published_chunks():
     meta = {"doc_id": "D", "title": "정산: 기준", "chapter_id": "ch03", "chapter_name": "재무", "doc_type": "official_policy", "allowed_depts": ["FIN"]}
     body = "# 정산\n\n" + "\n".join(f"### 제{i}조\n" + f"{i} 조의 글입니다. " * 60 + "\n" for i in range(1, 6))
-    published = chunk_markdown({**meta, "doc_version": "v1.2"}, body, TOK)
+    published = chunk_markdown({**meta, "doc_version": "v1.2"}, body, cut_by(TOK))
 
     def again(raw):
-        return version_chunks({"raw_markdown": raw, "doc_id": "D", "doc_version": "v1.2"}, TOK)
+        return version_chunks({"raw_markdown": raw, "doc_id": "D", "doc_version": "v1.2"}, cut_by(TOK))
     assert again(render_header(meta) + body) == {c.chunk_id: c for c in published} and len(published) > 3
     assert again("---\n: [\n---\n" + body).keys() == {c.chunk_id for c in published}  # 깨진 머리말
     assert again("") == {}
+
+
+def _article(*paragraphs: str) -> str:
+    return "## 장\n### 조\n" + "\n\n".join(paragraphs)
+
+
+WORDS = " ".join(f"낱말{i}" for i in range(180))
+ROWS = "\n".join(f"| 행{i:02d} | 값이 조금 긴 칸 {i:02d} |" for i in range(80))
+LAW, LONG = {"doc_id": "LAW-API-1"}, {"title": "긴 제목 " * 210}  # LONG 은 머리가 길어 본문 예산이 body_min_tokens 로 정해짐
+LEAD = "제2조(정의) 용어의 뜻은 이렇다"
+NUMBERS = {  # 칸 → (바꿀 값, 머리말, 그 칸이 걸리는 본문)
+    "target_min_chars": (100, {}, "## 장\n### 가\n" + "가" * 200 + "\n### 나\n" + "나" * 300),
+    "target_max_chars": (500, {}, _article("가" * 700)),
+    "short_unit_chars": (100, {}, "## 장\n### 가\n" + "가" * 400 + "\n### 나\n" + "나" * 200),
+    "orphan_tail_chars": (20, {}, _article("가" * 860, "나" * 100)),
+    "tail_merge_max_chars": (900, {}, "## 장\n### 가\n" + "가" * 860 + "\n### 나\n" + "나" * 140),
+    "table_max_chars": (1060, {}, _article("| 가 | 나 |\n|---|---|\n" + ROWS)),
+    "heading_extra_chars": (1, {}, _article("#### 소제목", "| 가 | 나 |\n|---|---|\n" + ROWS[:1078])),
+    "tiny_chars": (1, {}, _article("끝 글입니다.", "| 가 | 나 |\n|---|---|\n" + ROWS[:1075])),
+    "body_min_tokens": (600, LONG, _article(WORDS)),
+    "law_lead_max_chars": (13, LAW, _article(LEAD, "가" * 870, "나" * 870)),
+    "law_lead_min_chars": (30, LAW, _article(LEAD, "가" * 870, "나" * 870)),
+    "lead_repeat_max_chars": (1, LAW | LONG, _article(f"{LEAD}\n이 법에서 쓰는 말\n{WORDS}")),
+    "lead_repeat_prefix_chars": (40, LAW | LONG, _article(f"{LEAD}\n이 법에서 쓰는 말\n{WORDS}")),
+}
+
+
+@pytest.mark.parametrize("name", SIZES.model_dump())
+def test_every_number_of_the_setting_changes_the_split(name):
+    """설정의 칸 하나하나가 실제로 쓰임."""
+    value, meta, body = NUMBERS[name]
+    assert chunk_markdown(META | meta, body, cut_by(TOK, **{name: value})) != chunk_markdown(META | meta, body, cut_by(TOK))
+
+
+def test_extreme_numbers_still_keep_every_word():
+    """받는 값의 끝에서도 끝나고, 글이 빠지지 않음."""
+    body = "## 장\n" + " ".join(f"낱말{i}" for i in range(150))
+    small = dict(target_min_chars=1, target_max_chars=2, tail_merge_max_chars=2, table_max_chars=2, body_min_tokens=1)
+    large = dict.fromkeys(SIZES.model_dump(), 10_000) | {"target_min_chars": 9_999}
+    for sizes in (small, large, small | {"target_max_chars": 7, "tail_merge_max_chars": 7, "table_max_chars": 7, "orphan_tail_chars": 10_000}):
+        made = chunk_markdown(META, body, cut_by(TOK, **sizes))
+        assert "".join("".join(c.content for c in made).split()) == "".join(body.removeprefix("## 장").split())

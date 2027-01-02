@@ -26,7 +26,7 @@ from rag_api.documents.admin.access import (
     Access,
     VIA_REVIEW,
     _review_access,
-    can_view_rejection,
+    can_view_version_rejection,
     check_can_review,
     manageable_docs,
     pending_version,
@@ -48,6 +48,7 @@ from rag_api.documents.admin.common import (
     _to_kst,
     unseen_reason,
 )
+from rag_api.documents.admin.findings import FINDINGS_SQL, in_lines
 from rag_api.documents.admin.view import build_document
 from rag_api.documents.compare import diff_markdown
 from rag_api.documents.service import HEAD_CHARS, Opened, not_found
@@ -95,7 +96,11 @@ async def list_documents(
         extra += Sql(" AND d.dept_owner = $?", (query.dept_owner,))
     if query.q:
         pattern = f"%{_escape_like(query.q)}%"
-        extra += Sql(r" AND (d.title ILIKE $? ESCAPE '\' OR d.doc_id ILIKE $? ESCAPE '\')", (pattern, pattern))
+        extra += (
+            Sql(r" AND (d.doc_id ILIKE $? ESCAPE '\' OR (", (pattern,))
+            + view_sql(who.reader.view, "d")
+            + Sql(r" AND d.title ILIKE $? ESCAPE '\'))", (pattern,))
+        )
 
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         sql, args = render(LIST_DOCS_SQL, scope=scope, extra=extra)
@@ -114,11 +119,16 @@ async def list_documents(
 
         if query.view == "draft":
             drafts = [(r, d) for r, d in built if d.state == "draft"]
-            visible_ids = [r["doc_id"] for r, _ in drafts if can_view_rejection(who, r)]
-            rejections = await audit.latest_doc_rejections(conn, visible_ids)
+            visible_versions = [
+                v["version_id"]
+                for r, _ in drafts
+                for v in by_doc[r["doc_id"]]
+                if v["version_status"] == "rejected" and can_view_version_rejection(who, r, v)
+            ]
+            rejections = await audit.latest_doc_rejections(conn, visible_versions)
             items: list[tuple[datetime | None, str, AdminDraftDocument]] = []
             for r, d in drafts:
-                rej = rejections.get(d.doc_id) if can_view_rejection(who, r) else None
+                rej = rejections.get(d.doc_id)
                 last_rej = (
                     LastRejection(reason=rej["reason"], rejected_at=_to_kst(rej["rejected_at"]))
                     if rej is not None
@@ -181,12 +191,12 @@ async def get_document(
         v_sql, v_args = render(DETAIL_VERSIONS_SQL, scope=scope, doc_id=doc_id, head=HEAD_CHARS)
         ver_rows = await conn.fetch(v_sql, *v_args)
 
-        show_rej = can_view_rejection(who, doc)
-        rej_map = (
-            await audit.version_rejections(conn, doc_id)
-            if show_rej and any(v["version_status"] == "rejected" for v in ver_rows)
-            else {}
-        )
+        visible_rej = {
+            v["version_id"]
+            for v in ver_rows
+            if v["version_status"] == "rejected" and can_view_version_rejection(who, doc, v)
+        }
+        rej_map = await audit.version_rejections(conn, doc_id) if visible_rej else {}
         job_row = await conn.fetchrow(RESTORE_JOB_SQL, doc_id)
         job_audit = (
             await audit.get_restore_request_audit(conn, job_row["job_id"])
@@ -205,8 +215,7 @@ async def get_document(
             job_row = None
     versions: list[AdminVersionItem] = []
     for v in ver_rows:
-        shown = v["version_status"] == "rejected" and show_rej
-        rej_obj = _rejection(v, rej_map.get(str(v["version_id"])), kept) if shown else None
+        rej_obj = _rejection(v, rej_map.get(str(v["version_id"])), kept) if v["version_id"] in visible_rej else None
         versions.append(
             AdminVersionItem(
                 version_id=v["version_id"],
@@ -241,7 +250,7 @@ async def get_version_diff(
     *,
     today: date | None = None,
 ) -> VersionDiffResponse:
-    """3.3 검수 대기 판 변경점. 연 것은 `doc_view` 한 줄, 막힌 것은 `acl_denied` 만(볼 수 없는 문서 · 판은 시스템 관리자 밖에서 404)."""
+    """3.3 검수 대기 판 변경점. 연 것은 `doc_view` 한 줄, 막힌 것은 `acl_denied` 만(볼 수 없는 문서 · 판은 `review_a` 설정 밖에서 404)."""
     day, trace_id = today or today_kst(), who.trace_id
     scope = manageable_docs(who, review=True)
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
@@ -273,10 +282,12 @@ async def get_version_diff(
             if cand is not None and _is_current_version(doc, cand, day):
                 base = cand
 
+        findings = await conn.fetch(FINDINGS_SQL, version_id)
         conflicts, read = await for_review(conn, who.reader.view, version_id, who.conflict_policy.departments)
 
     base_body = body_of(base["raw_markdown"]) if base is not None else None
     diff = await asyncio.to_thread(diff_markdown, base_body, target_body)
+    findings = await asyncio.to_thread(in_lines, target["raw_markdown"], findings)
 
     fm_owner = target_meta.get("dept_owner")
     fm_allowed = target_meta.get("allowed_depts")
@@ -305,6 +316,7 @@ async def get_version_diff(
         frontmatter=frontmatter,
         hunks=diff.hunks,
         is_coarse=diff.is_coarse,
+        findings=findings,
         conflicts=conflicts,
         trace_id=trace_id,
     )

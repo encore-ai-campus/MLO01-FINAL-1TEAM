@@ -9,10 +9,11 @@ from account_rules import Person, may_touch
 from integration_common import keep_process_dictionary  # noqa: F401 (저절로 도는 fixture)
 from roles_common import add, audits, put, two_apps, uid
 from test_api_account_ends import day, found, people
-from test_api_accounts import HR_MANAGER, MADE, RULES, change, code, only
+from test_api_accounts import GIVEN_BACK, HR_MANAGER, MADE, RULES, change, code, only
 
 from rag_api.audit import later
 from rag_shared.current_version import today_kst
+from rag_shared.policy_settings import DEFAULTS
 
 DOC = "/api/v1/documents/V-LGL-B"
 EACH = {**RULES, "나눔": {"rules": [{"who": {"roles": ["TEAM_LEAD"]}, "roles": ["*"], "actions": ["grant_dept"]}]}}
@@ -105,6 +106,7 @@ def test_what_is_refused_and_why(monkeypatch):
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
             await people(owner, ("company_admin", "company_admin"), ("admin", "admin"))
+            assert (await put(client, "company_admin", "account_permissions", GIVEN_BACK))[0] == 200
             await add(owner, "hr", "dept_manager")
             await add(owner, "mgr", "dept_manager", "FIN", extra=("OPS",))
             for dept in ("NO_SUCH", "OLD_DEPT", "COMMON", "PUBLIC", "ALL_EMP"):
@@ -134,13 +136,13 @@ def test_the_longest_time_is_a_setting_that_holds_at_once(monkeypatch):
     """첫날과 끝날을 모두 셈. 늘 열린 것과 같아지지 않게(25차 40줄)."""
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await people(owner, ("admin", "admin"), ("a", "employee"), ("b", "employee"))
-            assert field(await lend(client, "admin", "a", last=day(366))) == field(await lend(client, "admin", "a", last="9999-12-31")) == (422, "valid_until")
-            assert code(*await lend(client, "admin", "a", last=day(365))) == "ok"
-            assert (await put(client, "admin", "dept_grants", {"max_days": 1}))[0] == 200
-            assert field(await lend(client, "admin", "b", last=day(1))) == (422, "valid_until")
-            assert code(*await lend(client, "admin", "b", last=day(0))) == code(*await lend(client, "admin", "b", last=day(7), valid_from=day(7))) == "ok"
-            assert (await put(client, "admin", "dept_grants", {"max_days": 3661}, 1))[0] == 422
+            await people(owner, ("company_admin", "company_admin"), ("a", "employee"), ("b", "employee"))
+            assert field(await lend(client, "company_admin", "a", last=day(366))) == field(await lend(client, "company_admin", "a", last="9999-12-31")) == (422, "valid_until")
+            assert code(*await lend(client, "company_admin", "a", last=day(365))) == "ok"
+            assert (await put(client, "company_admin", "dept_grants", {"max_days": 1}))[0] == 200
+            assert field(await lend(client, "company_admin", "b", last=day(1))) == (422, "valid_until")
+            assert code(*await lend(client, "company_admin", "b", last=day(0))) == code(*await lend(client, "company_admin", "b", last=day(7), valid_from=day(7))) == "ok"
+            assert (await put(client, "company_admin", "dept_grants", {"max_days": 3661}, 1))[0] == 422
     asyncio.run(run())
 
 
@@ -148,17 +150,17 @@ def test_a_closed_account_only_loses_departments(monkeypatch):
     """안 거두면 되살리는 순간 함께 열림(검토 P3-6). 거둘 것이 없는 꺼진 계정은 거두기만 하는 사람에게 나오지 않음."""
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await people(owner, ("admin", "admin"), ("hr", "dept_manager"), ("lent", "employee"), ("plain", "employee"), ("over", "employee"))
+            await people(owner, ("company_admin", "company_admin"), ("hr", "dept_manager"), ("lent", "employee"), ("plain", "employee"), ("over", "employee"))
             grant_id = (await lend(client, "hr", "lent"))[1]["dept_grants"][0]["grant_id"]
             await owner.execute("INSERT INTO user_dept_grant (user_id, dept_code, valid_from, valid_until) VALUES ($1, 'LGL', $2::date - 9, $2::date - 1)", uid("over"), today_kst())
             await owner.execute("UPDATE user_account SET status = 'inactive' WHERE user_id = ANY($1::uuid[])", [uid(name) for name in ("lent", "plain", "over")])
             assert {name: item["can"] for name, item in (await found(client, "hr", status="INACTIVE")).items()} == {"lent": ["grant_dept"]}
-            assert {name: "grant_dept" in item["can"] for name, item in (await found(client, "admin", status="INACTIVE")).items()} == {"lent": True, "plain": False, "over": False}
+            assert {name: "grant_dept" in item["can"] for name, item in (await found(client, "company_admin", status="INACTIVE")).items()} == {"lent": True, "plain": False, "over": False}
             assert (await lend(client, "hr", "lent", "OPS"))[0] == 404
             status, body = await take_back(client, "hr", "lent", grant_id)
             assert (status, body["status"], body["dept_grants"], body["can"]) == (200, "INACTIVE", [], [])
             await add(owner, "waits", "employee", status="pending")
-            assert (await take_back(client, "admin", "waits", grant_id))[0] == 404
+            assert (await take_back(client, "company_admin", "waits", grant_id))[0] == 404
     asyncio.run(run())
 
 
@@ -193,4 +195,17 @@ def test_requests_at_the_same_time_stand_in_line(monkeypatch):
                 await add(owner, f"up{n}", "employee")
                 raised, lent = await asyncio.gather(change(client, "company_admin", f"up{n}", "ADMIN"), lend(client, "company_admin2", f"up{n}"))
                 assert (code(*raised), code(*lent)) in (("ok", "SYSTEM_ADMIN"), ("HAS_DEPT_GRANTS", "ok"))
+    asyncio.run(run())
+
+
+def test_hold_dept_cannot_be_granted(monkeypatch):
+    async def run():
+        async with two_apps(monkeypatch) as (owner, client, _):
+            await people(owner, ("company_admin", "company_admin"), ("hr", "dept_manager"), ("staff", "employee"))
+            await owner.execute("INSERT INTO department (dept_code, default_name, layer_group) VALUES ('TF_HOLD', '보류함', 'common')")
+            base = DEFAULTS["auto_classify"].model_dump(mode="json")
+            assert (await put(client, "company_admin", "auto_classify", base | {"hold_dept": "TF_HOLD"}))[0] == 200
+            status, body = await lend(client, "hr", "staff", "TF_HOLD")
+            assert (status, body["error"]["code"], body["error"]["detail"]["reason"]) == (409, "CONFLICT", "HOLD_DEPT")
+            assert await owner.fetchval("SELECT count(*) FROM user_dept_grant WHERE user_id = $1", uid("staff")) == 0
     asyncio.run(run())

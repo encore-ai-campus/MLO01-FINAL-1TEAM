@@ -12,7 +12,8 @@ from rag_shared.errors import DB_UNAVAILABLE
 log = logging.getLogger(__name__)
 # 색인이 아니라 우리 SQL · 권한 · 값의 잘못과, 되돌리지 않은 트랜잭션을 이어 쓴 것(25). 폴백으로 가리면 고칠 것이 안 보이므로 그대로 500
 _OUR_FAULT = (asyncpg.PostgresSyntaxError, asyncpg.UndefinedColumnError, asyncpg.UndefinedParameterError, asyncpg.DatatypeMismatchError,
-              asyncpg.InsufficientPrivilegeError, asyncpg.DataError, asyncpg.InvalidTransactionStateError)
+              asyncpg.InsufficientPrivilegeError, asyncpg.DataError, asyncpg.InvalidTransactionStateError,
+              asyncpg.InvalidAuthorizationSpecificationError, asyncpg.InvalidPasswordError)
 
 
 @asynccontextmanager

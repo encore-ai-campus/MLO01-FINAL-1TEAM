@@ -2,7 +2,7 @@
 
 PG 에 붙은 정규 분기(`review_scope`)의 후보 표시 신고 중 인용이 모두 계보 확인 · 열람 가능이고 현행 문서 등급과 인용 판 등급이 모두 내보내기 등급
 (설정 `feedback_policy.golden_export_levels`, 기본 C · D, A 는 규칙 ① 로 늘 뺌)인 것만,
-표시한 순서로 낸다. 문항 ID 는 `GQA-FB-{feedback_id}`(다시 표시해도 같음).
+표시한 순서로 낸다. 질문의 개인정보는 늘 가려서 낸다(DB 의 신고 글은 그대로, 설정 `questions` 와 상관없음). 문항 ID 는 `GQA-FB-{feedback_id}`(다시 표시해도 같음).
 결과를 읽기 전에 같은 트랜잭션에서 이벤트 로그 `golden_export` 한 줄(내보내기 조건만, 결과 행 · 질문 · 답변 없음, 경계 계약 1.3)을 먼저 쓰고
 커밋된 뒤에만 낸다(감사 조회 `audit_log_view` 꼴). DB 가 받지 않으면(증분 20261220_02 전이거나 감사 쓰기 권한 없음) 503 이라 감사 없이 내보내지 않음.
 """
@@ -14,10 +14,12 @@ from rag_api.contracts.feedback_review import GoldenCase, GoldenExportQuery
 from rag_api.feedback import review
 from rag_api.feedback.detail import Caller
 from rag_api.shared.csv_export import write_csv
+from rag_api.shared.question_pii import hidden
 from rag_shared import audit
 from rag_shared.current_version import kst_date_range, kst_range_unconvertible
 from rag_shared.errors import ApiError
 from rag_shared.policy.protection import withheld
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.sql import Sql, render
 
 EXPORT_SQL = """
@@ -34,9 +36,9 @@ def exportable(cited: list, levels: Collection[str]) -> bool:
     return bool(cited) and all(judgment.state == "visible" and set() < set(judgment.levels) <= shared for *_, judgment in cited)  # 등급을 모르면(빈 값) 내보내지 않음
 
 
-def golden_case(row, cited: list) -> GoldenCase:
+def golden_case(row, cited: list, pii: InputPiiPolicy) -> GoldenCase:
     return GoldenCase(
-        id=f"GQA-FB-{row['feedback_id']}", actor_dept=row["dept_code"], pack=row["knowledge_pack"], query=row["query_text"],
+        id=f"GQA-FB-{row['feedback_id']}", actor_dept=row["dept_code"], pack=row["knowledge_pack"], query=hidden(row["query_text"], pii)[0],
         expected_doc_ids=list(dict.fromkeys(cited_row["doc_id"] for _, cited_row, _ in cited)),
         expected_behavior="answer_with_citation" if row["feedback_type"] == "like" else None,
         source_feedback_id=row["feedback_id"])
@@ -74,7 +76,7 @@ async def golden_cases(pool, caller: Caller, query: GoldenExportQuery) -> list[G
     for row in rows:
         cited = review.golden_evidence(review.cited_of(row, judged))
         if exportable(cited, caller.policy.golden_export_levels):
-            cases.append(golden_case(row, cited))
+            cases.append(golden_case(row, cited, caller.pii_policy))
     return cases
 
 

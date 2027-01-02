@@ -5,7 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request
 
 from rag_api.adapters.rest.admin_ontology import _no_store
-from rag_api.adapters.rest.deps import _FEATURE_403, _PRIVATE_NO_STORE_HEADERS, _REASON_400, pii_block, request_features, require_feature
+from rag_api.adapters.rest.deps import _FEATURE_403, _PRIVATE_NO_STORE_HEADERS, _REASON_400, pii_policy, request_features, require_feature
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import PgText, trace_id
 from rag_api.contracts.conflict_candidates import CandidateDecisionResponse, ConflictCandidateListResponse, ConflictCandidateResponse
@@ -37,7 +37,7 @@ _RELATION_404 = "NOT_FOUND: 없는 관계(볼 수 없는 문서의 관계 포함
 
 def keeper_of(request: Request, ctx: AuthContext, feature: Feature) -> Keeper:
     """그 일을 하는 사람과 맡은 부서, 이 요청에 고정한 설정."""
-    return Keeper(request.app.state.pool, request_reader(request, ctx), trace_id(request), client_ip(request), pii_block(request),
+    return Keeper(request.app.state.pool, request_reader(request, ctx), trace_id(request), client_ip(request), pii_policy(request),
                   request_display(request).conflict_policy, request_features(request, ctx).depts(feature))
 
 

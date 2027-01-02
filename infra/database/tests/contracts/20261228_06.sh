@@ -39,8 +39,8 @@ SELECT pg_temp.expect(v, '23514') FROM (VALUES ('null'::jsonb), ('{}'), ('{"enab
 DO $$
 DECLARE
     v_run CONSTANT jsonb := '{"attempts": [{"attempt_no": 0, "query": "question", "strategy": "hybrid", "is_fallback": false, "reason_codes": [], "hits": {}, "ms": {}, "judged": {"lacking": false, "chunks": 10, "pieces": []},
-        "candidates": [{"chunk_id": "DOC-A::v1::c1", "grade": "C", "rrf": 0.01}, {"chunk_id": "DOC-B::v1::c1", "grade": "C", "rrf": 0.02}]}], "evidence": ["DOC-A::v1::c1"], "rewrite": "none", "sentences": null, "llm_error": null, "ms": {},
-        "versions": {"code": null, "prompt": null, "dictionary": null, "embedding": null, "data": null, "policy": {}}}';
+        "candidates": [{"chunk_id": "DOC-A::v1::c001", "grade": "C", "rrf": 0.01}, {"chunk_id": "DOC-B::v1::c001", "grade": "C", "rrf": 0.02}]}], "evidence": ["DOC-A::v1::c001"], "rewrite": "none", "sentences": null, "llm_error": null, "ms": {},
+        "versions": {"code": "0123456789abcdef", "prompt": "fedcba9876543210", "dictionary": null, "embedding": null, "data": null, "policy": {}}}';
     v_picked text[];
     v_want jsonb;
 BEGIN
@@ -54,7 +54,7 @@ BEGIN
     END IF;
     IF (SELECT to_jsonb(t)::text ~ 'DOC-|qa-' FROM public.fn_training_answers() t) THEN RAISE EXCEPTION 'contract 20261228_06: a chunk or an answer is named'; END IF;
     IF (SELECT levels FROM public.fn_training_answers()) IS DISTINCT FROM ARRAY['C', NULL] THEN RAISE EXCEPTION 'contract 20261228_06: the grades then and now, null for a missing document'; END IF;
-    FOR v_picked, v_want IN VALUES (NULL::text[], '[null, null]'::jsonb), ('{}', '[false, false]'), (ARRAY['DOC-B::v1::c1'], '[null, true]'), (ARRAY['GONE::v1::c1'], '[null, null]') LOOP
+    FOR v_picked, v_want IN VALUES (NULL::text[], '[null, null]'::jsonb), ('{}', '[false, false]'), (ARRAY['DOC-B::v1::c001'], '[null, true]'), (ARRAY['GONE::v1::c001'], '[null, null]') LOOP
         UPDATE public.answer_feedback SET useful_chunk_ids = v_picked WHERE query_text = 'new';
         IF (SELECT jsonb_path_query_array(candidates, '$[*].useful') FROM public.fn_training_answers()) IS DISTINCT FROM v_want THEN
             RAISE EXCEPTION 'contract 20261228_06: picked % must teach %', v_picked, v_want;

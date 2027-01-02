@@ -27,11 +27,12 @@ from rag_shared.policy_settings.roles import RolesPolicy
 from rag_shared.sql import Sql, render
 
 FIN, HR_EMP, ADMIN = _ctx(UUID(int=2097), "EMPLOYEE", "FIN"), _ctx(UUID(int=2097), "EMPLOYEE", "HR"), _ctx(UUID(int=2097), "ADMIN", "COMMON")
+HR_ADMIN, CHIEF = _ctx(UUID(int=2097), "ADMIN", "HR"), _ctx(UUID(int=2097), "COMPANY_ADMIN", "COMMON")
 SECRET = ["인사말", "인사문서말", "올라간말", "R-A-IN", "R-A-OUT", "F-UPGRADED", "새말둘", "새말넷", "고친 뜻"]  # 재무 사원이 못 보는 용어 · 문서 · 후보의 글
 
 
 def edit(pool, ctx) -> ontology_admin.Edit:
-    return ontology_admin.Edit(pool, default_reader(ctx), "t", None, DEFAULTS["ontology_policy"], DEFAULTS["input_pii_policy"].block_types, DEFAULTS["request_limits"], DEFAULTS["document_view_permissions"])
+    return ontology_admin.Edit(pool, default_reader(ctx), "t", None, DEFAULTS["ontology_policy"], DEFAULTS["input_pii_policy"], DEFAULTS["request_limits"], DEFAULTS["document_view_permissions"])
 
 
 @asynccontextmanager
@@ -104,8 +105,10 @@ def test_a_term_the_editor_may_not_see_is_not_named_when_the_words_collide():
     async def run():
         async with dictionary() as (owner, pool):
             await owner.execute("UPDATE document SET allowed_depts = ARRAY['HR'] WHERE doc_id = 'R-B'")
-            for who, named in ((reader(HR_EMP, loaded(policies_only), DEFAULTS["roles"]), False), (default_reader(HR_EMP), True), (default_reader(ADMIN), True)):
-                body = ConceptCreateRequest(concept_id="F-MADE", canonical_term="인사문서말", description="뜻", security_level="B", allowed_depts=["HR"])
+            body = ConceptCreateRequest(concept_id="F-MADE", canonical_term="인사문서말", description="뜻", security_level="B", allowed_depts=["HR"])
+            assert await refused(ontology_admin.create_concept(replace(edit(pool, HR_EMP), who=default_reader(ADMIN)), body)) == (422, "allowed_depts")
+            for who, named in ((reader(HR_EMP, loaded(policies_only), DEFAULTS["roles"]), False), (default_reader(HR_EMP), True),
+                               (default_reader(HR_ADMIN), True), (default_reader(CHIEF), True)):
                 with pytest.raises(ApiError) as raised:
                     await ontology_admin.create_concept(replace(edit(pool, HR_EMP), who=who), body)
                 assert raised.value.extra["detail"] == {"reason": "TERM_CONFLICT", "term": "인사문서말"} | ({"concept_id": "F-HR-DOC"} if named else {})
@@ -124,8 +127,10 @@ def test_candidates_the_editor_may_not_see_are_absent_from_the_page_and_the_coun
                     if cursor is None:
                         return found
             names = {task: name for name, task in CANDIDATE_IDS.items()}
-            want = {"FIN": ["출처 없음"], "HR": ["출처 없음", "인사 문서만", "인사 B 값", "인사 문서", "인사말 고침"], "ADMIN": ["출처 없음", "인사 문서만", "인사 B 값", "인사 문서", "인사말 고침"]}
-            for key, ctx in (("FIN", FIN), ("HR", HR_EMP), ("ADMIN", ADMIN)):
+            want = {"FIN": ["출처 없음"], "ADMIN": ["출처 없음"],
+                    "HR": ["출처 없음", "인사 문서만", "인사 B 값", "인사 문서", "인사말 고침"],
+                    "HR_ADMIN": ["출처 없음", "인사 문서만", "인사 B 값", "인사 문서", "인사말 고침"]}
+            for key, ctx in (("FIN", FIN), ("ADMIN", ADMIN), ("HR", HR_EMP), ("HR_ADMIN", HR_ADMIN)):
                 for limit in (1, 2, 50):
                     assert [names[c.task_id] for c in await pages(ctx, limit)] == want[key], (key, limit)
             assert (await pages(FIN, 50))[0].payload.get("values", {}).get("related_doc_ids") == []  # R-B 는 인사팀 문서

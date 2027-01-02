@@ -35,7 +35,8 @@ SELECT ka.assertion_id, ka.relation_type, ka.subject_key, ka.object_key, ka.sour
        ka.approved_at, ka.created_at, s.title AS subject_title, coalesce(NOT {subject_open}, false) AS subject_restricted,
        o.title AS object_title, coalesce(NOT {object_open}, false) AS object_restricted,
        {is_current} AS is_current,
-       src.current_version_id IS NOT NULL AND {source_usable} AND coalesce({object_usable}, true) AS usable,
+       src.current_version_id IS NOT NULL AND {source_usable} AND coalesce({subject_usable}, true) AND coalesce({object_usable}, true)
+           AND (ka.relation_type <> 'conflictsWith' OR o.current_version_id IS NOT NULL) AS usable,
        (SELECT m.assertion_id FROM knowledge_assertion m
         WHERE {pair_row} AND {mate_row} AND m.subject_key = ka.object_key AND m.object_key = ka.subject_key AND m.status = ka.status AND m.approved_at IS NOT DISTINCT FROM ka.approved_at) AS mate_id
 FROM knowledge_assertion ka
@@ -61,7 +62,7 @@ LOCK_ROWS_SQL = "SELECT FROM knowledge_assertion WHERE assertion_id = ANY($1::uu
 async def _relations(conn, keeper: Keeper, filters: Sql, tail: Sql = Sql("")) -> list[dict]:
     view = keeper.who.view
     sql, args = render(RELATIONS_SQL, is_current=Sql(_CURRENT), pair_row=pair_row_sql("ka"), mate_row=pair_row_sql("m"), visible=docs_sql(keeper.who), subject_open=view_sql(view, "s"), object_open=view_sql(view, "o"),
-                       source_usable=derivable_sql("src"), object_usable=derivable_sql("o"), filters=Sql(" AND ") + filters, tail=tail)
+                       source_usable=derivable_sql("src"), subject_usable=derivable_sql("s"), object_usable=derivable_sql("o"), filters=Sql(" AND ") + filters, tail=tail)
     return [dict(row) for row in await conn.fetch(sql, *args)]
 
 

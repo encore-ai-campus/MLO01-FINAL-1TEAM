@@ -136,10 +136,36 @@ jobs:
           FIRST_ADMIN_CI: ${{ needs.changes.outputs.first_admin }}
         run: |
           case "$FIRST_ADMIN_CI" in
-            required|absent|unrelated|waiting-for-local) ;;
+            required|absent|unrelated) ;;
             *) echo '::error::Missing first administrator scope'; exit 1 ;;
           esac
-          bash infra/database/tests/rehearse-versioned.sh
+          set -euo pipefail
+          if [[ "$FIRST_ADMIN_CI" != required ]]; then
+            bash infra/database/tests/rehearse-versioned.sh
+            exit 0
+          fi
+          # Keep the existing disposable worker. Capture only its scenario markers.
+          completed=$(mktemp)
+          trap 'rm -f -- "$completed"' EXIT
+          expected=(full delivery expired rollback existing locked lifecycle demo personnel)
+          if [[ -f infra/rehearsal/first_admin/exercise_reviewed.py ||
+                -f infra/database/proposals/local-auth/reviewed-enrollment.sql ||
+                -f apps/rag_api/auth/reviewed_enrollment.py ]]; then
+            # Require both the inner PG assertions and the outer disposable runner.
+            expected+=(reviewed reviewed-proof)
+          fi
+          if [[ -f infra/rehearsal/first_admin/exercise_end_date.py ]]; then
+            expected+=(end_date)
+          fi
+          bash infra/database/tests/rehearse-versioned.sh |
+            awk -v out="$completed" '
+              {print}
+              /^PASS first administrator: / {print $4 > out}
+              /^PASS isolated history, single bootstrap, single consumption, activation audit, last admin$/ {
+                print "reviewed-proof" > out
+              }'
+          diff -u <(printf '%s\n' "${expected[@]}" | sort) \
+                  <(sort "$completed")
 
   backend:
     name: 'v2.1 integration PR #${{ matrix.backend.pr }}'
@@ -225,6 +251,7 @@ jobs:
       - name: Report required database check
         env:
           SCOPE: ${{ needs.changes.outputs.suite }}
+          ADMIN: ${{ needs.changes.outputs.first_admin }}
           CLASSIFICATION: ${{ needs.changes.result }}
           VALIDATION: ${{ needs.validate.result }}
           REHEARSAL: ${{ needs.rehearse.result }}
@@ -238,6 +265,11 @@ jobs:
             echo '::error::Database change scope or migration plan could not be verified.'
             exit 1
           fi
+          case "$ADMIN" in
+            absent|unrelated) ;;
+            required) [[ "$MIGRATIONS" == success && "$SCOPE" != none ]] || exit 1 ;;
+            *) echo '::error::First administrator checks unavailable or incomplete.'; exit 1 ;;
+          esac
           case "$SCOPE:$VALIDATION:$REHEARSAL:$MIGRATIONS:$BACKEND" in
             full:success:success:success:success) echo 'Full database checks passed.' ;;
             versioned:success:skipped:success:skipped)

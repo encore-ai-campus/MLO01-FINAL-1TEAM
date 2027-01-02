@@ -34,7 +34,7 @@ async def references_of(pool, version: tuple[str, UUID], today: date, timeout_ms
     found: dict[str, LawReference] = {}
     for row in await attempt(_rows(pool, version, today, timeout_ms), "법령 관계를 못 읽어 원문만 냄", "graph") or ():
         law = found.setdefault(row["law"], LawReference(law_id=row["law"].removeprefix(DOC_CODE), title=row["title"], articles=[]))
-        if article := row["code"].partition("#")[2]:
+        if article := (row["code"] or "").partition("#")[2]:
             law.articles.append(article)
     for law in found.values():
         law.articles.sort(key=_in_order)

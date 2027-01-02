@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 import asyncpg
 import pytest
-from integration_common import MIGRATIONS
+from integration_common import MIGRATIONS, intake_basis
 from job_logs import job_logs
 from storage_fakes import prepare_folder
 from test_api_rate_limits import FIN, HR, isolated_db, role_pool
@@ -103,8 +103,9 @@ async def _publish(c: Company, pool, task, cfg: Config, index: int) -> None:
     """새 판을 올려 처리함."""
     data = doc(DOC, title="출장비 정산 기준", start=f"{2030 + index}-01-01", body=f"## 제1조 (기준)\n옮긴 뒤 자료 {index}\n").encode()
     j = Job(str(uuid4()), str(FIN), DOC, None, None, hashlib.sha256(data).hexdigest(), str(uuid4()), trace_id="adm-move")
+    basis = await intake_basis(pool, j.uploader, DOC)
     async with PgIntake(pool).upload_session(j.job_id) as session:
-        await session.reserve(j.job_id, DOC, uploader=j.uploader, new_doc=False, trace_id=j.trace_id, reservation=Reservation(j.intake_id, "official_policy", []))
+        await session.reserve(j.job_id, DOC, uploader=j.uploader, new_doc=False, trace_id=j.trace_id, reservation=Reservation(j.intake_id, "official_policy", [], **basis))
         await session.prepare_put(j.job_id, j.sha256, len(data))
         ref = build_original_store(cfg).put_version(DOC, UploadReservation(j.intake_id, j.uploader, len(data), j.sha256), data, j.sha256)
         j.object_uri, j.object_version = ref.uri, ref.version_id

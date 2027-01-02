@@ -1,6 +1,6 @@
 """문서 관리 API 공용 SQL · 문서 읽기 · 검증 헬퍼(documents_admin.md §2~§7). 권한은 `access`, 응답 만들기는 `view`.
 
-문서 · 청크를 읽는 모든 문서 관리 SQL 상수 12종은 이 모듈에만 위치하며,
+문서 · 청크를 읽는 모든 문서 관리 SQL 상수는 이 모듈과 `rag_shared.version_lookup`(접수 앱과 함께 쓰는 둘)에만 위치하며,
 READS_DOCS 대상 SQL 은 모두 `{scope}`(회사 규칙으로 보이는 문서, `manageable_docs`)를 강제합니다.
 """
 from collections.abc import Mapping, Sequence
@@ -11,11 +11,10 @@ from rag_api.contracts.common import ApiError
 from rag_api.documents.admin.access import VIA_REVIEW, Access, manageable_docs, via_of
 from rag_api.documents.service import HEAD_CHARS
 from rag_shared.current_version import KST
-from rag_shared.policy.document_view import not_view_sql
 from rag_shared.policy.permission import Action, decide
-from rag_shared.policy.protection import denial_reason
 from rag_shared.source_check import SECURITY_LEVELS, _grade_fits_depts
 from rag_shared.sql import Sql, render
+from rag_shared.version_lookup import DIFF_VERSION_SQL, GET_DOC_SQL, review_version_changed as _review_version_changed, unseen_reason  # noqa: F401  문서 관리는 여기서 가져감
 from rag_shared.workflow_policy import REVIEW_REASONS
 
 _CLASSIFY_REASONS = REVIEW_REASONS
@@ -41,15 +40,6 @@ FROM document_version v
 JOIN document d ON d.doc_id = v.doc_id
 WHERE {scope} AND d.doc_id = ANY({doc_ids}::text[])
 ORDER BY public.fn_parse_doc_version_key(v.doc_version) DESC, v.created_at DESC
-"""
-
-# last_published_version_id: 지금 게시 중이거나 마지막으로 게시된 판, 현행이 아닌 동안 열람 값이 넓어졌으면 NULL(DB 트리거만 씀). 칸이 없는 DB(증분 20261226_03 전)에서도 NULL 로 읽힘
-GET_DOC_SQL = """
-SELECT (to_jsonb(d) ->> 'last_published_version_id')::uuid AS last_published_version_id, d.doc_id, d.title, d.doc_type, d.dept_owner, d.security_level, d.allowed_depts,
-       d.is_discoverable, d.review_reason, d.is_admin_review_needed, d.last_verified_at,
-       d.current_version_id, d.is_abandoned, d.abandoned_at, d.updated_at, d.replaced_by_doc_id
-FROM document d
-WHERE {scope} AND d.doc_id = {doc_id}
 """
 
 LOCK_DOC_SQL = GET_DOC_SQL + "FOR UPDATE\n"
@@ -94,15 +84,6 @@ SELECT t.task_id, t.created_at, t.reason, d.doc_id, d.title, d.doc_type, d.dept_
 FROM review_task t
 JOIN document d ON t.target_type = 'document' AND t.target_id = d.doc_id
 WHERE {scope} AND t.status = 'pending' AND t.task_type = 'quarterly_overdue'
-"""
-
-DIFF_VERSION_SQL = """
-SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
-       v.effective_to, v.created_at, v.uploaded_by, v.content_hash, v.source_format, v.pii_purged_at, v.raw_markdown, left(v.raw_markdown, {head}) AS head,
-       (SELECT i.via FROM document_intake i WHERE i.intake_id = v.source_intake_id) AS via
-FROM document_version v
-JOIN document d ON d.doc_id = v.doc_id
-WHERE {scope} AND d.doc_id = {doc_id} AND v.version_id = {version_id}
 """
 
 RESTORE_JOB_SQL = """
@@ -206,15 +187,6 @@ def _conflict(reason: str, message: str, **detail: Any) -> ApiError:
     return ApiError(409, "CONFLICT", message, {"detail": {"reason": reason, **detail}})
 
 
-def _review_version_changed(version_status: str) -> ApiError:
-    return ApiError(
-        409,
-        "REVIEW_VERSION_CHANGED",
-        "검수 대기 상태가 바뀐 판입니다.",
-        {"detail": {"version_status": version_status}},
-    )
-
-
 def _escape_like(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
@@ -227,14 +199,6 @@ def _validate_grade_depts(level: Any, allowed_depts: Any) -> tuple[str | None, l
         return "allowed_depts", None
     deduped = list(dict.fromkeys(allowed_depts))
     return (None, deduped) if _grade_fits_depts(level, deduped) else ("allowed_depts", None)
-
-
-async def unseen_reason(conn, who: Access, doc_id: str) -> str | None:
-    """그 번호로 관리할 문서를 찾지 못했을 때: 볼 수 없는 문서면 감사의 까닭(소관이 아니어도), 소관이 아니거나 없는 문서면 None.
-    셋의 조회 횟수가 같도록 까닭과 상관없이 한 번 읽음."""
-    sql, args = render(GET_DOC_SQL, scope=not_view_sql(who.reader.view), doc_id=doc_id)
-    unseen = await conn.fetchrow(sql, *args)
-    return None if unseen is None else denial_reason(unseen["security_level"])
 
 
 async def _fetch_doc_and_versions(conn, doc_id: str, scope: Sql, *, lock: bool = False):

@@ -12,7 +12,7 @@ from rag_api.adapters.rest.deps import (
     _PRIVATE_NO_STORE,
     _PRIVATE_NO_STORE_HEADERS,
     _REASON_400,
-    pii_block,
+    pii_policy,
     require_action,
     review_cycle,
 )
@@ -113,13 +113,13 @@ async def admin_get_version_diff(request: Request, response: Response, doc_id: D
                      400: _REASON_400, 401: None, 403: _DOC_REVIEW_403,
                      404: "NOT_FOUND: 없는 문서·판, 검수 범위 밖 문서 또는 볼 수 없는 문서",
                      409: "REVIEW_VERSION_CHANGED: 대상 판이 이미 검수 대기가 아님 · CONFLICT: 진행 중인 복원 작업 상태 경합(RESTORE_RACE) · 내용이 다른 복원 작업 진행 중(RESTORE_IN_PROGRESS, detail.job_id) · 문서 열람 범위가 대기 판보다 넓음(APPROVAL_ACL_CONFLICT)",
-                     413: None, 422: None, 500: None, 503: None,
+                     413: None, 422: "VALIDATION_FAILED: 요청 값 오류 · 급여가 걸린 판인데 사유가 없음(error.field=reason)", 500: None, 503: None,
                  }),
              })
 async def admin_approve_version(request: Request, response: Response, doc_id: DocIdPath, version_id: UUID,
                                 who: DocReader, body: OptionalReasonRequest | None = None) -> RestoreJobAcceptedResponse:
     result = await documents_admin.approve_version(request.app.state.pool, doc_id, version_id,
-                                                   body or OptionalReasonRequest(), who, pii_block=pii_block(request))
+                                                   body or OptionalReasonRequest(), who, pii_policy=pii_policy(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -137,7 +137,7 @@ async def admin_approve_version(request: Request, response: Response, doc_id: Do
 async def admin_reject_version(request: Request, response: Response, doc_id: DocIdPath, version_id: UUID,
                                body: RejectVersionRequest, who: DocReader) -> AdminDocumentResponse:
     s = request.app.state
-    result = await documents_admin.reject_version(s.pool, doc_id, version_id, body, who, review_cycle(request), pii_block=pii_block(request))
+    result = await documents_admin.reject_version(s.pool, doc_id, version_id, body, who, review_cycle(request), pii_policy=pii_policy(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -155,7 +155,7 @@ async def admin_reject_version(request: Request, response: Response, doc_id: Doc
 async def admin_abandon_document(request: Request, response: Response, doc_id: DocIdPath,
                                  who: Annotated[Access, Depends(require_action(Action.ABANDON))], body: OptionalReasonRequest | None = None) -> AdminDocumentResponse:
     s = request.app.state
-    result = await documents_admin.abandon_document(s.pool, doc_id, body or OptionalReasonRequest(), who, review_cycle(request), pii_block=pii_block(request))
+    result = await documents_admin.abandon_document(s.pool, doc_id, body or OptionalReasonRequest(), who, review_cycle(request), pii_policy=pii_policy(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -173,7 +173,7 @@ async def admin_abandon_document(request: Request, response: Response, doc_id: D
 async def admin_unpublish_document(request: Request, response: Response, doc_id: DocIdPath,
                                    body: UnpublishRequest, who: Annotated[Access, Depends(require_action(Action.UNPUBLISH))]) -> AdminDocumentResponse:
     s = request.app.state
-    result = await documents_admin.unpublish_document(s.pool, doc_id, body, who, review_cycle(request), pii_block=pii_block(request))
+    result = await documents_admin.unpublish_document(s.pool, doc_id, body, who, review_cycle(request), pii_policy=pii_policy(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -191,7 +191,7 @@ async def admin_unpublish_document(request: Request, response: Response, doc_id:
 async def admin_extend_document(request: Request, response: Response, doc_id: DocIdPath,
                                 body: ExtendRequest, who: Annotated[Access, Depends(require_action(Action.EXTEND))]) -> AdminDocumentResponse:
     s = request.app.state
-    result = await documents_admin.extend_document(s.pool, doc_id, body, who, review_cycle(request), pii_block=pii_block(request))
+    result = await documents_admin.extend_document(s.pool, doc_id, body, who, review_cycle(request), pii_policy=pii_policy(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -209,7 +209,7 @@ async def admin_extend_document(request: Request, response: Response, doc_id: Do
 async def admin_expire_document(request: Request, response: Response, doc_id: DocIdPath,
                                 who: Annotated[Access, Depends(require_action(Action.EXPIRE))], body: OptionalReasonRequest | None = None) -> AdminDocumentResponse:
     s = request.app.state
-    result = await documents_admin.expire_document(s.pool, doc_id, body or OptionalReasonRequest(), who, review_cycle(request), pii_block=pii_block(request))
+    result = await documents_admin.expire_document(s.pool, doc_id, body or OptionalReasonRequest(), who, review_cycle(request), pii_policy=pii_policy(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -244,7 +244,7 @@ async def admin_verify_document(request: Request, response: Response, doc_id: Do
              })
 async def admin_rollback_version(request: Request, response: Response, doc_id: DocIdPath,
                                  body: RollbackVersionRequest, who: Annotated[Access, Depends(require_action(Action.ROLLBACK))]) -> RestoreJobAcceptedResponse:
-    result = await documents_admin.rollback_version(request.app.state.pool, doc_id, body, who, pii_block=pii_block(request))
+    result = await documents_admin.rollback_version(request.app.state.pool, doc_id, body, who, pii_policy=pii_policy(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -261,7 +261,7 @@ async def admin_rollback_version(request: Request, response: Response, doc_id: D
              })
 async def admin_reactivate_version(request: Request, response: Response, doc_id: DocIdPath,
                                    body: ReactivateVersionRequest, who: Annotated[Access, Depends(require_action(Action.REACTIVATE))]) -> RestoreJobAcceptedResponse:
-    result = await documents_admin.reactivate_version(request.app.state.pool, doc_id, body, who, pii_block=pii_block(request))
+    result = await documents_admin.reactivate_version(request.app.state.pool, doc_id, body, who, pii_policy=pii_policy(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -278,7 +278,7 @@ async def admin_reactivate_version(request: Request, response: Response, doc_id:
 async def admin_update_acl(request: Request, response: Response, doc_id: DocIdPath,
                            body: AclUpdateRequest, who: Annotated[Access, Depends(require_action(Action.UPDATE_ACL, Action.CHANGE_OWNER))]) -> AdminDocumentAclResponse:
     s = request.app.state
-    result = await documents_admin.update_acl(s.pool, doc_id, body, who, review_cycle(request), pii_block=pii_block(request))
+    result = await documents_admin.update_acl(s.pool, doc_id, body, who, review_cycle(request), pii_policy=pii_policy(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -296,7 +296,7 @@ async def admin_update_acl(request: Request, response: Response, doc_id: DocIdPa
 async def admin_rollback_acl(request: Request, response: Response, doc_id: DocIdPath,
                              body: AclRollbackRequest, who: Annotated[Access, Depends(require_action(Action.UPDATE_ACL, Action.CHANGE_OWNER))]) -> AdminDocumentAclResponse:
     s = request.app.state
-    result = await documents_admin.rollback_acl(s.pool, doc_id, body, who, review_cycle(request), pii_block=pii_block(request))
+    result = await documents_admin.rollback_acl(s.pool, doc_id, body, who, review_cycle(request), pii_policy=pii_policy(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 

@@ -12,7 +12,8 @@ from test_jobs_knowledge import night, pending
 from rag_pipeline.original_reconcile import reconcile_originals
 
 __all__ = ["batch", "job_logs", "tokenizer"]
-PAY = "\n## 제4조 (급여)\n| 직급 | 연봉 |\n|---|---|\n| 과장 | 52,000,000원 |\n"
+SCALE = "\n## 제4조 (급여)\n| 직급 | 연봉 |\n|---|---|\n| 과장 | 52,000,000원 |\n"
+PAY = SCALE.replace("직급", "성명").replace("과장", "홍길동")
 WAITING = "SELECT review_reason, (SELECT count(*) FROM review_task t WHERE t.task_type = 'doc_classify' AND t.status = 'pending' AND t.target_id = v.version_id::text) AS tasks FROM document d JOIN document_version v USING (doc_id) WHERE d.doc_id = $1 AND v.version_status = 'pending_review'"
 
 

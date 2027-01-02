@@ -10,8 +10,8 @@ from dataclasses import dataclass, field
 from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, validate_age_graph_name, validate_graph_backend
 from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256
 from rag_shared.internal_http import https_origin, normalize_internal_token
-from rag_shared.llm_config import LLMConfig, check_counts, env_values
-from rag_shared.llm_options import is_loopback, origin
+from rag_shared.env_config import check_counts, env_values, health_urls, is_loopback, origin
+from rag_shared.llm_config import LLMConfig
 
 
 DEFAULT_LAW_EF_SEARCH = 200
@@ -21,6 +21,7 @@ DEFAULT_LAW_EF_SEARCH = 200
 class Config(LLMConfig):  # LLM 의 필드와 검사는 LLMConfig
     database_url: str = field(repr=False)  # 비밀번호가 들 수 있어 로그에 안 나오게
     embed_base_url: str = "http://localhost:11434/v1"
+    embed_health_urls: str = ""  # 임베딩을 돌리는 엔진의 상태 주소(쉼표로 여럿, vLLM 은 `/health`). 비우면 `<embed_base_url>/models`
     embed_model: str = "nlpai-lab/KURE-v3"
     embed_api_key: str = field(default="unused", repr=False)
     embed_timeout_s: float = 0.5
@@ -61,6 +62,7 @@ class Config(LLMConfig):  # LLM 의 필드와 검사는 LLMConfig
         self.pipe_sync_enabled()
         if self.vector_channel_enabled:
             origin(self.embed_base_url, env_name="EMBED_BASE_URL")
+            _ = self.embed_health
         super().__post_init__()
         if isinstance(self.qa_rewrite_timeout_s, bool) or not (
             math.isfinite(self.qa_rewrite_timeout_s) and 0 < self.qa_rewrite_timeout_s <= self.llm_timeout_s
@@ -73,6 +75,10 @@ class Config(LLMConfig):  # LLM 의 필드와 검사는 LLMConfig
         check_counts(self, ("embed_max_tokens", "law_ef_search", "graph_max_visited", "graph_max_edges", "graph_frontier_limit", "graph_timeout_ms"))
         validate_graph_backend(self.graph_backend)
         validate_age_graph_name(self.age_graph_name)
+
+    @property
+    def embed_health(self) -> tuple[str, ...]:
+        return health_urls(self.embed_health_urls, f"{self.embed_base_url.rstrip('/')}/models", env_name="EMBED_HEALTH_URLS")
 
     @property
     def embed_is_local(self) -> bool:

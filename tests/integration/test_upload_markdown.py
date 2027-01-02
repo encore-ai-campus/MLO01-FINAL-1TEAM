@@ -41,9 +41,9 @@ def on_site(tokenizer):
     return run
 
 
-async def converted(s, name="pdf", actor="fin", **form):
+async def converted(s, name="pdf", actor="fin", data=None, **form):
     """검수 대기로 들어간 (문서 ID, 판)."""
-    job = await s.accepted(f"규정.{name}", FILES[name], actor, **form)
+    job = await s.accepted(f"규정.{name}", FILES[name] if data is None else data, actor, **form)
     await s.run()
     return job["doc_id"], await s.version(job["doc_id"])
 
@@ -85,14 +85,14 @@ def test_a_rejected_new_document_is_fixed_and_comes_back_as_an_answer(on_site, n
         assert FIRST in body and SECOND in body
 
         await reject(s, doc_id, first)
-        again = await markdown(s, doc_id, first)  # 반려된 뒤에도 받을 수 있음
-        assert (again.status_code, again.text) == (200, got.text)
+        again = await markdown(s, doc_id, first)  # 반려된 뒤에도 받을 수 있음. 걸린 연락처만 `●`
+        assert again.status_code == 200 and len(again.text) == len(got.text) and "5678" in got.text and "5678" not in again.text
+        assert {now for was, now in zip(got.text, again.text) if was != now} == {"●"}
         res = await s.upload("고침.md", again.text.replace(SECOND, FIXED).encode(), mode="new_version", doc_id=doc_id)
         assert (res.status_code, res.json().get("warnings")) == (202, []), res.text
         await s.run()
         second = await s.version(doc_id)
-        assert (second["doc_version"], second["version_status"], second["source_format"], second["convert_warnings"]) == (
-            "v1.1", "pending_review", "md", ["WARN:CONVERT_PII_PHONE_NUMBER:1"])  # 받은 글에 남은 연락처를 그대로 알림
+        assert (second["doc_version"], second["version_status"], second["source_format"], second["convert_warnings"]) == ("v1.1", "pending_review", "md", [])
         assert (second["effective_from"], second["effective_to"], second["source_org"], second["source_url"]) == (
             first["effective_from"], first["effective_to"], first["source_org"], first["source_url"])
         await approve(s, doc_id, second)
@@ -156,6 +156,7 @@ def test_only_the_uploader_and_reviewers_who_may_read_it_now(on_site):
         s.contexts["emp"] = s.contexts["emp"].model_copy(update={"dept_code": "HR"})
         assert (await markdown(s, doc_id, version, "emp")).status_code == 404
         # 소속 밖 A급: 관리자도
+        s.contexts["admin"] = s.contexts["admin"].model_copy(update={"dept_code": "HR"})
         await s.owner.execute("UPDATE document SET security_level = 'A' WHERE doc_id = $1", doc_id)
         assert [(await markdown(s, doc_id, version, who)).status_code for who in ("admin", "fin", "emp")] == [404, 200, 404]
         denied = (await audited(s, "acl_denied"))[1:]

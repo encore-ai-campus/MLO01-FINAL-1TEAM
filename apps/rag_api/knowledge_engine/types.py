@@ -1,4 +1,5 @@
 """knowledge_engine 안쪽 형. 밖에 내보내는 계약(Pydantic)은 `contracts/` 가 따로 둡니다."""
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Literal, NamedTuple
@@ -29,6 +30,7 @@ class RetrievalQuery:
     law_text: str | None = None  # None 이면 text 와 동일. 멀티턴 rule_rewrite 폴백 시 법령만 원 질문 유지
     question_text: str | None = None  # text 에 앞 대화가 섞였을 때의 이번 질문. None 이면 섞이지 않음
     ranker: Ranker | None = None  # 후보의 차례를 정하는 모델. 답변만 넘김: 검색 화면은 견줘 본 적이 없어 늘 규칙
+    on_embed: Callable[[str], None] | None = None  # 원격 임베딩 전송 기록 콜백(검색 실패 시에도 감사 누락 방지)
 
 
 @dataclass(frozen=True)
@@ -87,6 +89,7 @@ class Trace:
     vector_hits: int
     graph_hits: int = 0
     ms: dict[str, int] = field(default_factory=dict, compare=False)  # 구간마다 걸린 시간. `vector` 는 임베딩을 기다린 시간을 넣은 값
+    embedding: list[str] = field(default_factory=list, compare=False)  # 원격 임베딩에 보낸 것(`embed_egress.SENT`). 임베딩을 부를 때마다 하나
 
 
 @dataclass(frozen=True)
@@ -126,6 +129,22 @@ class DiscoverHint:
     title: str
     dept_name: str  # departments.default_name. 응답의 표시 이름은 부르는 쪽이 활성 팩 라벨로(약속서 00 5절)
     dept_owner: str
+
+
+@dataclass(frozen=True)
+class GraphQuery:
+    """협업 그래프 조회 한 번(`procedure_graph`)."""
+    doc_ids: Sequence[str]
+    gate: Gate = field(kw_only=True)
+    hops: int = field(kw_only=True)
+
+
+@dataclass(frozen=True)
+class GraphSeed:
+    """그래프 채널(`_graph`)의 씨앗 · 질의 · 홉 수."""
+    doc_ids: Sequence[str]
+    query: str
+    hops: int
 
 
 @dataclass(frozen=True)

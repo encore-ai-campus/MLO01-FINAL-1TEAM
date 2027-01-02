@@ -1,12 +1,13 @@
 """AI 답변 `qa.answer`(qa.md, 약속서 03B, qa 계획 3.1~3.6).
 
-요청 확인 → 질문 판별 → 고정 계획(retrieve 1회 + 완화 재검색 1회) → 근거 부족 판정(R3) → 근거 선택(R1)
+요청 확인 → 질문의 개인정보 가리기(회사가 켰을 때) → 질문 판별 → 고정 계획(retrieve 1회 + 완화 재검색 1회) → 근거 부족 판정(R3) → 근거 선택(R1)
 → LLM(슬롯, 구조화 출력, R2 병기 지시. 넘기지 않은 근거를 인용하면 한 번 더) → 인용 검증 → 조립(배지·머리말·안내·충돌 카드)
 LLM 으로 보내기 직전마다, 그리고 내보내기 직전에 이 사람이 근거를 지금도 볼 수 있는지 다시 봄(25차 61줄이 승인한 설계).
 LLM 이 없거나(LLM_BASE_URL 빈 값) 실패하면 근거 상위 청크를 그대로 내는 대체 응답(fallback_excerpts)입니다.
 """
 import dataclasses
 import logging
+import os
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import date
@@ -17,7 +18,8 @@ from rag_api.contracts.qa import (Answered, ConflictClause, ConversationTurn, Ev
                                   InsufficientEvidence, QARequest, ScheduledNotice, Sentence)
 from rag_api.knowledge_engine import conflict_priority, ranking, term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
-from rag_api.knowledge_engine.types import RetrievalQuery, RetrievalResult, RetrievedChunk
+from rag_api.knowledge_engine.types import GraphQuery, RetrievalQuery, RetrievalResult, RetrievedChunk
+from rag_api.qa.cited_values import ground
 from rag_api.qa.evidence import Judged, Question, check_documents, judge
 from rag_api.qa.generate import generate
 from rag_api.qa.prompt import (MULTITURN_SYSTEM_APPENDIX, PRIMARY, SECONDARY, SECTION, SYSTEM_PROMPT,
@@ -29,6 +31,7 @@ from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
 from rag_api.shared.access_audit import audit_later, denial_detail
 from rag_api.shared.clauses import clause_label
+from rag_api.shared.question_pii import without_pii
 from rag_shared import metrics
 from rag_shared.current_version import today_kst
 from rag_shared.llm import LLMClient, LLMFailed
@@ -39,6 +42,7 @@ from rag_shared.policy_settings.answer_evidence import AnswerEvidence
 from rag_shared.policy_settings.answer_texts import AnswerTexts
 from rag_shared.policy_settings.document_conflicts import DEFAULT_DOCUMENT_CONFLICTS, DocumentConflicts
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.policy_settings.search_tuning import SearchTuning
 from rag_shared.tokenize import tokenize_ko
@@ -57,7 +61,7 @@ class QASettings:
     """답변 하나가 쓰는 회사 설정: 요청에 고정한 스냅샷의 값."""
     departments: dict[str, str]  # 부서 코드 → 표시 이름
     qa_departments: QADepartments
-    pii_block: Collection[str]  # `input_pii_policy.block_types`
+    pii_policy: InputPiiPolicy
     max_question_chars: int  # `request_limits.qa_question_max_chars`. 다시 쓴 질문도 이 길이까지
     history: QaHistoryPolicy
     review_cycle: DocumentReviewCycle  # `unverified` 배지
@@ -70,14 +74,16 @@ class QASettings:
 
 async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, settings: QASettings, req: QARequest,
                  who: Reader, trace_id: str, today: date | None = None, *,
-                 pool, ip: str | None, purpose: Literal["qa", "evaluation"] = "qa", trail: AnswerTrail | None = None) -> Answered | InsufficientEvidence | FallbackExcerpts:
+                 trail: AnswerTrail, purpose: Literal["qa", "evaluation"] = "qa") -> Answered | InsufficientEvidence | FallbackExcerpts:
     """ACTIVE 확인은 라우트의 의존성이 함(auth.require_active). `llm` 이 None 이면(LLM_BASE_URL 빈 값) LLM 을 부르지
-    않고 대체 응답(LLM_UNAVAILABLE). `pool`·`ip` 는 감사 로그 ACL_DENIED 를 쓰는 데만이고 기본값이 없는 키워드 인수:
-    부르는 쪽이 빠뜨려 감사가 조용히 빠지지 않게(재검토 N1). `pool=None` 이면 감사를 남기지 않음(평가 스크립트: 개발 DB 에
-    감사 로그를 쓰지 않게, 검토 K2)를 부르는 쪽이 명시적으로 고름. `trail`(답변 기록)에는 지나온 값을 넣기만 하고 읽지 않음."""
-    ctx, trail, texts = who.ctx, trail or AnswerTrail(), settings.texts
+    않고 대체 응답(LLM_UNAVAILABLE). `trail`(답변 기록)에는 지나온 값을 넣기만 하고 읽지 않음. 볼 수 없는 문서를 고른
+    거부 감사도 `trail.denied` 에 모으기만 하고 쓰는 것은 부르는 쪽(`run_qa`)이라, 빠뜨리지 않게 기본값이 없음(재검토 N1).
+    평가 스크립트는 쓰지 않음(개발 DB 에 감사 로그를 남기지 않게, 검토 K2)."""
+    ctx, texts = who.ctx, settings.texts
     today = today or today_kst()  # 현행 판 조건·배지가 같은 "오늘"을 씀(요청마다 한 번)
     cfg = engine.cfg
+    original = " ".join(req.question.split())  # 가리기 전의 글: 추천 질문인지 견주는 데만
+    req = req.model_copy(update={"question": without_pii(req.question, settings.pii_policy, trace_id)})
     orig_analysis = analyze(req.question, rules, settings.qa_departments.name_parts)
     analysis = orig_analysis
     search_query = req.question
@@ -107,7 +113,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
                                     suggested_questions=settings.qa_departments.ojt_questions.get(ctx.dept_code or "", []),
                                     related_laws=laws, status=status, trace_id=trace_id)
 
-    suggested = req.from_ojt or settings.qa_departments.suggests(ctx.dept_code, orig_analysis.text)  # 화면이 알리지 않아도 A급을 뺌(22차 4-1)
+    suggested = req.from_ojt or settings.qa_departments.suggests(ctx.dept_code, original)  # 화면이 알리지 않아도 A급을 뺌(22차 4-1)
     gate = Gate.DERIVE if suggested else Gate.READ
     visible_now = await engine.watch(who, today=today, gate=gate)
     doc_ids: tuple[str, ...] = ()
@@ -116,11 +122,11 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         denied = [d for d in dict.fromkeys(req.doc_ids) if d not in visible]
         # 뺀 문서 중 현행·활성 팩인데 볼 수 없는 문서만 감사 로그 ACL_DENIED 한 줄씩(없는 ID·옛 문서는 거짓 기록이라 안 남김).
         # from_ojt 로 빠진 A급은 권한 거부가 아니므로 hidden_doc_ids(실제 거부만)에 들지 않아 acl_denied 를 남기지 않음.
-        # 원문 보기 거부와 같은 모양(via qa_doc_ids). 응답에는 알리지 않음. 원문 보기와 같이 응답 경로 밖에서 씀(audit_later):
-        # 근거 부족으로 LLM 없이 끝나는 응답이 감사 INSERT 를 기다리면 그 시간으로 볼 수 없는 문서가 있는지 드러남. 쓰지 못해도 답변은 그대로
-        hidden = await engine.hidden_doc_ids(denied, who, today=today) if denied and pool is not None else {}
+        # 원문 보기 거부와 같은 모양(via qa_doc_ids). 응답에는 알리지 않음. 여기서는 모으기만 하고, 쓰는 것은
+        # 답변 기록을 저장한 뒤 응답 밖에서(`run_qa`): 응답이 감사 INSERT 를 기다리거나 저장이 그것과 겹치면 그 시간으로 볼 수 없는 문서가 있는지 드러남
+        hidden = await engine.hidden_doc_ids(denied, who, today=today) if denied else {}
         for doc_id, level in hidden.items():
-            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "qa_doc_ids", denial_reason(level), trace_id), ip)
+            trail.denied.append(denial_detail(ctx, doc_id, "qa_doc_ids", denial_reason(level), trace_id))
         if not visible:  # 찾지 않고 근거 부족(03B 3.4 "볼 수 있는 문서가 없어서 근거가 없을 때도 같은 문구")
             return await insufficient(Status())
         doc_ids = tuple(visible)
@@ -135,7 +141,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     # 멀티턴 이력 정제(P1-2, P2-4): 치명 PII 턴 drop + _inert, 유효 user 턴 0건이면 previous_query 경로로 안전 폴백
     llm_cfg = getattr(llm, "cfg", None) or cfg
     llm_is_local = bool(llm_cfg is not None and llm_cfg.llm_is_local)
-    clean_history = sanitize_history(req.history, settings.history, pii_block=settings.pii_block, trace_id=trace_id) if req.history else ()
+    clean_history = sanitize_history(req.history, settings.history, pii_policy=settings.pii_policy, trace_id=trace_id) if req.history else ()
     if clean_history and not any(t.role == "user" for t in clean_history):
         clean_history = ()
     # 재작성문은 원격 임베딩으로도 감: LLM 이나 임베딩 중 하나라도 원격이면 사용자 턴만.
@@ -173,7 +179,10 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     async def look(kind: str, text: str, asked: Question, **options) -> tuple[RetrievalResult, Judged]:
         """한 번 찾고 근거가 부족한지 판정."""
         with trail.timed("retrieve"):
-            found = await engine.retrieve(RetrievalQuery(text, strategy, doc_ids=doc_ids, gate=gate, tuning=settings.tuning, ranker=settings.ranker, **options), who, today=today)
+            found = await engine.retrieve(
+                RetrievalQuery(text, strategy, doc_ids=doc_ids, gate=gate, tuning=settings.tuning,
+                               ranker=settings.ranker, on_embed=trail.embedding_sent.append, **options),
+                who, today=today)
         judged = judge(found, asked, stats, settings.evidence)
         trail.attempts.append(Attempt(kind, strategy, found, judged))
         return found, judged
@@ -188,9 +197,9 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     else:
         res, judged = await look("question", req.question, own, law_min=law_min)
         laws = res.related_laws  # 완화 재검색은 법령을 다시 찾지 않음(법령은 앞 질문을 섞지 않은 이번 질문으로)
-        # 앞 질문도 이력 턴과 같은 개인정보 규칙: 막을 종류가 있으면 빠져 다시 찾지 않고, 나머지 종류는 가린 글로
+        # 앞 질문도 이력 턴과 같은 개인정보 규칙(설정 `questions`): `mask` 면 막을 종류가 있는 글은 빠져 다시 찾지 않고, 나머지 종류는 가린 글로
         prev = (sanitize_history([ConversationTurn.model_construct(role="user", content=req.previous_query)], settings.history,
-                                 pii_block=settings.pii_block, trace_id=trace_id)
+                                 pii_policy=settings.pii_policy, trace_id=trace_id)
                 if judged.lacking and not clean_history and req.previous_query else ())
         if prev:  # 완화 재검색 1회: 앞 질문으로 검색어를 보충(없으면 같은 입력이라 다시 찾지 않음)
             res, judged = await look("with_previous", f"{prev[0].content} {req.question}", own, question_text=req.question)  # 코사인도 새 결과의 것
@@ -237,7 +246,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
 
     # R2: 충돌은 근거 문서의 그래프 메타 conflicts 만(임시 규칙은 7차 회신 3절로 폐기). LLM 앞에서 한 번 읽어
     # <CONFLICT_RULES> 와 (인용 검증 뒤 남은 근거 문서의) 카드에 같이 씀
-    related = await engine.procedure_graph(sent_docs, who, today=today, gate=gate, hops=settings.tuning.graph.hops)
+    related = await engine.procedure_graph(GraphQuery(sent_docs, gate=gate, hops=settings.tuning.graph.hops), who, today=today)
     status.is_fallback |= related is None  # 충돌이 있는지 확인하지 못한 답이라 정상으로 내지 않음
     graph = {g.source_doc_id: g.meta.get("conflicts", []) for g in related or []}
     base = {d for d in (ctx.dept_code, *ctx.extra_depts, *analysis.depts) if d}  # 기준 부서(qa.md §3 R2)
@@ -255,7 +264,11 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     # P2-1: LLM Rewrite가 주제 전환(is_followup=False)을 확정한 경우 구 주제 이력을 프롬프트에서 제거
     topic_shifted = rewrite_res.source == "llm" and not rewrite_res.is_followup
     history_for_prompt = () if topic_shifted else (clean_history if llm_is_local else rewrite_history)
-    prompt_history = history_for_prompt[-settings.history.prompt_turns :] if settings.history.prompt_turns > 0 else ()
+    prompt_history = (
+        history_for_prompt[-settings.history.prompt_turns :]
+        if (history_for_prompt and settings.history.prompt_turns > 0) else ()
+    )
+    cited_values = llm_is_local and os.getenv("QA_CITED_VALUES") == "1"
     fields = BASE_FIELDS | {"conflicts"} if conflicts else BASE_FIELDS
     grades = tuple(c.doc.security_level for c in evidence)
     if prompt_history:
@@ -286,8 +299,13 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
                     extra={"event": "qa.fallback", "trace_id": trace_id, "code": e.code})
         return await fallback(e.code)
     answered = out.status == "answered"
-    kept = validate(out.answer, sent) if answered else []
-    metrics.citations_dropped(len(out.answer) - len(kept) if answered else 0)
+    validated = validate(out.answer, sent) if answered else []
+    kept = validated
+    if cited_values:
+        checked_question = search_query if rewrite_res.is_followup else req.question
+        kept = ground(checked_question, validated, evidence, conflicts=bool(conflicts))
+    dropped = (len(out.answer) - len(validated)) + max(0, len(validated) - len(kept)) if answered else 0
+    metrics.citations_dropped(dropped)
     trail.sentences = {"written": len(out.answer), "kept": len(kept)}
     if not kept:  # 근거로 답할 수 없다고 했거나 인용이 있는 문장이 없음
         return await insufficient(status)

@@ -16,6 +16,7 @@ import asyncpg
 import httpx
 import pytest
 import yaml
+from fakes import records_saved
 from fastapi import Request
 from integration_accounts import ISOLATED_LOGIN
 from integration_common import apply_increment, keep_process_dictionary
@@ -115,6 +116,12 @@ async def isolated_db(increments=(
     "20261231_05_knowledge",
     "20261231_06_document_entry",
     "20261231_07_answer_llm_version",
+    "20261231_08_capture",
+    "20261231_09_scan",
+    "20261231_10_company_words",
+    "20261231_11_index_profile",
+    "20261231_12_pii_review",
+    "20261231_13_pii_and_copy_ban",
 )):
     """기준 DB(RAG_INIT_SQL) + 없는 증분. 이 브랜치의 접수 예약은 20261208_01 을 씀. 증분 전 DB 를 보는 시험은 increments 를 줄여 부름"""
     url, path = os.environ.get("RAG_TEST_DATABASE_URL"), os.environ.get("RAG_INIT_SQL")
@@ -236,6 +243,7 @@ def test_http_routes_share_admission_and_keep_upload_order(monkeypatch, caplog):
             document = AsyncMock(side_effect=ApiError(404, "NOT_FOUND", "없는 문서입니다."))
             monkeypatch.setattr(search_service, "search_documents", search)
             monkeypatch.setattr(qa_service, "answer", qa)
+            records_saved(monkeypatch)
             monkeypatch.setattr(routes.documents, "view", document)
 
             def api(limiter):
@@ -665,7 +673,7 @@ def test_app_lifespans_publish_and_load_policy_and_use_asgi_peer(monkeypatch, tm
             monkeypatch.setattr(api_departments, "load", AsyncMock(return_value=({}, {})))
             monkeypatch.setattr(api_main.term_stats, "refresh", AsyncMock())
             monkeypatch.setattr(api_main, "OpenAIEmbeddingClient", Mock())
-            monkeypatch.setattr(pipeline_main, "build_original_store", lambda cfg: MemoryOriginalStore(cfg.raw_bucket))
+            monkeypatch.setattr(pipeline_main, "build_original_store", lambda cfg, **kw: MemoryOriginalStore(cfg.raw_bucket))
             # Admissions are charged even when the downstream service fails.
             monkeypatch.setattr(search_service, "search_documents", AsyncMock(
                 side_effect=ApiError(503, "SERVICE_UNAVAILABLE", "downstream fixture")))
@@ -863,7 +871,7 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
     monkeypatch.setattr(api_departments, "load", AsyncMock(return_value=({}, {})))
     monkeypatch.setattr(api_main.term_stats, "refresh", AsyncMock())
     monkeypatch.setattr(api_main, "OpenAIEmbeddingClient", Mock())
-    monkeypatch.setattr(pipeline_main, "build_original_store", lambda cfg: MemoryOriginalStore(cfg.raw_bucket))
+    monkeypatch.setattr(pipeline_main, "build_original_store", lambda cfg, **kw: MemoryOriginalStore(cfg.raw_bucket))
     search = AsyncMock(wraps=archive_search.search)
     monkeypatch.setattr(archive_search, "search", search)
     fetchval = asyncpg.pool.PoolConnectionProxy.fetchval

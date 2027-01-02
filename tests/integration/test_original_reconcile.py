@@ -4,7 +4,7 @@ import json
 import logging
 import os
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -21,6 +21,7 @@ from test_pipeline_worker import CountingEmbedder
 from rag_pipeline import original_reconcile, worker
 from rag_pipeline.offboarding import accounts
 from rag_pipeline.original_reconcile import reconcile_originals
+from rag_pipeline.server_check import JobServers
 from rag_pipeline.storage import OriginalStore, S3Storage, StorageError, StorageTransientError
 from rag_pipeline.storage.folder import FolderStorage
 from rag_pipeline.store_gone import recent_missing
@@ -39,6 +40,7 @@ class Company:
     s: Site
     store: OriginalStore
     root: Path | None  # 폴더 저장소의 자리. S3 면 None
+    servers: JobServers = field(default_factory=JobServers)
 
     @property
     def owner(self):
@@ -58,7 +60,7 @@ class Company:
         return [(await self.publish(f"규정 {n} 이다.", **form))[0] for n in range(count)]
 
     async def work(self) -> int:
-        w = worker.Worker(self.s.pipe_pool, self.store, CountingEmbedder(), self.s.tokenizer)
+        w = worker.Worker(self.s.pipe_pool, self.store, CountingEmbedder(), self.s.tokenizer, servers=self.servers)
         done = 0
         async with self.s.pipe_pool.acquire() as conn:
             while await w.run_once(conn):
@@ -336,7 +338,7 @@ def test_the_command_lists_what_the_cycle_only_counts(on_folder, monkeypatch, ca
         assert await original_reconcile.main() == 0
         out = capsys.readouterr().out
         assert f"{docs[1]} " in out and "흔적 없이 없음, 정한 시간이 될 때까지 기다림" in out and "접수되지 않은 원본: IT-FIN-900.md" in out
-        assert await c.receipts() == before and await c.waiting() == 0 and await c.owner.fetchval("SELECT count(*) FROM pipeline_checkpoint") == 0
+        assert await c.receipts() == before and await c.waiting() == 0 and await c.owner.fetchval("SELECT count(*) FROM pipeline_checkpoint WHERE pipeline_name = 'original-reconcile'") == 0
         await c.setting(close_removed=False)
         await c.wait_out()
         for closing, told in ((False, "close_removed 가 꺼져 있어"), (True, "max_removed 를 올립니다")):
@@ -544,4 +546,27 @@ def test_two_workers_take_one_removal_once(on_s3):
         await asyncio.gather(*(reconcile_originals(c.s.pipe_pool, c.store, timeout_s=5, period_s=PERIOD) for _ in range(3)))
         assert await c.waiting() == 1 and await recent_missing(c.owner, c.store) == ([], False)
         assert await c.work() == 1 and await c.state(doc_id) == DOWN
+    on_s3(go)
+
+
+def test_disabling_close_removed_during_store_check_keeps_document_published(on_s3, monkeypatch):
+    async def go(c):
+        doc_id, *_ = await c.some(3)
+        c.remove(doc_id)
+        await c.cycle()
+        assert await c.waiting() == 1
+        loop = asyncio.get_running_loop()
+        real_removed = OriginalStore.removed
+
+        def flip_and_check(self, d, v):
+            asyncio.run_coroutine_threadsafe(c.setting(close_removed=False), loop).result()
+            return real_removed(self, d, v)
+
+        with monkeypatch.context() as m:
+            m.setattr(OriginalStore, "removed", flip_and_check)
+            assert await c.work() == 1
+        assert await c.state(doc_id) == UP
+        assert await c.owner.fetchval("SELECT current_version_id IS NOT NULL FROM document WHERE doc_id = $1", doc_id) is True
+        assert await c.owner.fetchval("SELECT result_code FROM pipeline_job_result WHERE job_type = 'delete'") == "SKIP:STATE_CHANGED"
+        assert await c.audits() == []
     on_s3(go)

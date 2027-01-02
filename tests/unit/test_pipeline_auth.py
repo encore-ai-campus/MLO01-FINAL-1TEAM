@@ -133,3 +133,11 @@ def test_app_timeout_fails_closed(connect_app):
 def test_app_endpoint_requires_https_origin(value):
     with pytest.raises(ValueError, match="PIPE_AUTH_APP_ORIGIN"):
         https_origin(value, "PIPE_AUTH_APP_ORIGIN")
+
+
+@pytest.mark.parametrize("reply, code", [(lambda req: httpx.Response(403), "HTTP_403"), (lambda req: httpx.Response(200, json={}), "INVALID_BODY")])
+def test_the_reason_a_login_could_not_be_checked_is_logged(connect_app, caplog, reply, code):
+    """`503` 만으로는 앞단이 막은 것인지 알 수 없음. 사용자와 주소는 남기지 않음."""
+    client = connect_app(reply)
+    assert request(client, "GET", f"{URL}/1", headers={"Cookie": COOKIE}).status_code == 503
+    assert [(r.event, r.code) for r in caplog.records if getattr(r, "event", "") == "auth.unavailable"] == [("auth.unavailable", code)]

@@ -97,6 +97,7 @@ def test_the_old_row_decides_overwriting_until_the_new_setting_is_saved(tokenize
             await _prepare_both(owner)
             old = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
             old["upload"]["block_overwrite_pending_review"] = False
+            await owner.execute("DELETE FROM system_setting WHERE setting_key = 'upload_review_permissions'")  # 시험 준비가 넣은 새 행
             await owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('document_workflow_policy', $1::jsonb)", json.dumps(old))
             w = worker.Worker(pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer)
 

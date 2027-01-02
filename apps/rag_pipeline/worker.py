@@ -6,8 +6,10 @@
 - 게시 트랜잭션(§4.4 ⑤): 문서 행 잠금 → 전제 다시 확인(다르면 되돌리고 다시 계획, 3번 뒤 `TEMP:PLAN_CONFLICT`) → 더 새 판이 있으면
   `SKIP:SUPERSEDED`(S3 판 순서) → 판 · 조각 · 포인터 · 메타 · 규칙 엣지 → 결과 행 + 작업 행 지움.
 - 실패(§4.6): `DATA:*` · `OPS:*` 는 바로 `failed`, `TEMP:*` 는 작업 행을 `pending` + `attempt_count + 1` + `next_run_at` 으로 되돌리고
-  잠금을 놓음(10초 · 1분 · 5분 뒤, 넘으면 `TEMP:RETRY_EXHAUSTED:<코드>`). 정책 값이 틀리면 마지막으로 통과한 값으로 처리하고,
-  그 값도 없으면 `TEMP:SETTING_INVALID` 로 횟수를 쓰지 않고 마지막 간격마다 다시 봄(설정을 고치면 처리됨).
+  잠금을 놓음(10초 · 30초 · 1분 · 5분 뒤, 넘으면 `TEMP:RETRY_EXHAUSTED:<코드>`). 정책 값이 틀리면 마지막으로 통과한 값으로 처리하고,
+  그 값도 없으면 `TEMP:SETTING_INVALID` 로 횟수를 쓰지 않고 마지막 간격마다 다시 봄(설정을 고치면 처리됨). 쓸 서버가 죽은 것을
+  알면(`server_check`) 보내지 않고 `TEMP:*_DOWN` 으로 기다림. 횟수는 처음 한 번만 오르고, 서버가 살아나면 바로(늦어도 마지막 간격 뒤) 다시 함.
+- 검수: 접수할 때나 게시 트랜잭션에서 한 번이라도 검수 대상이면 검수 대기(`review_again`). 올린 사람을 보고 정하고 형식은 가리지 않음.
 
 실행: `python -m rag_pipeline.worker`(상주 프로세스 하나, 동시 수는 `WORKER_CONCURRENCY`). `ingest` · `restore` · `delete` 를 맡습니다.
 """
@@ -19,7 +21,7 @@ import re
 import socket
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -35,15 +37,16 @@ from rag_pipeline.config import (
     DEFAULT_WORKER_POLL_S,
     DEFAULT_WORKER_RETRY_DELAYS_S,
 )
-from rag_pipeline import conflict_check
-from rag_pipeline.convert.errors import IMPORT_NOTICES
-from rag_pipeline.convert_step import ConvertTurn, convert_original, must_be_read, version_warnings
+from rag_pipeline import conflict_check, document_pii
+from rag_pipeline.convert.errors import IMPORT_NOTICES, is_from_picture
+from rag_pipeline.convert_step import ConvertTurn, convert_original
 from rag_pipeline.dictionary_watch import watch_dictionary
 from rag_pipeline.document_archive import archive_document, watch_archives
-from rag_pipeline.document_state import State, finished_versions, read_state, reusable_embeddings, stored_texts
+from rag_pipeline.document_pii import DocumentPii
+from rag_pipeline.document_state import State, finished_versions, latest_header, read_state, reusable_embeddings
 from rag_pipeline.graph_sync import GraphSync, PgGraphSync, SyncedEdge
 from rag_pipeline.intake_store import BATCH
-from rag_pipeline.job_setting import SETTING_INVALID, JobError, job_policy
+from rag_pipeline.job_setting import SETTING_INVALID, JobError, job_policy, job_sizes
 from rag_pipeline.original import Original, unpack
 from rag_pipeline.original_reconcile import watch_originals
 from rag_pipeline.publish import (AUTO, MANUAL, PIPELINE, ChunkOwner, NewVersion, Review, insert_chunks, insert_document, insert_version,
@@ -52,6 +55,8 @@ from rag_pipeline.reconcile import watch_reservations
 from rag_pipeline.reservation_locks import JOB_LOCK, LOCK_SESSION, advisory_lock, try_advisory_lock, unlock_advisory
 from rag_pipeline.embedding_slots import batches, embedding_slot, load_embedder
 from rag_pipeline.index_dictionary import lock_dictionary
+from rag_pipeline.index_profile import settle
+from rag_pipeline.review_again import review_is_on
 from rag_pipeline.storage import (
     ArchiveStore,
     OriginalStore,
@@ -64,6 +69,7 @@ from rag_pipeline.storage import (
     check_store,
     store_error_code as _store_code,
 )
+from rag_pipeline.server_check import ARCHIVE, DOWN, ORIGINAL, JobServers, briefly, worker_states
 from rag_pipeline.store_move import check_recent_archives, check_recent_originals
 from rag_pipeline.swap_gate import ClosedNotice, Model, require_stored_model, writing
 from rag_pipeline.worker_metrics import start_metrics
@@ -71,16 +77,21 @@ from rag_pipeline.worker_remove import run_remove
 from rag_pipeline.worker_restore import approve_header, restore_header, run_restore
 from rag_shared import logs, metrics
 from rag_shared.age import verify_age_ready
-from rag_shared.chunking import Chunk
+from rag_shared.chunking import Chunk, Cut
 from rag_shared.current_version import KST, quarter, today_kst
 from rag_shared.embed_check import EmbeddingModelMismatch
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
+from rag_shared.engine_health import EMBEDDING, TEXT_READING
 from rag_shared.policy.document_view import Viewer, restored_view
 from rag_shared.processing import Branch, Processed, process_document, read_source
 from rag_shared.review_tasks import DocTask, open_task, refresh_flags, reject_pending
 from rag_shared.source_check import approval_scope_fits
 from rag_shared.policy_settings import reject_retired_env, reject_unknown_permissions
+from rag_shared.policy_settings.index_profile import Chunking
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
+from rag_shared.text_reading import TextReader
+from rag_shared.text_reading.client import scan_reader
+from rag_shared.text_reading.settings import TextReadingSettings
 from rag_shared.upload_formats import MARKDOWN
 from rag_shared.version_header import REPLACES_KEY
 
@@ -100,16 +111,20 @@ WHERE j.job_status = 'pending' AND j.job_type IN ('ingest', 'restore', 'delete')
   AND ($2 OR NOT EXISTS (SELECT 1 FROM document_intake i           -- 변환할 차례를 못 잡았으면 바꿀 것이 없는 작업만(convert_step)
                          WHERE i.intake_id = j.intake_id AND i.source_format <> $3))
   AND NOT EXISTS (SELECT 1 FROM pipeline_job p                     -- 같은 계보에 처리 중이거나 먼저 온 대기 작업이 없음(불변식 9, §4.6)
+                                                                   -- 다시 할 때를 기다리는 앞의 올리기는 뒤의 올리기를 막지 않음: 앞의 것은 SKIP:SUPERSEDED 가 됨
                   WHERE p.doc_lineage_key = j.doc_lineage_key AND p.job_id <> j.job_id
-                    AND (p.job_status = 'processing' OR (p.job_status = 'pending' AND (p.created_at, p.job_id) < (j.created_at, j.job_id))))
+                    AND (p.job_status = 'processing' OR (p.job_status = 'pending' AND (p.created_at, p.job_id) < (j.created_at, j.job_id)
+                                                       AND NOT (p.job_type = 'ingest' AND j.job_type = 'ingest' AND p.next_run_at > now()))))
 ORDER BY EXISTS (SELECT FROM document_intake b WHERE b.intake_id = j.intake_id AND b.via = 'batch_import'),  -- 한꺼번에 옮기는 문서는 사람의 업로드 뒤로
+         j.attempt_count > 0,  -- 한 번 실패한 작업은 처음 하는 작업 뒤로: 답 없는 서버에 묻느라 승인과 새 업로드가 밀리지 않게
          j.created_at, j.job_id
 FOR UPDATE OF j SKIP LOCKED LIMIT 1"""
 
 JOB_SQL = """
 SELECT j.job_id, j.doc_lineage_key, j.attempt_count, j.trace_id, i.intake_id, i.object_uri, i.object_version_id, i.file_hash, i.uploaded_by, i.created_at AS accepted_at,
        coalesce(i.requires_review, FALSE) AS requires_review, i.source_format, i.source_type, i.via, i.warnings,
-       j.job_type, j.doc_id, j.target_version_id, j.restore_payload, j.accepted_security_level, j.accepted_allowed_depts
+       j.job_type, j.doc_id, j.target_version_id, j.restore_payload, j.accepted_security_level, j.accepted_allowed_depts,
+       j.accepted_role, j.accepted_doc_type
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id WHERE j.job_id = $1"""  # 접수 기록이 없으면 OPS:INTAKE_MISSING
 
 class PlanChanged(Exception):
@@ -132,18 +147,20 @@ class Claimed:
     doc_id: str | None = None
     target_version_id: uuid.UUID | None = None
     restore_payload: str | None = None  # 되돌리기의 요청. 올린 작업이면 올린 사람이 볼 수 있던 범위(`uploader_view`)
-    requires_review: bool = False
+    requires_review: bool = False  # 접수할 때의 판정. 게시 직전에 검수가 켜져 있으면 참으로 바꿈
     from_builder: bool = False  # 사규 빌더의 발행
     from_batch: bool = False  # 이관 명령
     import_notices: tuple[str, ...] = ()  # 이관 명령이 접수에 적은, 검수하는 사람이 볼 까닭
     source_format: str = MARKDOWN  # 접수 기록이 없는 작업(되돌리기 등)은 바꿀 것이 없음
     convert_turn: ConvertTurn | None = None  # 바꿀 작업이면 이 워커가 쥔 변환 차례
-    convert_warnings: tuple[str, ...] = ()  # 바꾸고 가린 뒤에 채움. 판에 남김
+    convert_warnings: tuple[str, ...] = ()  # 바꾸고 개인정보를 찾은 뒤에 채움. 판에 남김
+    pii: DocumentPii = DocumentPii()
     accepted_at: datetime | None = None  # 접수 확정(`202`) 시각
     outcome: str | None = None  # 끝냈으면 그 결과(지표). 다시 시도로 돌리면 비움
     published: bool = False
-    masked: Mapping[str, int] = field(default_factory=dict)  # 끝낸 판의 본문에서 가린 개인정보의 종류 → 수
     accepted_scope: dict[str, Any] | None = None  # 접수 때 확정한 열람 범위(작업 행, 20261220_01). 배포 전에 예약된 작업은 None
+    accepted_role: str | None = None  # 접수 때 올린 사람의 역할과, 새 판이면 그때 문서의 종류(작업 행, 20261227_06)
+    accepted_doc_type: str | None = None
 
     def uploader_view(self) -> Viewer | None:
         """접수한 때 올린 사람이 볼 수 있던 범위. 적지 않은 옛 접수면 None."""
@@ -204,6 +221,12 @@ def _for_review(p: Processed) -> Processed:
     return replace(p, branch=Branch("stage_pending"))
 
 
+async def _same_sizes(conn, used: Chunking) -> None:
+    """쪼갠 사이 숫자(`index_profile`)가 바뀌었으면 다시 쪼갬."""
+    if not await settle(conn, used):
+        raise PlanChanged
+
+
 @dataclass
 class Worker:
     pool: Any
@@ -219,8 +242,11 @@ class Worker:
     poll_s: float | None = None
     plan_retries: int | None = None
     retry_delays_s: tuple[int | float, ...] | None = None
+    s3_io_timeout_s: float | None = None
     archive_io_timeout_s: float | None = None
     convert_memory_bytes: int | None = None
+    servers: JobServers = field(default_factory=JobServers)  # 기대는 서버의 상태. main 이 한 프로세스의 워커들에 같은 것을 넘김
+    text_reader: TextReader | None = None  # 스캔본의 글자를 읽는 서버. main 이 한 프로세스의 워커들에 같은 것을 넘김
     upload_review_policy: UploadReviewPermissions | None = None
     model: Model | None = None  # 이 프로세스의 임베딩 모델. 저장된 벡터의 모델과 견줌
     closed_gate: ClosedNotice = field(default_factory=ClosedNotice)  # main 이 한 프로세스의 워커들에 같은 것을 넘김
@@ -264,7 +290,8 @@ class Worker:
                                        accepted_at=r["accepted_at"],
                                        accepted_scope=None if r["accepted_security_level"] is None else {
                                            "security_level": r["accepted_security_level"],
-                                           "allowed_depts": list(r["accepted_allowed_depts"])})
+                                           "allowed_depts": list(r["accepted_allowed_depts"])},
+                                       accepted_role=r["accepted_role"], accepted_doc_type=r["accepted_doc_type"])
             except BaseException:
                 await self._unlock(conn, held)
                 raise
@@ -294,6 +321,7 @@ class Worker:
     async def _run_next(self, conn) -> bool:
         """로그의 번호는 다음 작업을 찾을 때까지 이 작업의 것: 끝내지 못했거나 연결이 끊긴 줄도 `loop` 에서 같은 번호로 남음."""
         logs.current_trace.set(None)
+        await self.servers.wake(conn)
         turn = ConvertTurn(conn)
         try:
             job = await self.claim(conn, may_convert=await turn.take())
@@ -306,7 +334,8 @@ class Worker:
             should_archive = await self._run(conn, job)
         finally:
             await turn.give()
-        if should_archive and self.archive_store is not None:
+        can_archive = self.archive_store is not None and self.servers.states.alive(ARCHIVE)  # 죽었으면 5분 대조가 이어서 함
+        if should_archive and can_archive:
             kwargs = {"timeout_s": self.archive_io_timeout_s} if self.archive_io_timeout_s is not None else {}
             await archive_document(conn, self.archive_store, job.lineage, **kwargs)
         return True
@@ -315,7 +344,6 @@ class Worker:
         try:
             should_archive = await self.process(conn, job)
             metrics.job_ended(job.outcome, job.reflected_s())  # 커밋한 뒤
-            metrics.items_masked(job.masked if job.outcome == "done" else {})
             return should_archive
         finally:
             if not conn.is_closed():
@@ -349,22 +377,28 @@ class Worker:
         """끝 상태(결과, 코드, 판 ID)를 돌려주거나, 게시 트랜잭션 안에서 이미 끝냈으면 None."""
         if job.intake_id is None:  # 읽을 원본이 없음(접수 확정 없이 넣은 행). 다시 해도 같음
             raise JobError("OPS:INTAKE_MISSING")
+        self.servers.require(ORIGINAL)
+        self.servers.require(EMBEDDING)
         original, order = await self._read(conn, job)
+        if job.attempt_count and await self._superseded(conn, job, order):  # 기다리는 사이 새 판이 끝남: 쓰지 않을 글을 바꾸려고 서버를 더 기다리지 않음
+            return "skipped", "SKIP:SUPERSEDED", None
         text, converted = await convert_original(self, conn, job, original)
         source, replaces = take_replaces(read_source(text)) if job.from_builder else (read_source(text), None)
         doc_id = source.meta.get("doc_id") if source.has_header else None
         if doc_id is not None and doc_id != job.lineage:  # 계보 키는 문서 ID(단건 업로드). 머리말이 다른 ID 면 받지 않음
             raise JobError("DATA:DOC_ID_CHANGED")
         departments = {r["dept_code"]: r["is_active"] for r in await conn.fetch("SELECT dept_code, is_active FROM department")}
+        pii = await job_policy(conn, "input_pii_policy", self.last_policy, job.trace_id)  # 문서 하나는 한 값으로 끝까지
+        staff = await document_pii.staff_of(conn)
         vectors: dict[str, list[float]] = {}
         plan_retries = PLAN_RETRIES if self.plan_retries is None else self.plan_retries
         for _ in range(plan_retries):
             state, prev, doc = await read_state(conn, job.lineage)
             if prev is not None:
-                head, body = await stored_texts(conn, job.lineage, state.current_version_id)
-                prev = replace(prev, embeddings=await reusable_embeddings(conn, state.current_version_id), current_body=body,
-                               is_relinked=replaces is not None and replaces != head.get(REPLACES_KEY))
-            p = process_document(source, prev, departments=departments, tok=self.tok, max_tokens=self.embed_max_tokens)
+                prev = replace(prev, embeddings=await reusable_embeddings(conn, state.current_version_id),
+                               is_relinked=replaces is not None and replaces != (await latest_header(conn, job.lineage)).get(REPLACES_KEY))
+            sizes = await job_sizes(conn)
+            p = process_document(source, prev, departments=departments, cut=Cut(self.tok, self.embed_max_tokens, sizes))
             p = replace(p, meta={**p.meta, REPLACES_KEY: replaces})
             kind = p.branch.kind
             if kind == "failed":
@@ -373,8 +407,9 @@ class Worker:
                 return "skipped", "SKIP:UNCHANGED", None
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
                 return "failed", "DATA:EMPTY_BODY", None
-            job.convert_warnings = version_warnings(converted, p.meta["title"], p.body, p.pii_counts.get("salary", 0)) + job.import_notices
-            job.requires_review |= await must_be_read(self, conn, job)
+            job.pii = document_pii.look(p.meta, p.body, pii, staff)
+            job.convert_warnings = (*sorted(converted), *job.pii.warnings, *job.import_notices)
+            job.requires_review |= job.pii.needs_review or is_from_picture(converted)  # 올린 사람이 누구든. 회사가 끌 수 없음
             if kind in ("new_doc", "version_up") and job.requires_review:
                 p = _for_review(p)
             await self._embed(conn, p.compute, vectors)
@@ -386,6 +421,8 @@ class Worker:
                 await hook(conn, job, p)
             try:
                 async with conn.transaction():
+                    await lock_dictionary(conn)
+                    await _same_sizes(conn, sizes)
                     await self._publish(conn, job, p, state, vectors, order)
                     await self._open_tasks(conn, job, p, conflicts)
                 return None
@@ -449,7 +486,8 @@ class Worker:
     # --- ⑤ 게시 ----------------------------------------------------------------------------------------------
     async def _publish(self, conn, job: Claimed, p: Processed, planned: State | None, vectors, order: Sequence[str]) -> None:
         await lock_dictionary(conn)
-        job.masked = p.pii_counts
+        if p.branch.kind in ("new_doc", "version_up") and await review_is_on(conn, job, p.meta, planned and asdict(planned)):
+            job.requires_review, p = True, _for_review(p)
         meta, doc_id = p.meta, p.meta["doc_id"]
         pending = p.branch.kind == "stage_pending"
         review = _review(job, p)
@@ -462,7 +500,6 @@ class Worker:
             raise PlanChanged
         if planned is not None and meta["dept_owner"] != doc["dept_owner"]:  # 경계 계약 1.2: 소관 부서는 관리 화면만
             return await self._finish(conn, job, "failed", "DATA:DEPT_OWNER_CHANGED", None)
-        # shortcut: 검수 없이 게시할 판도 문서의 종류 · 등급이 접수 뒤에 바뀌었는지는 다시 보지 않음, 문서 보기 규칙을 옮길 때(2c) 접수 때의 종류를 작업에 적어 견줌
         if _widened_since_intake(doc, job.accepted_scope):  # 접수 뒤 열람 범위가 넓어짐: 기존 판 그대로, 문서 ACL 도 되돌리지 않음
             return await self._finish(conn, job, "failed", "DATA:ACL_CHANGED", None)
         if await self._superseded(conn, job, order):
@@ -481,8 +518,8 @@ class Worker:
         vid = uuid.UUID(p.version_id)
         head = version_head(meta, doc, start, review)
         await insert_version(conn, NewVersion(vid, p.doc_version, p.content_hash, head, p.body, this_quarter, job.intake_id, job.uploaded_by,
-                                              sum(p.pii_counts.values()), job.source_format, job.convert_warnings,
-                                              BUILDER if job.from_builder else PIPELINE), pending=pending)
+                                              job.source_format, job.convert_warnings,
+                                              BUILDER if job.from_builder else PIPELINE, job.pii), pending=pending)
         await insert_chunks(conn, ChunkOwner(doc_id, vid, head, head, pending), p.chunks,
                             [p.reuse.get(c.chunk_id) or vectors[c.embed_text] for c in p.chunks])
         if pending:
@@ -494,7 +531,7 @@ class Worker:
             return
         await refresh_flags(conn, doc_id)
         await point_to_version(conn, vid, head, this_quarter)
-        await link_replaced(conn, head, job.trace_id)
+        await link_replaced(conn, head, doc, job.trace_id)
         await self._edges(conn, head, vid, doc)
         await self._finish(conn, job, "done", None, vid)
         job.published = True
@@ -542,15 +579,23 @@ class Worker:
     async def _retry(self, conn, job: Claimed, code: str) -> None:
         job.outcome = None  # 되돌아간 게시 트랜잭션이 적은 것
         retry_delays = RETRY_DELAYS_S if self.retry_delays_s is None else self.retry_delays_s
-        if code != SETTING_INVALID and job.attempt_count >= len(retry_delays):
+        is_down = code in DOWN.values()
+        waits = is_down or code == SETTING_INVALID
+        if not waits and job.attempt_count >= len(retry_delays):
             async with conn.transaction():
                 return await self._finish(conn, job, "failed", f"TEMP:RETRY_EXHAUSTED:{code}", None)
-        # 설정 오류는 고쳐질 때까지 횟수를 쓰지 않고 마지막 간격으로 다시 봄: 소진으로 업로드를 잃지 않게
-        step, delay = (0, retry_delays[-1]) if code == SETTING_INVALID else (1, retry_delays[job.attempt_count])
+        # 틀린 설정과 죽은 서버는 나을 때까지 횟수를 늘리지 않고 마지막 간격으로 다시 봄: 소진으로 업로드를 잃지 않게.
+        # 죽은 서버를 처음 만난 작업만 1 로: 기다리는 작업은 처음 하는 작업 뒤에 섬(`CLAIM_SQL`)
+        delay = retry_delays[-1] if waits else retry_delays[job.attempt_count]
+        stays = job.attempt_count > 0 if is_down else code == SETTING_INVALID
         log.warning("일시 오류, 다시 시도", extra={"event": "worker.retry", "trace_id": job.trace_id, "code": code})
         await conn.execute("UPDATE pipeline_job SET job_status = 'pending', attempt_count = attempt_count + $3, locked_at = NULL,"
                            " locked_by = NULL, next_run_at = now() + make_interval(secs => $2) WHERE job_id = $1 AND job_status = 'processing'",
-                           job.job_id, delay, step)
+                           job.job_id, delay, 0 if stays else 1)
+        if is_down:
+            self.servers.wait(job, code)
+        else:
+            self.servers.failed(job, code)
 
     # --- 상주 --------------------------------------------------------------------------------------------------
     async def take_over(self) -> int:
@@ -574,11 +619,15 @@ class Worker:
             except (OSError, asyncpg.PostgresError):
                 await asyncio.sleep(poll_s)
                 continue
+            looks = True  # 붙은 바로 뒤에도 한 번: 답 없는 서버를 기다리는 작업이 많으면 할 일이 없는 때가 오지 않음
             try:
                 while not stop.is_set():
                     try:
-                        if not await self.run_once(conn):
+                        if looks:
+                            looks = False  # 이어받지 못해도 다음 바퀴에는 제 일을 함
                             await self.take_over()
+                        if not await self.run_once(conn):
+                            looks = True
                             await asyncio.sleep(POLL_S if self.poll_s is None else self.poll_s)
                     except (OSError, asyncpg.PostgresConnectionError, asyncpg.InterfaceError, EmbeddingModelMismatch):
                         raise
@@ -618,6 +667,7 @@ async def main() -> None:
         archive_store = build_archive_store(cfg)
         background = []
         stop = asyncio.Event()
+        servers: JobServers | None = None
         try:
             await check_store(original_store, timeout_s=cfg.s3_io_timeout_s)
             await check_recent_originals(pool, original_store, timeout_s=cfg.s3_io_timeout_s)
@@ -648,21 +698,28 @@ async def main() -> None:
             conflict_weights = conflict_check.ConflictWeights()
             background.append(asyncio.create_task(conflict_weights.watch(pool)))
             last_policy: dict = {}
+            servers = JobServers(worker_states(cfg, TextReadingSettings.from_env(),
+                                               build_original_store(briefly(cfg), max_attempts=1), build_archive_store(briefly(cfg))))
+            background += servers.states.start()
             closed_gate = ClosedNotice()
-            await asyncio.gather(*(Worker(pool, original_store, embedder, tok, cfg.embed_slots,
-                                          name=f"{socket.gethostname()}:{os.getpid()}:{n}",
-                                          embed_max_tokens=cfg.embed_max_tokens,
-                                          archive_store=archive_store, graph_sync=graph_sync,
-                                          poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
-                                          retry_delays_s=cfg.worker_retry_delays_s,
-                                          archive_io_timeout_s=cfg.archive_io_timeout_s,
-                                          convert_memory_bytes=cfg.convert_memory_mb << 20, model=Model.of(cfg), closed_gate=closed_gate,
-                                          conflict_weights=conflict_weights, last_policy=last_policy).loop(cfg.database_url, stop)
-                                   for n in range(cfg.worker_concurrency)))
+            async with scan_reader(servers.states.get(TEXT_READING)) as text_reader:
+                await asyncio.gather(*(Worker(pool, original_store, embedder, tok, cfg.embed_slots,
+                                              name=f"{socket.gethostname()}:{os.getpid()}:{n}",
+                                              embed_max_tokens=cfg.embed_max_tokens,
+                                              archive_store=archive_store, graph_sync=graph_sync,
+                                              poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
+                                              retry_delays_s=cfg.worker_retry_delays_s,
+                                              s3_io_timeout_s=cfg.s3_io_timeout_s,
+                                              archive_io_timeout_s=cfg.archive_io_timeout_s,
+                                              convert_memory_bytes=cfg.convert_memory_mb << 20, text_reader=text_reader, servers=servers, model=Model.of(cfg), closed_gate=closed_gate,
+                                              conflict_weights=conflict_weights, last_policy=last_policy).loop(cfg.database_url, stop)
+                                       for n in range(cfg.worker_concurrency)))
         finally:
             for task in background:
                 task.cancel()
             await asyncio.gather(*background, return_exceptions=True)
+            if close := (getattr(servers, "close", None) or getattr(getattr(servers, "states", None), "close", None)):
+                await close()
             original_store.close()
             recovery_original_store.close()
             if archive_store is not None:

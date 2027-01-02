@@ -4,6 +4,7 @@ import hashlib
 import json
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import asyncpg
@@ -236,13 +237,12 @@ def test_normalized_warning_codes_exclude_uploaded_key_text():
 
     assert normalize_warning_codes([
         "WARN:UNKNOWN_KEY:person@example.test",
-        "WARN:PII_IN_HEADER:title:phone_number",
-        "WARN:PII_IN_HEADER:uploaded_name:phone_number",
-        "WARN:PII_IN_HEADER:title:private_text",
-        "WARN:PII_IN_HEADER:title:resident_registration_number",
+        "WARN:PII_IN_REASON:phone_number",
+        "WARN:PII_IN_REASON:private_text",
+        "WARN:PII_IN_REASON:resident_registration_number",
         "raw uploaded text",
-    ]) == ["WARN:UNKNOWN_KEY:redacted", "WARN:PII_IN_HEADER:title:phone_number",
-           "WARN:PII_IN_HEADER:title:resident_registration_number"]  # 종류 이름은 고정 목록으로만 거름(설정 안 봄)
+    ]) == ["WARN:UNKNOWN_KEY:redacted", "WARN:PII_IN_REASON:phone_number",
+           "WARN:PII_IN_REASON:resident_registration_number"]  # 종류 이름은 고정 목록으로만 거름(설정 안 봄)
 
 
 def test_intake_insert_retains_warning_codes(monkeypatch):
@@ -429,9 +429,13 @@ def test_department_denial_before_id_assignment_has_no_audit_doc_id(app):
     assert not app.state.intake.jobs and not app.state.intake.reserved
 
 
-def test_admin_uploads_a_grade_new_version_when_own_dept_is_allowed(app):
+def test_admin_cannot_upload_a_grade_new_version_by_default_without_explicit_grade_a(app):
     text = DOC.replace("IT-FIN-008", "IT-LGL-001").replace("dept_owner: FIN", "dept_owner: LGL").replace("allowed_depts: [FIN]", "allowed_depts: [LGL]")
     act_as(app, who(dept="LGL"))
+    res = upload(app, text, mode="new_version", doc_id="IT-LGL-001", stored=[])
+    assert res.status_code == 404
+    assert app.state.intake.denied[-1]["reason"] == "grade_a_denied"
+    act_as(app, who("DEPT_MANAGER", "LGL"))
     assert upload(app, text, mode="new_version", doc_id="IT-LGL-001", stored=[]).status_code == 202
 
 
@@ -485,9 +489,10 @@ def add_job(app, uploader=1, status="accepted") -> Job:
     ("FIN", "IT-FIN-008", 1, "사유"), ("HR", "IT-FIN-008", 1, None), ("FIN", "IT-LGL-001", 1, None),
     ("FIN", "IT-FIN-999", 1, None), ("FIN", "IT-FIN-008", 2, None)])
 def test_reject_reason_needs_the_uploader_and_a_document_seen_now(app, dept, doc_id, uploader, shown):
-    """부서를 옮김 · 소속 밖 A급이 됨 · 문서를 못 찾음 · 남의 작업(시스템 관리자)이면 사유만 빔(22차 3-1)."""
+    """부서를 옮김 · 소속 밖 A급이 됨 · 문서를 못 찾음 · 남의 작업(시스템 관리자)이면 사유만 빔(22차 3-1 · 검토 6 P1)."""
     job = add_job(app, uploader=uploader, status="rejected")
     job.doc_id, job.reject_reason = doc_id, "사유"
+    job.version_head = "---\nallowed_depts: [FIN]\nsecurity_level: B\n---\n"
     act_as(app, who("ADMIN" if uploader == 2 else "DEPT_MANAGER", dept))
     body = request(app, "GET", f"{URL}/{job.job_id}").json()
     assert (body["status"], body["reject_reason"]) == ("rejected", shown)
@@ -556,42 +561,15 @@ def test_source_org_is_limited_to_the_column_width(app):
     assert issues(res) == ["DATA:INVALID_VALUE:source_org"]
 
 
-# --- 머리말 글 값의 개인정보(15차 1절 2번) ---------------------------------------------------------------------
+# --- 머리말 글 값의 개인정보: 접수는 받고 워커가 검수로 보냄(tests/integration/test_pii_review.py) ---
 
-@pytest.mark.parametrize("line, code", [
-    ('title: "지출결의서 900101-1234567 매뉴얼"', "DATA:PII_IN_HEADER:title:resident_registration_number"),
-    ('source_org: "계좌 110-123-456789"', "DATA:PII_IN_HEADER:source_org:account_number"),
-    ('source_url: "https://example.test/a?no=900101-1234567"', "DATA:PII_IN_HEADER:source_url:resident_registration_number"),
-    ('glossary_terms: [지출결의, 4111-1111-1111-1111]', "DATA:PII_IN_HEADER:glossary_terms:card_number"),
-])
-def test_header_pii_blocks_upload(app, line, code):
-    res = upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010").replace("---\n# 지출", f"{line}\n---\n# 지출"))
-    assert (res.status_code, res.json()["error"]["code"]) == (400, "VALIDATION_FAILED"), res.text
-    assert code in issues(res) and app.state.intake.jobs == {}
-
-
-@pytest.mark.parametrize("line", ['title: "홍길동 과장 연봉 5,200만 원 조정 통보"', 'title: "홍길동 연봉 52,000,000원"', 'chapter_name: "성명: 홍길동 연봉: 52,000,000원"', 'glossary_terms: [지출결의, 홍길동 과장 급여 350만원]'])
-def test_a_persons_pay_in_the_header_is_refused_whatever_the_setting_says(app, line):
-    """머리말은 가릴 수 없고 특정 사람의 급여는 어느 문서에도 남으면 안 됨(2026-12-27 사용자). 기준의 금액은 받음."""
+@pytest.mark.parametrize("line", ['title: "지출결의서 900101-1234567 매뉴얼"', 'title: "홍길동 과장 연봉 5,200만 원 조정 통보"', 'title: "재무팀 010-1234-5678 안내"', 'source_org: "계좌 110-123-456789"',
+                                  'source_url: "https://example.test/a?no=900101-1234567"', 'glossary_terms: [지출결의, 4111-1111-1111-1111]'])
+def test_a_header_with_personal_data_is_accepted_without_a_word_about_it(app, line):
     key = line.partition(":")[0]
     header = "".join(row + "\n" for row in DOC.replace("IT-FIN-008", "IT-FIN-010").split("---\n")[1].splitlines() if not row.startswith(key + ":"))
-    text = f"---\n{header}{{}}\n---\n# 지출\n본문.\n"
-    res = upload(app, text.format(line))
-    assert (res.status_code, issues(res), app.state.intake.jobs) == (400, [f"DATA:PII_IN_HEADER:{key}:salary"], {}), res.text
-    assert res.json()["error"]["message"] == "머리말 글 값에 주민·외국인등록·여권·운전면허·카드·계좌번호·급여가 있습니다." and "길동" not in res.text
-    assert upload(app, text.format('title: "과장급 연봉 5,200만 원 기준표"'), stored=[]).status_code == 202
-
-
-def test_header_phone_only_warns(app):
-    text = DOC.replace("IT-FIN-008", "IT-FIN-010").replace('title: "지출결의서 작성 매뉴얼"', 'title: "재무팀 02-1234-5678 안내"')
-    res = upload(app, text, stored=[])
-    assert res.status_code == 202, res.text
-    assert "WARN:PII_IN_HEADER:title:phone_number" in res.json()["warnings"]
-
-
-def test_source_url_phone_only_warns(app):
-    res = upload(app, "본문\n", stored=[], **FORM, source_url="https://example.test/tel/02-1234-5678")
-    assert res.status_code == 202 and "WARN:PII_IN_HEADER:source_url:phone_number" in res.json()["warnings"], res.text
+    res = upload(app, f"---\n{header}{line}\n---\n# 지출\n본문.\n", stored=[])
+    assert (res.status_code, res.json()["warnings"]) == (202, []), res.text
 
 
 @pytest.mark.parametrize("url", [
@@ -630,7 +608,7 @@ def test_reason_phone_and_salary_are_masked_in_the_audit_and_warned(app):
     res = upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), stored=[], reason="담당 010-1234-5678 연락. 홍길동 과장 급여 3,500,000원 조정")
     assert res.status_code == 202, res.text
     assert {"WARN:PII_IN_REASON:phone_number", "WARN:PII_IN_REASON:salary"} <= set(res.json()["warnings"])
-    assert "010-1234-5678" not in seen[0]["reason"] and "[연락처]" in seen[0]["reason"] and "[급여]" in seen[0]["reason"]
+    assert "010-1234-5678" not in seen[0]["reason"] and seen[0]["reason"] == "담당 ●●●-●●●●-●●●● 연락. 홍길동 과장 급여 ●●●●●●●●●● 조정"
 
 
 def test_body_pii_is_not_checked_at_the_gate(app):
@@ -995,7 +973,9 @@ def test_dept_manager_pending_review_conflict_returns_409_without_acl_denied(app
     assert (res.status_code, res.json()["error"]["code"]) == (409, "CONFLICT")
     assert app.state.intake.denied == []
 
-    act_as(app, who("ADMIN", "COMMON"))  # 기본값에서는 시스템 관리자의 것도 검수라 같이 막힘
+    act_as(app, who("ADMIN", "COMMON"))  # 다른 부서 B급은 ADMIN 도 못 봄(12-31 사용자) → 404
+    assert upload(app, DOC, mode="new_version", doc_id="IT-FIN-008").status_code == 404
+    act_as(app, who("ADMIN", "FIN"))  # 자기 부서 B급은 기본값에서 검수라 409
     assert upload(app, DOC, mode="new_version", doc_id="IT-FIN-008").status_code == 409
 
     # Immediate publish (requires_review=False) still allowed per boundary contract 4.3
@@ -1033,7 +1013,7 @@ def test_an_employee_revising_a_grade_a_document_of_the_own_department_gets_the_
     (("ADMIN", "FIN"), DOC.replace("IT-FIN-008", "IT-FIN-010").replace("allowed_depts: [FIN]", "allowed_depts: [FIN, HR]"),
      "new", None, {"security_level": "B", "allowed_depts": ["FIN", "HR"]}),
     # 새 판 · 등급 생략: 머리말로는 알 수 없는 그때 문서 등급(A)
-    (("ADMIN", "LGL"), DOC.replace("IT-FIN-008", "IT-LGL-001").replace("FIN", "LGL"), "new_version", "IT-LGL-001",
+    (("DEPT_MANAGER", "LGL"), DOC.replace("IT-FIN-008", "IT-LGL-001").replace("FIN", "LGL"), "new_version", "IT-LGL-001",
      {"security_level": "A", "allowed_depts": ["LGL"]}),
     # 새 판 · 등급을 적음
     (("ADMIN", "HR"), DOC.replace("IT-FIN-008", "IT-HR-001").replace("dept_owner: FIN\nallowed_depts: [FIN]",
@@ -1072,3 +1052,17 @@ def test_worker_stops_only_when_document_scope_is_wider_than_intake(doc, scope, 
     from rag_pipeline.worker import _widened_since_intake
 
     assert _widened_since_intake(doc, scope) is widened
+
+
+@pytest.mark.parametrize("account, status", [("ACTIVE", 503), ("PENDING", 403)])
+def test_an_upload_is_refused_before_the_file_is_read_while_the_original_store_is_down(app, account, status):
+    """권한은 먼저 봄: 올릴 수 없는 사람에게는 저장소의 상태를 알리지 않음."""
+    act_as(app, who(status=account))
+    app.state.servers = SimpleNamespace(alive=lambda name: name != "original_store")
+    read = []
+
+    async def body():
+        read.append(1)
+        yield b"x"
+    response = request(app, "POST", URL, content=body(), headers={"content-type": "multipart/form-data; boundary=x"})
+    assert response.status_code == status and not read

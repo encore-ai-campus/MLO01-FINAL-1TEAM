@@ -2,6 +2,7 @@
 import asyncio
 import inspect
 import logging
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
@@ -15,19 +16,22 @@ from rag_api.knowledge_engine.failures import attempt
 from rag_api.knowledge_engine.graph import _referenced_ids, _step_doc_ids, build_graph_meta, collect_graph_edges, filter_graph
 from rag_api.knowledge_engine.laws import LAW_TOP_K, LawQuery, fuse_laws, rank_laws
 from rag_api.knowledge_engine import ranking
-from rag_api.knowledge_engine.ports import (Embedder, GraphStore, IndexUnavailable, KeywordHit, KeywordIndex,
+from rag_api.knowledge_engine.ports import (Embedder, EmbedEgress, GraphStore, IndexUnavailable, KeywordHit, KeywordIndex,
                                             LawIndex, LawRow, VectorHit, VectorIndex)
-from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, KeywordToken, MatchedConcept, RelatedLaw,
-                                            RetrievalQuery, RetrievalResult, RetrievedChunk, Status, Trace)
+from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, GraphQuery, GraphSeed, KeywordToken,
+                                            MatchedConcept, RelatedLaw, RetrievalQuery, RetrievalResult, RetrievedChunk,
+                                            Status, Trace)
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept
 from rag_api.shared.config import Config
 from rag_shared import metrics
+from rag_shared.embedding import is_unanswered
 from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.search_tuning import SearchTuning
 from rag_shared.review_cycle import review_overdue
+from rag_shared.server_state import ServerState
 from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 log = logging.getLogger(__name__)
@@ -83,6 +87,8 @@ def fuse(keyword_rows: list, vector_rows: list, kw_tokens: set[str], tuning: Sea
         return found[r["chunk_id"]]
 
     def ranked(rows: list | None, weight: float):
+        if not weight:
+            return
         share = Fraction(str(weight))
         for rank, r in enumerate(rows or [], 1):
             score[r["chunk_id"]] = score.get(r["chunk_id"], 0) + share / (fusion.rrf_k + rank)
@@ -138,8 +144,8 @@ async def _timed(ms: dict[str, int], step: str, call):
         ms[step] = round((time.monotonic() - started) * 1000)
 
 
-def _accepts_pack_kwarg(embedder: Embedder) -> bool:
-    """`Embedder.embed_query` 가 `pack` 키워드를 받는지 초기화 시 1회만 판별합니다."""
+def _accepts_egress_kwarg(embedder: Embedder) -> bool:
+    """`Embedder.embed_query` 가 `egress` 키워드를 받는지 초기화 시 1회만 판별합니다."""
     embed_fn = getattr(embedder, "embed_query", None)
     if embed_fn is None:
         return False
@@ -147,7 +153,7 @@ def _accepts_pack_kwarg(embedder: Embedder) -> bool:
         params = inspect.signature(embed_fn).parameters
     except (TypeError, ValueError):
         return False
-    return "pack" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    return "egress" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
 class KnowledgeEngine:
@@ -162,7 +168,8 @@ class KnowledgeEngine:
         self.embedder = embedder
         self.cfg = cfg
         self.waits = waits
-        self._embedder_accepts_pack = _accepts_pack_kwarg(embedder)
+        self.server: ServerState | None = None  # 임베딩을 돌리는 엔진의 상태. 앱이 넣음
+        self._embedder_accepts_egress = _accepts_egress_kwarg(embedder)
 
     async def retrieve(self, q: RetrievalQuery, who: Reader, *, today: date) -> RetrievalResult:
         """`today`(한국 날짜)는 현행 판 조건의 "오늘". 부르는 쪽이 요청마다 한 번 계산해 배지와 같은 값을 넘김(기본값 없음: 빠뜨리면 TypeError).
@@ -201,12 +208,19 @@ class KnowledgeEngine:
         # 질의 임베딩은 한 번: 사내 벡터 채널과 법령 찾기가 같은 것을 기다림. 법령은 사내 채널과 함께 돎
         # law_text 가 따로 주어지면(멀티턴 rule_rewrite 폴백) 법령 검색만 원 질문 텍스트·임베딩을 씀
         ms: dict[str, int] = {}
-        vec = asyncio.ensure_future(_timed(ms, "embed", self._embed(q.text, pack=who.ctx.active_pack, question_text=q.question_text)))
+        sent: list[str] = []
+
+        def record_embed(what: str) -> None:
+            sent.append(what)
+            if q.on_embed is not None:
+                q.on_embed(what)
+
+        vec = asyncio.ensure_future(_timed(ms, "embed", self._embed(q.text, record_embed, pack=who.ctx.active_pack, question_text=q.question_text)))
         law_query = orig_query if q.law_text is None else " ".join(tokenize_ko(q.law_text))
         law_vec = (
             vec
             if (q.law_min is None or q.law_text is None)
-            else asyncio.ensure_future(self._embed(q.law_text, pack=who.ctx.active_pack))
+            else asyncio.ensure_future(self._embed(q.law_text, record_embed, pack=who.ctx.active_pack))
         )
         exp_hits: list[KeywordHit] = []
         related_hits: list[KeywordHit] = []
@@ -269,7 +283,7 @@ class KnowledgeEngine:
             first_stage = fuse(keyword_rows, vector_rows, kw_set, tuning, expansion_rows=exp_rows, related_rows=related_rows)
             seeds = list(dict.fromkeys(c.doc.doc_id for c in first_stage))
             graph_query = (orig_query or exp_only_query) if hierarchical else query
-            graph_rows = await _timed(ms, "graph", self._graph(flt, seeds[: tuning.graph.seed_documents], graph_query, hydrated, tuning.graph.hops))
+            graph_rows = await _timed(ms, "graph", self._graph(flt, GraphSeed(seeds[: tuning.graph.seed_documents], graph_query, tuning.graph.hops), hydrated))
             if graph_rows is None:
                 graph_rows, status = [], replace(status, is_fallback=True)
         chunks = fuse(keyword_rows, vector_rows, kw_set, tuning, graph_rows, expansion_rows=exp_rows, related_rows=related_rows)
@@ -279,7 +293,7 @@ class KnowledgeEngine:
             len({r["chunk_id"] for r in (*keyword_rows, *exp_rows, *related_rows)})
             if hierarchical else len(keyword_rows)
         )
-        trace = Trace(dict_version, tuple(kw_tokens), kw_hit_count, len(vector_rows), len(graph_rows), ms)
+        trace = Trace(dict_version, tuple(kw_tokens), kw_hit_count, len(vector_rows), len(graph_rows), ms, sent)
         concepts_out = [MatchedConcept(c.concept_id, c.canonical_term, c.synonyms, c.description) for c in matched]
         top1 = 1 - vector_rows[0]["distance"] if vector_rows else None  # 채우기를 통과한 벡터 1위
         return RetrievalResult(ordered or chunks, concepts_out, trace, status, top1, laws, q.ranker.version if ordered else None)
@@ -309,26 +323,38 @@ class KnowledgeEngine:
         hits = await attempt(call(*args), what, "keyword", event="search.keyword_fallback")
         return None if hits is None else list(hits)
 
-    async def _embed(self, text: str, *, pack: str | None = None, question_text: str | None = None) -> list[float] | None:
-        """질의 임베딩. 못 쓰면(꺼짐·장애·정책 거부·시간 초과) None: 사내·법령 모두 키워드만."""
+    def _call_embedder(self, text: str, egress: EmbedEgress, cancelled: threading.Event) -> list[float] | None:
+        if cancelled.is_set():
+            return None
+        if self._embedder_accepts_egress:
+            return self.embedder.embed_query(text, egress=egress)
+        return self.embedder.embed_query(text)
+
+    async def _embed(self, text: str, on_embed: Callable[[str], None] | None = None, *,
+                     pack: str | None = None, question_text: str | None = None) -> list[float] | None:
+        """질의 임베딩. 못 쓰면(꺼짐·장애·정책 거부·시간 초과) None: 사내·법령 모두 키워드만. 원격에 보낸 것은 `on_embed` 에 알림."""
         if not self.cfg.vector_channel_enabled:
             return None
+        if self.server is not None and not self.server.alive:
+            metrics.search_fallback("embedding")
+            return None
+        cancelled = threading.Event()
+        egress = EmbedEgress(pack=pack, question_text=question_text, note=on_embed)
         try:
-            # ponytail: to_thread 는 기본 실행기를 같이 씀. 시간 초과 뒤에도 스레드는 HTTP 시간 제한까지 남음. 문제가 되면 임베딩 전용 실행기.
-            extra = {"question_text": question_text} if question_text else {}
-            coro = (
-                asyncio.to_thread(self.embedder.embed_query, text, pack=pack, **extra)
-                if self._embedder_accepts_pack
-                else asyncio.to_thread(self.embedder.embed_query, text)
-            )
+            # ponytail: to_thread 는 기본 실행기를 같이 씀. 시간 초과 뒤에도 이미 보낸 HTTP 요청은 제한까지 남음.
             with metrics.embedding():
-                return await asyncio.wait_for(coro, self.cfg.embed_timeout_s)
+                return await asyncio.wait_for(asyncio.to_thread(self._call_embedder, text, egress, cancelled), self.cfg.embed_timeout_s)
         except Exception as e:
+            cancelled.set()
             # 예외 글은 남기지 않음(값이 들 수 있음, logs.py). 종류만. 요청마다 남아 traceback 도 뺌
             log.warning("임베딩 실패, 키워드 채널만 씀: %s", type(e).__name__,
                         extra={"event": "search.fallback", "code": type(e).__name__})
             metrics.search_fallback("embedding")
+            if self.server is not None and is_unanswered(e):
+                self.server.suspect()
             return None
+        finally:
+            cancelled.set()
 
     async def _vector(self, vec: asyncio.Future, flt: AccessFilter, k: int) -> list[VectorHit] | None:
         """사내 벡터 채널. 임베딩·벡터 색인을 못 쓰면 None(키워드만). 법령과 같은 임베딩을 기다리므로 shield."""
@@ -354,6 +380,7 @@ class KnowledgeEngine:
             # 예외 글은 남기지 않음(logs.py). 종류만. reason_codes 에는 더하지 않음(명세에 없는 값)
             code = type(e.__cause__ or e).__name__
             log.warning("관련 법령 찾기 실패, 빈 목록으로: %s", code, extra={"event": "search.laws_failed", "code": code})
+            metrics.search_fallback("law")
             return []
         return fuse_laws(keyword_rows, vector_rows, q.tuning, q.law_min)
 
@@ -395,17 +422,18 @@ class KnowledgeEngine:
         }
         return {d: m for d, m in metas.items() if m}
 
-    async def _graph(self, flt: AccessFilter, seeds: list[str], query: str, hydrated: dict[str, dict], hops: int) -> list[dict] | None:
+    async def _graph(self, flt: AccessFilter, seed: GraphSeed, hydrated: dict[str, dict]) -> list[dict] | None:
         """그래프 채널(설계 §4.2 5번): 상위 문서(씨앗) 자신과 그 앞뒤 단계 문서마다 대표 청크. 공용 조건(`flt`)을
         통과한 문서만. 아직 안 채운 대표 청크만 원본 저장소에서 한 번 더 채웁니다. 관계나 대표 청크를 못 읽으면 None."""
-        metas = await self._graph_meta(flt, seeds, hops) if seeds else {}
+        seeds = list(seed.doc_ids)
+        metas = await self._graph_meta(flt, seeds, seed.hops) if seeds else {}
         if metas is None:
             return None
-        docs = list(dict.fromkeys([*seeds, *(d for seed in seeds for d in _step_doc_ids(metas.get(seed, {})))]))
+        docs = list(dict.fromkeys([*seeds, *(d for s in seeds for d in _step_doc_ids(metas.get(s, {})))]))
         if not docs:
             return []
         hits = await self._keyword_lane("그래프 대표 청크 조회 실패, 그래프 채널 생략",
-                                        self.keyword.representative, flt, docs, query)
+                                        self.keyword.representative, flt, docs, seed.query)
         if hits is None:
             return None
         missing_ids = list(dict.fromkeys(h.chunk_id for h in hits if h.chunk_id not in hydrated))
@@ -472,15 +500,15 @@ class KnowledgeEngine:
                 hits.append((-overlap, r["doc_id"], DiscoverHint(r["doc_id"], r["title"], r["dept_name"], r["dept_owner"])))
         return [h[2] for h in sorted(hits)][: tuning.display.hidden_notices]
 
-    async def procedure_graph(self, doc_ids: list[str], who: Reader, *, today: date,
-                              gate: Gate, hops: int) -> list[GraphItem] | None:
+    async def procedure_graph(self, query: GraphQuery, who: Reader, *, today: date) -> list[GraphItem] | None:
         """요청 문서(볼 수 있는 현행 문서만)의 앞뒤 `hops` 단계 협업 그래프(설계 §5). 가리키는 문서는 한 번에 조회. 관계를 못 읽으면 None."""
+        doc_ids = list(query.doc_ids)
         packs = active_packs(who.ctx, False)
-        scope = authorization_scope(who, packs, today, gate=gate)
-        metas = await self._graph_meta(AccessFilter(scope, SearchCriteria()), doc_ids, hops)
+        scope = authorization_scope(who, packs, today, gate=query.gate)
+        metas = await self._graph_meta(AccessFilter(scope, SearchCriteria()), doc_ids, query.hops)
         if metas is None:
             return None
         targets = set().union(*map(_referenced_ids, metas.values()), (d for d, meta in metas.items() if meta["conflicts"]))
-        docs = await self.store.graph_targets(who, packs, sorted(targets), today, gate=gate) if targets else {}
+        docs = await self.store.graph_targets(who, packs, sorted(targets), today, gate=query.gate) if targets else {}
         shown = {d: filter_graph(d, metas[d], docs) for d in doc_ids if metas.get(d)}
         return [GraphItem(d, meta) for d, meta in shown.items() if meta]

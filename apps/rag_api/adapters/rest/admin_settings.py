@@ -10,13 +10,14 @@ from rag_api.adapters.rest.deps import (
     _PRIVATE_NO_STORE,
     _PRIVATE_NO_STORE_HEADERS,
     _REASON_400,
-    pii_block,
+    pii_policy,
     request_features,
     require_feature,
     require_feature_in_pack,
 )
+from rag_api.auth import pack_reauth
 from rag_api.auth.context import AuthContext
-from rag_api.contracts.common import ApiError, trace_id
+from rag_api.contracts.common import trace_id
 from rag_api.contracts.feedback_review import (
     FeedbackDetailResponse,
     FeedbackUpdateRequest,
@@ -45,9 +46,14 @@ _FEEDBACK_404 = "NOT_FOUND: 없는 신고, PG 보관 분기 밖 신고 또는 �
 PackManager = Annotated[AuthContext, Depends(require_feature("manage_packs"))]
 
 
-async def require_pack_switch_reauth(ctx: PackManager) -> AuthContext:
-    """서버 재인증 연동 전에는 권한이 있어도 업무 팩 전환을 막음(WEB 과 같은 403). 권한 확인 뒤 · 본문 검증 전."""
-    raise ApiError(403, "REAUTH_REQUIRED", "서버 재인증 연동 후 업무 팩을 변경할 수 있습니다.")
+@router.post("/packs/reauth", include_in_schema=False)
+async def reauthenticate_pack(request: Request, response: Response, ctx: PackManager):
+    return await pack_reauth.authorize(request, response, ctx.user_id)
+
+
+async def require_pack_switch_reauth(request: Request, ctx: PackManager) -> AuthContext:
+    await pack_reauth.consume(request, ctx.user_id)
+    return ctx
 
 
 async def _review_caller(request: Request, response: Response,
@@ -56,7 +62,7 @@ async def _review_caller(request: Request, response: Response,
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return detail.Caller(request_reader(request, ctx), dict(request_departments(request) or {}), trace_id(request), client_ip(request),
                          request_features(request, ctx).depts("review_feedback"), request_policy(request, "feedback_policy"),
-                         pii_block(request), view_policy(request).hide_answers_citing_levels,  # 의존성과 같은 요청 고정 스냅샷
+                         pii_policy(request), view_policy(request).hide_answers_citing_levels,  # 의존성과 같은 요청 고정 스냅샷
                          request.app.state.split_version)
 
 
@@ -82,7 +88,7 @@ async def export_golden_candidates(request: Request, response: Response, query: 
                                    ctx: Annotated[AuthContext, Depends(require_feature_in_pack("export_golden"))]) -> Response:
     # 범위는 전사(신고 검수 설정과 따로, 계획 1.2), 등급 · 개인정보 종류는 요청 고정 스냅샷
     caller = detail.Caller(request_reader(request, ctx), {}, trace_id(request), client_ip(request), "all",
-                           request_policy(request, "feedback_policy"), pii_block(request), view_policy(request).hide_answers_citing_levels,
+                           request_policy(request, "feedback_policy"), pii_policy(request), view_policy(request).hide_answers_citing_levels,
                            request.app.state.split_version)
     cases = await export.golden_cases(request.app.state.pool, caller, query)
     if query.format == "json":
@@ -200,7 +206,7 @@ async def get_packs(request: Request, response: Response, ctx: PackManager) -> P
                 **error_responses({
                     400: _REASON_400,
                     401: None,
-                    403: _FEATURE_403 + " · REAUTH_REQUIRED: 서버 재인증 연동 전 업무 팩 변경 차단",
+                    403: _FEATURE_403 + " · REAUTH_REQUIRED: 관리자 재인증 필요",
                     409: "CONFLICT: 검증 게이트 미충족(강제 사유 필요 또는 강제 모드 차단) 또는 보안 위반(ACL 누수·법령 혼입)",
                     413: None, 422: None, 500: None, 503: None,
                 }),
@@ -213,8 +219,9 @@ async def put_active_pack(
 ) -> PackSwitchResponse:
     s = request.app.state
     result = await packs.switch_active_pack(
-        request.app, s.pool, body, ctx, trace_id(request), ip=client_ip(request),
-        pii_block=pii_block(request),
+        request.app, s.pool, body, ctx, trace_id(request),
+        reauthenticated=getattr(request.state, "pack_reauthenticated", False), ip=client_ip(request),
+        pii_policy=pii_policy(request),
     )
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result

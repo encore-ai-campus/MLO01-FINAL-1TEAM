@@ -41,6 +41,12 @@ def listen(app_factory, *, lifespan):
                 raise RuntimeError("Loopback test server did not stop")
 
 
+def caller(args):
+    """앱이 넘긴 사용자 정보. 인자의 자리와 감싼 모양은 앱이 바꿀 수 있어 찾아서 봄."""
+    found = (getattr(arg, "ctx", arg) for arg in args)
+    return next(ctx for ctx in found if hasattr(ctx, "principal_type"))
+
+
 class AppContractTests(TestCase):
     def test_expired_session_keeps_public_acl_and_requires_auth_for_qa(self):
         origin = "https://upmutok.test"
@@ -62,8 +68,9 @@ class AppContractTests(TestCase):
         )
         search = AsyncMock(return_value=result)
 
-        async def view(engine, pool, departments, rules, doc_id, version, chunk, ctx, trace, *, ip):
-            self.assertEqual(ctx.principal_type, "anonymous")
+        async def view(*args, ip):
+            self.assertEqual(caller(args).principal_type, "anonymous")
+            doc_id, trace = next(arg for arg in args if arg in ("PUBLIC", "PRIVATE")), args[-1]
             if doc_id == "PRIVATE":
                 raise ApiError(404, "NOT_FOUND", "문서를 찾을 수 없습니다.")
             return DocumentResponse(doc_id=doc_id, title="공개 문서", doc_type="official_policy",
@@ -78,7 +85,7 @@ class AppContractTests(TestCase):
         with patch("rag_api.search.service.search_documents", search), patch("rag_api.documents.service.view", view):
             self.assertFalse(client.get("/api/v1/ui/context").json()["authenticated"])
             self.assertEqual(client.post("/api/v1/search/documents", json={"query": "출장"}).status_code, 200)
-            self.assertEqual(search.await_args.args[4].principal_type, "anonymous")
+            self.assertEqual(caller(search.await_args.args).principal_type, "anonymous")
             self.assertEqual(client.get("/api/v1/documents/PUBLIC").status_code, 200)
             self.assertEqual(client.get("/api/v1/documents/PRIVATE").status_code, 404)
             self.assertEqual(client.post("/api/v1/qa/answers", json={"question": "출장"}).status_code, 401)
@@ -123,7 +130,7 @@ class AppContractTests(TestCase):
                     rendered = client.post("/ui/search", data={"query": "출장"}, headers=headers)
                     self.assertEqual(rendered.status_code, 200)
                     self.assertIn("일부 검색 기능에 제한", rendered.text)
-                    self.assertEqual(search.await_args.args[4].principal_type, "anonymous")
+                    self.assertEqual(caller(search.await_args.args).principal_type, "anonymous")
                     missing = client.post("/ui/search", data={"query": ""}, headers=headers)
                     self.assertEqual(missing.status_code, 422)
                     doc = client.get("/ui/documents/PRIVATE?doc_version=v1&chunk_id=c1", headers=headers)

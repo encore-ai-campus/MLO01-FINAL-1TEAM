@@ -3,7 +3,9 @@ import logging
 
 from pydantic import BaseModel
 
+from rag_pipeline.index_profile import in_use
 from rag_shared.policy_settings import read_policy
+from rag_shared.policy_settings.index_profile import Chunking
 
 log = logging.getLogger(__name__)
 SETTING_INVALID = "TEMP:SETTING_INVALID"  # 정책 값이 틀리고 들고 있는 값도 없음: 횟수를 쓰지 않고 대기(`Worker._retry`)
@@ -28,3 +30,11 @@ async def job_policy(conn, key: str, last: dict, trace_id: str | None) -> BaseMo
         if key not in last:
             raise JobError(SETTING_INVALID) from None
     return last[key]
+
+
+async def job_sizes(conn) -> Chunking:
+    """이 작업이 쪼갤 숫자. 틀린 값이면 고쳐질 때까지 대기: 이전 값으로 쪼개면 첫 조각이 그 값으로 굳음."""
+    try:
+        return await in_use(conn)
+    except ValueError:
+        raise JobError(SETTING_INVALID) from None

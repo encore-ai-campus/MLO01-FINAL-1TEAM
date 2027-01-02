@@ -36,7 +36,7 @@ QUERY = {"query": "회사 규정 출장비 정산 기준"}
 
 
 @pytest.fixture
-def app_settings(monkeypatch):
+def app_settings(monkeypatch, engines_up):
     for key, value in {
         "ACTIVE_PACKS": "base,it_service", "VECTOR_CHANNEL_ENABLED": "true",
         "EMBED_BASE_URL": "http://127.0.0.1:1/v1", "LLM_BASE_URL": "", "LLM_PROVIDER": "compatible",
@@ -60,7 +60,7 @@ async def serve(app):
         listener.bind(("127.0.0.1", 0))
         host, port = listener.getsockname()
         server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, ws="none", proxy_headers=False,
-                                               lifespan="on", log_level="error", access_log=False))
+                                               lifespan="on", log_config=None))  # 로그 수준 · 설정을 주면 uvicorn 이 프로세스 전체의 로거를 바꾸고 되돌리지 않음
         task = asyncio.create_task(server.serve(sockets=[listener]))
         try:
             async with asyncio.timeout(8):

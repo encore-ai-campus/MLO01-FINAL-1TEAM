@@ -9,11 +9,14 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from uuid import UUID
 
+from rag_pipeline import document_pii
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
 from rag_pipeline.offboarding.items import Item
 from rag_pipeline.offboarding.values import Finder, redacted_hash
 from rag_pipeline.retag_sql import doc_update
+from rag_shared.account_state import lock_accounts
 from rag_shared.embedding import embed_text
+from rag_shared.policy_settings import read_policy
 from rag_shared.source_check import TITLE_MAX
 from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import header_or_empty
@@ -54,6 +57,7 @@ class Redactor:
     finder: Finder
     embed: Embed
     reason: str
+    before_writing: Callable[[], Awaitable[None]] | None = None
 
 
 @dataclass(frozen=True)
@@ -92,6 +96,7 @@ class _Plan:
     source_org: str | None
     source_url: str | None
     chunks: tuple[_Chunk, ...]  # 고칠 조각만
+    before_writing: Callable[[], Awaitable[None]] | None = None
     vectors: dict[str, list[float]] = field(default_factory=dict)  # 임베딩에 넣은 글 → 벡터
 
 
@@ -112,7 +117,7 @@ def _plan(text: VersionText, how: Redactor) -> _Plan:
         chunk = _Chunk(chunk_id, section, content, section != old_section, embedded, embedded != _embed_input(old, old_section, old_content))
         if chunk.new_text or retitled:
             chunks.append(chunk)
-    return _Plan(how.reason, raw, title, source_org[:SOURCE_ORG_MAX] or None, source_url or None, tuple(chunks))
+    return _Plan(how.reason, raw, title, source_org[:SOURCE_ORG_MAX] or None, source_url or None, tuple(chunks), how.before_writing)
 
 
 async def _write_chunks(conn, text: VersionText, plan: _Plan) -> None:
@@ -131,7 +136,10 @@ async def _write_chunks(conn, text: VersionText, plan: _Plan) -> None:
 
 
 async def _write(conn, item: Item, text: VersionText, plan: _Plan) -> None:
-    """부르는 쪽 트랜잭션 안에서. 잠그는 차례는 게시 · 복원과 같음(사전 → 문서)."""
+    """부르는 쪽 트랜잭션 안에서. 잠그는 차례는 계정 → 사전 → 문서."""
+    if plan.before_writing is not None:
+        await lock_accounts(conn)
+        await plan.before_writing()
     await lock_dictionary(conn)
     await conn.execute(LOCK_SQL, item.doc_id)
     if await VersionText.read(conn, item.version_id) != text:
@@ -139,6 +147,9 @@ async def _write(conn, item: Item, text: VersionText, plan: _Plan) -> None:
     # 글이 그대로면 해시도 그대로: 같은 원본을 다시 올린 것은 바뀐 것이 없는 업로드로 끝남
     new_hash = redacted_hash(plan.raw) if plan.raw != text.row["raw_markdown"] else None
     await conn.execute(VERSION_FUNCTION, item.version_id, plan.raw, new_hash, plan.reason)
+    if new_hash is not None and text.row["version_status"] == "pending_review":  # 걸린 자리는 글이 바뀔 때 DB 트리거가 지움(증분 20261231_12)
+        policy, staff = await read_policy(conn, "input_pii_policy"), await document_pii.staff_of(conn)
+        await document_pii.save(conn, item.version_id, plan.raw, document_pii.look_again(plan.raw, policy, staff))
     if plan.chunks:
         await _write_chunks(conn, text, plan)
     if plan.title != text.row["title"]:

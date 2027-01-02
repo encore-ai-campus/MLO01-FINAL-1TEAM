@@ -73,3 +73,23 @@ def test_another_slot_brings_its_own_scores(tmp_path, monkeypatch):
 
 def test_the_result_says_how_much_was_measured(tmp_path):
     assert cmd.measured(side(tmp_path, "now")) == {"retrieval": {"questions": 1, "golden_sha": "g"}, "qa": {"questions": 1, "golden_sha": None}, "ragas": {"questions": 1, "golden_sha": None}}
+
+
+def test_ranking_requires_all_three_evaluations_and_rejects_scores_summary(tmp_path):
+    summary_path = tmp_path / "scores.json"
+    summary_path.write_text(json.dumps({"model_sha256": "sha", "scores": {"leaks": 0, "law_mixed": 0, "non_current": 0, "model_not_used": 0,
+                                                                          "recall": 1.0, "answer_points": 1.0, "faithfulness": 1.0, "not_refused": 0, "compute_ms_p95": 1.0}}))
+    only_scores = cmd.read_side([summary_path])
+    assert not cmd.same_conditions(only_scores, only_scores, "ranking")
+    assert not only_scores.judged(require_ragas=True)
+    assert all(v is None for v in cmd.scores_of(only_scores, "ranking").values())
+    full = side(tmp_path, "full")
+    assert cmd.same_conditions(full, full, "ranking")
+    assert full.judged(require_ragas=True)
+    for drop in ("retrieval", "qa", "ragas"):
+        partial = cmd.Side({k: v for k, v in full.results.items() if k != drop}, {k: v for k, v in full.files.items() if k != drop})
+        assert not cmd.same_conditions(partial, partial, "ranking")
+        if drop in ("qa", "ragas"):
+            assert not partial.judged(require_ragas=True)
+    mixed = cmd.Side(full.results | {"scores": only_scores.results["scores"]}, full.files | only_scores.files)
+    assert not cmd.same_conditions(mixed, mixed, "ranking")

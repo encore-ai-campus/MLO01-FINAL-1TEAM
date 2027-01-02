@@ -117,11 +117,20 @@ def choose(records: Mapping[UUID, Mapping], events: Iterable[AccountEvent], stat
     return chosen
 
 
+def is_target(record: Mapping | None, event: AccountEvent | None, status: str | None, rule: Rule) -> bool:
+    """최신 계정 상태 · 감사 · 설정으로 아직 퇴사 폐기 대상인지 판정."""
+    if status != "inactive":
+        return False
+    return _leave(recorded_leave(record), later_event(event, record), rule, Chosen()) is not None
+
+
 def _leave(recorded: Leave | None, event: AccountEvent | None, rule: Rule, chosen: Chosen) -> Leave | None:
     """퇴사로 볼 일. 기록한 뒤에 다른 일이 있었으면 그 일로 다시 살핌."""
     if event is None:
         return recorded
-    if event.action != "deactivate" or event.at < rule.since:
+    if event.action != "deactivate":
+        return None
+    if recorded is None and event.at < rule.since:
         return None
     if event.reason not in rule.policy.reasons:
         chosen.unlisted += 1

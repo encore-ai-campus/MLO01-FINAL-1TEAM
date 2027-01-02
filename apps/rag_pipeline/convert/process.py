@@ -2,15 +2,23 @@
 
     done = await convert(data, "docx", Limits(max_pages=300, timeout_seconds=60))   # Converted(markdown, warnings)
     실패는 ConvertError.code — `DATA:CONVERT_*`. 다시 해도 같으므로 재시도하지 않음
+
+스캔한 쪽은 프로세스가 내보낸 그림을 여기서 글자 읽기 서버에 보내고 읽은 글을 돌려줌(`Reading`). 그 서버의 실패는 `ReadFailed`.
 """
 import asyncio
 import json
 import os
 import signal
 import sys
+from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Self
 
 from rag_pipeline.convert.errors import FAILURES, FORMATS, OUT_OF_MEMORY, Converted, ConvertError, Limits
+from rag_pipeline.convert.messages import BLOCKS, FILE, HEAD, PICTURE, dump_blocks
+from rag_shared.policy_settings.scan import ScanPolicy
+from rag_shared.text_reading import TextReader
 
 _APPS = str(Path(__file__).resolve().parents[2])
 # `-I` 는 환경 변수와 지금 폴더의 모듈을 읽지 않음. 앱의 자리만 직접 알려 줌
@@ -20,23 +28,81 @@ _ENV = {"LANG": "C.UTF-8", "PATH": os.defpath, "MALLOC_ARENA_MAX": "1"}
 _ENDED = {-signal.SIGXCPU: "TIMEOUT", OUT_OF_MEMORY: "TOO_LARGE", -signal.SIGKILL: "TOO_LARGE"}  # SIGKILL 은 메모리가 모자라 운영체제가 끝낸 것
 
 
-async def convert(data: bytes, kind: str, limits: Limits) -> Converted:
+@dataclass(frozen=True)
+class Reading:
+    """스캔한 쪽을 읽는 법."""
+    reader: TextReader
+    max_pages: int
+    timeout_seconds: int  # 문서 하나의 그림을 읽는 시간의 합. 바꾸는 시간(`Limits`)과 따로 세고, 한 장을 받은 뒤에 봄
+
+    @classmethod
+    def of(cls, reader: TextReader | None, policy: ScanPolicy) -> Self | None:
+        """서버가 없거나 회사가 끄면 None: 스캔본은 `SCANNED` 로 실패."""
+        return cls(reader, policy.max_pages, policy.timeout_seconds) if reader and policy.enabled else None
+
+    async def read(self, picture: bytes) -> tuple[bytes, float]:
+        clock = asyncio.get_running_loop().time
+        async with self.reader.slot():
+            started = clock()
+            return dump_blocks(await self.reader.read(picture)), clock() - started
+
+
+async def convert(data: bytes, kind: str, limits: Limits, reading: Reading | None = None) -> Converted:
     if kind not in FORMATS:
         raise ConvertError("FORMAT_MISMATCH")
-    arguments = json.dumps([os.getpid(), kind, limits.max_pages, limits.timeout_seconds, limits.max_xml_bytes, limits.memory_bytes])
+    arguments = json.dumps([os.getpid(), kind, reading.max_pages if reading else 0, limits.max_pages, limits.timeout_seconds, limits.max_xml_bytes, limits.memory_bytes, limits.copy_ban])
     child = await asyncio.create_subprocess_exec(
         sys.executable, "-I", "-c", _START, arguments, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL, env=_ENV, cwd="/")  # 표준 오류에는 문서의 글이 섞일 수 있음
     try:
-        async with asyncio.timeout(limits.timeout_seconds):
-            answer, _ = await child.communicate(data)
-    except TimeoutError:
-        raise ConvertError("TIMEOUT") from None
-    finally:  # 시간 초과 · 취소
-        if child.returncode is None:
-            child.kill()
-            await child.wait()
+        answer = await _talk(child, data, limits.timeout_seconds, reading)
+    finally:  # 시간 초과 · 취소 · 읽지 못함
+        await _stop_child(child)
     return _result(child.returncode, answer)
+
+
+async def _stop_child(child: asyncio.subprocess.Process) -> None:
+    if child.returncode is not None:
+        return
+    with suppress(ProcessLookupError):
+        child.kill()
+    await child.wait()
+
+
+async def _talk(child: asyncio.subprocess.Process, data: bytes, seconds: float, reading: Reading | None) -> bytes:
+    """끝난 답. 그 사이에 온 그림은 읽어서 돌려줌."""
+    kind, message, reading_seconds = FILE, data, reading.timeout_seconds if reading else 0
+    clock = asyncio.get_running_loop().time
+    while True:
+        started = clock()
+        try:
+            kind, message = await asyncio.wait_for(_exchange(child, kind, message), seconds)
+        except TimeoutError:
+            raise ConvertError("TIMEOUT") from None
+        seconds -= clock() - started
+        if kind != PICTURE:
+            return message
+        message, spent = await reading.read(message)  # 도중에 끊지 않음: 답 없는 서버는 `ReadFailed` 로 다시 할 일
+        kind = BLOCKS
+        reading_seconds -= spent
+        if reading_seconds <= 0:
+            raise ConvertError("SCAN_TIMEOUT")
+
+
+async def _exchange(child: asyncio.subprocess.Process, kind: bytes, message: bytes) -> tuple[bytes, bytes]:
+    """하나를 보내고 하나를 받음. 답 없이 끝난 프로세스면 빈 것이고, 까닭은 끝 코드에 있음."""
+    with suppress(ConnectionError):  # 받기 전에 끝남
+        child.stdin.write(HEAD.pack(kind, len(message)))
+        child.stdin.write(message)
+        await child.stdin.drain()
+    try:
+        kind, size = HEAD.unpack(await child.stdout.readexactly(HEAD.size))
+        received = await child.stdout.readexactly(size)
+    except asyncio.IncompleteReadError:
+        kind, received = b"", b""
+    if kind != PICTURE:
+        await child.wait()
+    return kind, received
 
 
 def _result(returncode: int, answer: bytes) -> Converted:

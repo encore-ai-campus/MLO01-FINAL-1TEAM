@@ -127,7 +127,8 @@ def test_deterministic_metrics_zero_division_returns_none():
 
 def test_temporal_validity_laws_against_refined_law_meta(tmp_path):
     laws_jsonl = [
-        {"doc_code": "LAW-1", "law_version": "v2.0", "status": "active", "effective_from": "2025-01-01", "effective_to": ""},
+        {"doc_code": "LAW-1", "law_version": "v2.0", "status": "active", "effective_from": "2025-01-01", "effective_to": "",
+         "content_markdown": "앞\u2028가운데\x85끝"},
         {"doc_code": "LAW-1", "law_version": "v1.0", "status": "archived", "effective_from": "2020-01-01", "effective_to": "2024-12-31"},
         {"doc_code": "LAW-2", "law_version": "v1.0", "status": "active", "effective_from": "2027-01-01", "effective_to": ""},
         {"doc_code": "LAW-3", "law_version": "v1.0", "status": "active", "effective_from": "2020-01-01", "effective_to": "2026-01-01"},
@@ -189,7 +190,8 @@ def test_recompute_file_and_cli_backwards_compatible(tmp_path):
     }), encoding="utf-8")
 
     trace = tmp_path / "trace.jsonl"
-    trace.write_text(json.dumps({"today": "2026-12-11", "id": "Q1", "related_laws": [{"doc_code": "LAW-1", "law_version": "v1.0", "effective_from": "2025-05-01"}]}) + "\n", encoding="utf-8")
+    trace.write_text(json.dumps({"today": "2026-12-11", "id": "Q1", "related_laws": [{"doc_code": "LAW-1", "law_version": "v1.0", "effective_from": "2025-05-01",
+                                                                                        "text": "앞\u2028뒤\x85끝"}]}, ensure_ascii=False) + "\n", encoding="utf-8")  # 글의 U+2028 · U+0085 는 줄이 아님
 
     # 찾은 과정 없이: law_valid_rate=None
     no_snap = eval_retrieval.recompute_file(eval_json, data_dir=data_dir)
@@ -329,7 +331,8 @@ def test_the_hash_of_the_view_rules_follows_only_what_opens_documents():
     named = {"roles": roles["roles"] | {"EMPLOYEE": {"name": "직원"}}}
     assert sha() == sha(view | {"hide_answers_citing_levels": ["B"]}) == sha(roles=named)
     opened = {"roles": roles["roles"] | {"EMPLOYEE": {"name": "사원", "grade_a": ["own_dept"]}}}
-    assert len({sha(), sha(view | {"rules": view["rules"][:1]}), sha(roles=opened)}) == 3
+    narrowed = view | {"rules": [view["rules"][0] | {"allowed_depts": ["own_dept"]}]}
+    assert len({sha(), sha(narrowed), sha(roles=opened)}) == 3
 
 
 def test_the_score_of_a_question_comes_from_the_way_the_server_searches():

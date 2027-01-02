@@ -9,6 +9,7 @@ from rag_api.contracts.common import Status
 from rag_api.contracts.search import ArchiveHit, ArchiveSearchRequest, ArchiveSearchResponse
 from rag_api.documents.service import HEAD_CHARS
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs
+from rag_api.knowledge_engine.ports import ArchiveQuery
 from rag_api.search.service import term_cards
 from rag_shared.current_version import today_kst
 from rag_shared.policy.document_view import Reader, Viewer, can_open_version, readable_depts, version_level
@@ -329,9 +330,10 @@ async def text_hits(conn, req, who, today, snippet_chars, limit, chunkless) -> l
     return [ArchiveHit(**dict(allowed[row["version_id"]][0]), snippet=next(exact if row["exact"] else fuzzy)) for row in ranked]
 
 
-async def search(pool, req: ArchiveSearchRequest, who: Reader, trace_id: str, snippet_chars: int,
-                 *, today: date | None = None) -> ArchiveSearchResponse:
-    today = today or today_kst()
+async def search(pool, query: ArchiveQuery, who: Reader) -> ArchiveSearchResponse:
+    req = query.body
+    today = query.today or today_kst()
+    snippet_chars = query.tuning.display.snippet_chars
     tokens = tokenize_ko(req.query)  # The chunk tsv unit, as in the basic search; no dictionary expansion.
     results = []
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
@@ -344,4 +346,4 @@ async def search(pool, req: ArchiveSearchRequest, who: Reader, trace_id: str, sn
         if len(results) < req.limit:  # Versions with chunks come first, so skipping this when they fill `limit` keeps the result.
             results += await text_hits(conn, req, who, today, snippet_chars, req.limit - len(results), bool(lexemes))
     cards = term_cards(req.query, who, active_packs(who.ctx, False))
-    return ArchiveSearchResponse(results=results, term_cards=cards, status=Status(), trace_id=trace_id)
+    return ArchiveSearchResponse(results=results, term_cards=cards, status=Status(), trace_id=query.trace_id)

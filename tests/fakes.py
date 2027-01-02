@@ -8,14 +8,17 @@ import shutil
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 from rag_api.qa.service import QASettings
 from rag_api.settings.departments import QADepartments
+from rag_shared.chunking import Cut
 from rag_shared.llm import LLMFailed, _check_before_sending
 from rag_shared.embed_check import load_reference
 from rag_shared.policy_settings import DEFAULTS
+from rag_shared.policy_settings.index_profile import Chunking
 from rag_shared.policy_settings.search_tuning import SearchTuning
 
 
@@ -24,12 +27,23 @@ def settings_snapshot(**values) -> SimpleNamespace:
     return SimpleNamespace(**{"active_pack": "it_service", "departments": {}, **DEFAULTS, **values})
 
 
+def records_saved(monkeypatch) -> None:
+    """DB 없이 답변 경로만 보는 시험: 답변 기록은 저장된 것으로(저장은 통합 `test_answer_record.py` 가 봄)."""
+    monkeypatch.setattr("rag_api.qa.trail_store.save", AsyncMock(return_value=True))
+
+
 def limited(**values) -> SimpleNamespace:
     """`request_limits` 의 몇 칸만 바꾼 스냅샷."""
     return settings_snapshot(departments={"FIN": "재무"}, request_limits=DEFAULTS["request_limits"].model_copy(update=values))
 
 
 TUNING = DEFAULTS["search_tuning"]
+SIZES = DEFAULTS["index_profile"].chunking
+
+
+def cut_by(tok, max_tokens: int = 1024, **sizes) -> Cut:
+    """쪼개는 한 벌: 규격의 숫자에서 `sizes` 만 바꿈."""
+    return Cut(tok, max_tokens, Chunking(**SIZES.model_dump() | sizes))
 
 
 def tuned(**values) -> SearchTuning:
@@ -42,7 +56,7 @@ def tuned(**values) -> SearchTuning:
 
 
 # `qa.service.answer` 가 요청의 설정에서 받는 값(기본값)
-QA_SETTINGS = QASettings(departments={}, qa_departments=QADepartments({}, {}), pii_block=DEFAULTS["input_pii_policy"].block_types,
+QA_SETTINGS = QASettings(departments={}, qa_departments=QADepartments({}, {}), pii_policy=DEFAULTS["input_pii_policy"],
                          max_question_chars=DEFAULTS["request_limits"].qa_question_max_chars, history=DEFAULTS["qa_history"],
                          review_cycle=DEFAULTS["document_review_cycle"], evidence=DEFAULTS["answer_evidence"], texts=DEFAULTS["answer_texts"],
                          tuning=TUNING)

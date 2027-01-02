@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 import asyncpg
 import pytest
-from fakes import real_tokenizer_path, settings_snapshot
+from fakes import cut_by, real_tokenizer_path, settings_snapshot
 from feature_rules import feature_rules
 from integration_common import apply_increment
 from test_api_feedback import HEADER, add_version
@@ -27,6 +27,7 @@ from rag_shared.auth_context import get_auth_context
 from rag_shared.chunking import archive_json, chunk_markdown, version_chunks
 from rag_shared.current_version import KST
 from rag_shared.embed_tokens import load_tokenizer
+from rag_shared.policy_settings import parse_setting
 
 BASE = "/admin/v1/feedback/"
 EXPORT = BASE + "golden-candidates/export"
@@ -107,7 +108,7 @@ def test_a_cleaned_up_chunk_is_found_again_in_the_text_of_its_version(clock):
     tok = load_tokenizer(real_tokenizer_path())
     raw = head("C", "ALL_EMP").replace("fixture archived body", "# 제목\n\n" + "\n".join(
         f"## 제{i}장\n### 제{i}조 (기준)\n{i}번째 조의 옛 기준입니다. " + "정산 기한과 절차를 적습니다. " * 20 + "\n" for i in (1, 2, 3)))
-    same = chunk_markdown({"doc_id": "FB-CUT", "doc_version": "v0.8", "title": ""}, raw.split("---\n", 2)[2], tok)
+    same = chunk_markdown({"doc_id": "FB-CUT", "doc_version": "v0.8", "title": ""}, raw.split("---\n", 2)[2], cut_by(tok))
     assert len(same) == 3
 
     async def run():
@@ -120,7 +121,7 @@ def test_a_cleaned_up_chunk_is_found_again_in_the_text_of_its_version(clock):
             second, unknown, closed = "FB-CUT::v0.8::c002", "FB-CUT::v0.8::c009", "FB-CUT::v0.7::c002"
             feedback = await add_feedback(owner, 311, [second, unknown, closed], [version, hidden])
             api = Api(pool)
-            api.app.state.split_version = partial(version_chunks, tok=tok)
+            api.app.state.split_version = partial(version_chunks, cut=cut_by(tok))
             async with http(api.app) as client:
                 async def evidence():
                     shown = await client.get(BASE + feedback)
@@ -131,8 +132,8 @@ def test_a_cleaned_up_chunk_is_found_again_in_the_text_of_its_version(clock):
                 await owner.execute("UPDATE document_version SET chunk_archive_uri = 's3://x', chunk_archive_version_id = 'x', chunk_archive_sha256 = $2"
                                     " WHERE version_id = $1", version, archived_sha256(version, "v0.8", same))
                 found, missing, denied = await evidence()
-                api.app.state.split_version = partial(version_chunks, tok=tok, max_tokens=150)  # 게시한 뒤 상한이 바뀜: 번호는 같고 글이 다름
-                assert version_chunks({"raw_markdown": raw, "doc_id": "FB-CUT", "doc_version": "v0.8"}, tok, 150)[second].content != same[1].content
+                api.app.state.split_version = partial(version_chunks, cut=cut_by(tok, 150))  # 게시한 뒤 상한이 바뀜: 번호는 같고 글이 다름
+                assert version_chunks({"raw_markdown": raw, "doc_id": "FB-CUT", "doc_version": "v0.8"}, cut_by(tok, 150))[second].content != same[1].content
                 assert (await evidence())[0].items() >= not_the_same.items()
             assert (found["section_path"], found["is_current"]) == (same[1].section_path, False)
             assert found["text"].startswith("2번째 조의 옛 기준입니다.") and found["text"].strip() == same[1].content.strip()
@@ -178,16 +179,16 @@ def test_detail_scope_evidence_and_denial_audit(clock):
                 evidence = {e["chunk_id"]: e for e in shown["evidence"]}
                 assert evidence[c_cur[0]] == {"chunk_id": c_cur[0], "visible": True, "doc_id": "FB-C", "doc_version": "v1.0",
                                               "is_current": True, "section_path": "fixture", "text": "synthetic evidence"}
-                assert evidence[b_hr[0]]["visible"] is True  # ADMIN 은 B급을 봄
+                assert evidence[b_hr[0]] == {"chunk_id": b_hr[0], "visible": False, "dept_owner": "HR", "dept_name": "인사·노무"}  # 기본값에서 FIN ADMIN 은 HR B급 못 봄(12-31 사용자)
                 assert evidence[gone[0]] | {"text": "?"} == {
                     "chunk_id": gone[0], "visible": True, "doc_id": "FB-C", "doc_version": "v0.8", "is_current": False,
                     "section_path": None, "text": "?"} and evidence[gone[0]]["text"] is None
                 for hidden in (a_hr[0], off[0], unreadable[0], "FB-C::v1.0::bad"):
                     assert evidence[hidden] == {"chunk_id": hidden, "visible": False}
                 await later.drain()
-                # 못 보는 문서마다 한 줄(A급 · 머리말 손상), 활성 팩 밖 · 모양 불일치는 감사 없음
-                assert [tuple(r) for r in await owner.fetch(DENIALS)] == [
-                    ("FB-A", "grade_a_denied", None), ("FB-C", "header_unreadable", "v0.9")]
+                # 못 보는 문서마다 한 줄(B급 · A급 · 머리말 손상), 활성 팩 밖 · 모양 불일치는 감사 없음
+                assert set(tuple(r) for r in await owner.fetch(DENIALS)) == {
+                    ("FB-B", "dept_forbidden", None), ("FB-A", "grade_a_denied", None), ("FB-C", "header_unreadable", "v0.9")}
 
                 api.ctx = user()  # FIN 부서 관리자
                 manager = await get(b_only)
@@ -201,12 +202,12 @@ def test_detail_scope_evidence_and_denial_audit(clock):
                     body = await get(missing, 404)
                     assert body["error"]["code"] == "NOT_FOUND"
                 api.ctx = user(role="ADMIN")
-                assert (await get(hr_only))["cited"][0]["doc_id"] == "FB-B"
+                assert (await get(hr_only))["cited"][0]["doc_id"] is None  # FIN ADMIN 은 HR 전용 FB-B 를 못 봄(12-31 사용자)
                 assert (await get(old, 404))["error"]["code"] == "NOT_FOUND"  # 붙은 분기 밖
                 await later.drain()
-                assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == before + 1  # 404 는 없고, 글을 본 인사 문서만
+                assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == before + 1  # FIN ADMIN 이 HR 전용 FB-B 를 열며 dept_forbidden 1건
                 views = await owner.fetch("SELECT detail_json->>'doc_id', detail_json->>'doc_version', detail_json->>'feedback_id' FROM auth_audit_log WHERE action = 'doc_view' AND detail_json->>'via' = 'feedback'")
-                assert sorted(tuple(r) for r in views) == sorted([("FB-B", "v1.0", mixed), ("FB-C", "v1.0", mixed), ("FB-C", "v1.0", b_only), ("FB-B", "v1.0", hr_only)])  # 글이 null 인 v0.8 은 없음
+                assert sorted(tuple(r) for r in views) == sorted([("FB-C", "v1.0", mixed), ("FB-C", "v1.0", b_only)])  # 글이 null 인 v0.8 · 거부된 FB-B 는 없음
                 assert (await client.get(BASE + "not-a-uuid")).status_code == 422
                 api.ctx = user(role="EMPLOYEE")
                 assert (await client.get(BASE + mixed)).json()["error"]["code"] == "ROLE_REQUIRED"
@@ -405,6 +406,17 @@ def test_golden_candidate_export(clock):
                 assert (await client.get(EXPORT)).json()["error"]["code"] == "ROLE_REQUIRED"
                 assert len(await owner.fetch(GOLDEN_AUDITS)) == len(cond) + 6  # 422 · 403 은 감사 없음
 
+                # 질문의 개인정보는 설정 `questions` 와 상관없이 늘 가려서 내고, 회사가 더한 직함도 씀. DB 의 글은 그대로
+                told = "900101-1234567 · 010-1234-5678, 탁봄 매니저 연봉 5,200만 원이 맞나요?"
+                await owner.execute("UPDATE answer_feedback SET query_text = $2 WHERE feedback_id = $1", UUID(first), told)
+                api.ctx = user(role="ADMIN")
+                for changes, pay in (({}, "5,200만 원"), ({"questions": "mask"}, "5,200만 원"), ({"person_titles": ["매니저"]}, "●●●●●● ●")):
+                    api.app.state.settings_snapshot = settings_snapshot(input_pii_policy=parse_setting("input_pii_policy", changes))
+                    text = (await client.get(EXPORT, params={"format": "csv"})).content.decode("utf-8-sig")
+                    for out in (await cases(), list(csv.DictReader(io.StringIO(text)))):
+                        assert {c["source_feedback_id"]: c["query"] for c in out}[first] == f"●●●●●●-●●●●●●● · ●●●-●●●●-●●●●, 탁봄 매니저 연봉 {pay}이 맞나요?"
+                assert await owner.fetchval("SELECT query_text FROM answer_feedback WHERE feedback_id = $1", UUID(first)) == told
+
     asyncio.run(run())
 
 
@@ -474,16 +486,16 @@ def test_a_report_after_moving_to_another_department(clock):
                             sent.json()["feedback_id"] in listed, denied)
 
                 b, a = [(*b_fin, "B")], [(*a_fin, "A")]
-                assert await seen(admin, [b_fin[0]], b) == ("답변 글", [True], [], True, [])
+                assert await seen(admin, [b_fin[0]], b) == ("답변 글", [False], ["FIN"], True, ["dept_forbidden"])  # HR ADMIN 도 FIN B급 인용은 가림, 답변은 B급 유지(결정 19)
                 assert await seen(fin, [b_fin[0]], b) == ("답변 글", [True], [], True, [])  # 소관 부서의 신고로 뜸
                 assert await seen(hr, [b_fin[0]], b) == ("없음", False)
                 assert await seen(hr, [hr_doc[0], b_fin[0]], b) == ("답변 글", [True, False], ["FIN"], True, ["dept_forbidden"])
                 assert await seen(admin, [a_fin[0]], a) == (None, [False], [None], True, ["grade_a_denied"])
                 assert (await seen(fin, [a_fin[0]], a))[:2] == ("답변 글", [True])
-                assert await seen(admin, [b_old[0]], [(*b_old, "B")]) == ("답변 글", [True], [], True, [])  # 답변이 보인 지난 판
-                assert await seen(admin, [b_old[0]], b) == (None, [], [], True, [])  # 답변이 보인 판과 다른 판을 적음
+                assert await seen(admin, [b_old[0]], [(*b_old, "B")]) == ("답변 글", [False], ["FIN"], True, ["dept_forbidden"])  # FIN B급 지난 판도 가림
+                assert await seen(admin, [b_old[0]], b) == (None, [], [], True, ["dept_forbidden"])  # 답변이 보인 판과 다른 판을 적음
                 assert await seen(admin, [hr_old[0]], [(*hr_doc, "B")]) == ("답변 글", [True], [], True, [])  # 답변이 보인 판이 빠졌지만 검수자는 읽을 수 있음
-                assert await seen(admin, [hr_doc[0]], [(*hr_doc, "B"), *b]) == ("답변 글", [True], [], True, [])
+                assert await seen(admin, [hr_doc[0]], [(*hr_doc, "B"), *b]) == ("답변 글", [True], [], True, ["dept_forbidden"])
                 assert await seen(hr, [hr_doc[0]], [(*hr_doc, "B"), *b]) == ("답변 글", [True], [], True, ["dept_forbidden"])  # 빠진 B급은 응답에 없고 감사에만
                 assert await seen(admin, [hr_doc[0]], [(*hr_doc, "B"), *a]) == (None, [True], [], True, ["grade_a_denied"])
                 assert await seen(admin, [hr_old[0]]) == ("답변 글", [True], [], True, [])

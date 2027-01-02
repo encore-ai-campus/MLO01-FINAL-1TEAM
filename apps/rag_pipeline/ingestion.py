@@ -11,42 +11,49 @@ import uuid
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import asdict
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from starlette.datastructures import FormData
+from starlette.exceptions import HTTPException
 
+from rag_pipeline import version_original
 from rag_pipeline.builder_upload import BUILDER, Rule, check_publishing, read_publishing, replaces_notices
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S, DEFAULT_SSE_POLL_S
 from rag_pipeline.document_lookup import DocInfo, pg_lookup, pg_previous  # noqa: F401
 from rag_pipeline.intake_store import Job, PgIntake, Reservation, S3_IO_TIMEOUT_S
+from rag_pipeline.job_without_document import without_document
 from rag_pipeline.settings_snapshot import request_pipe_departments
 from rag_pipeline.storage import UploadReservation, VersionRef
 from rag_pipeline.take_in import Arrival, take_in
-from rag_pipeline.upload_docs import EVENTS_RESPONSES, JOB_ERRORS, UPLOAD_BODY, UPLOAD_RESPONSES, Accepted, JobView
+from rag_pipeline.server_check import ORIGINAL
+from rag_pipeline.upload_docs import EVENTS_RESPONSES, JOB_ERRORS, ORIGINAL_RESPONSES, UPLOAD_BODY, UPLOAD_RESPONSES, Accepted, JobView
 from rag_pipeline.upload_file import read_upload, upload_format
 from rag_pipeline.warning_codes import normalize_warning_codes
 from rag_shared import audit
-from rag_shared.auth_context import AuthContext, require_active
+from rag_shared.auth_context import AuthContext, current_auth_context, repin_settings_snapshot, require_active
 from rag_shared.cleanse import reason_pii as pii
 from rag_shared.current_version import quarter  # noqa: F401
-from rag_shared.errors import NOT_ALLOWED, ApiError
-from rag_shared.policy import ADMIN
-from rag_shared.policy.document_view import Reader, can_view
+from rag_shared.errors import NOT_ALLOWED, UNAVAILABLE_MESSAGE, ApiError
+from rag_shared.policy.document_view import Reader, can_view, can_view_doc_and_version
 from rag_shared.policy.permission import UPLOADS, Action, Granted, granted, permitted
+from rag_shared.policy.version_access import DocAccess
 from rag_shared.policy.who import has_role
-from rag_shared.policy_settings import request_policy, request_reader
+from rag_shared.policy_settings import request_features, request_policy, request_reader
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
-from rag_shared.source_check import DOC_ID, FORM_DOC_ID, security_level, validate_source
-from rag_shared.source_header import HEADER_BLOCKS, header_pii, invalid, number_prefix, trial_number, with_header, write_replaces
+from rag_shared.source_check import DOC_ID, FORM_DOC_ID, is_doc_id, security_level, validate_source
+from rag_shared.source_header import invalid, number_prefix, trial_number, with_header, write_replaces
+from rag_shared.upload_formats import FORMATS
+from rag_shared.version_lookup import Unseen, not_found
+from rag_shared.view_audit import denial_detail
 from rag_shared.workflow_policy import evaluate_upload, upload_review_policy  # 요청에 고정한 스냅샷의 값
 
 SOURCE_TYPE = {"benchmark_reference": "benchmark"}  # 접수 기록 source_type ← 문서 종류. 나머지는 같은 이름(15차 2절 5번)
-# 머리말 글 값 · 업로드 사유의 개인정보(15차 1절 2번, 16차 2절 #7): 치명적인 것은 입구에서 400, 연락처는 경고만.
-# 머리말의 특정 사람의 급여도 400(HEADER_BLOCKS). 머리말은 내용 해시에 들어가 가리지 않고, 사유는 가린 값만 감사(doc_upload)에 남김. 머리말의 검사는 source_header.header_pii
+# 업로드 사유의 개인정보(16차 2절 #7): 막을 종류는 입구에서 400, 나머지는 가린 값만 감사(doc_upload)에 남김. 머리말의 것은 본문처럼 워커가 검수로 보냄(`document_pii`)
 FINAL = frozenset({"published", "pending_review", "rejected", "skipped", "failed"})
 REASON_MAX = 200  # 업로드 사유는 이벤트 로그에만, 이 길이까지(pipeline.md §9)
 POLL_S = DEFAULT_SSE_POLL_S  # 진행 상태 이벤트가 작업을 다시 보는 간격(화면 폴링과 같은 1초, 12차 회신 안건 3)
@@ -65,8 +72,14 @@ async def put_raw(state, doc_id: str, data: bytes, reservation: UploadReservatio
     """원천 저장소에 사전 확정한 SHA-256 과 원본을 저장해 주소·판 ID 를 받습니다.
     메타데이터는 대조가 빠진 접수를 되살릴 때 쓰는 `intake_id`·`uploaded_by` 만(16차 2절 #7, 사유는 감사에만, pipeline.md §9)."""
     timeout_s = S3_IO_TIMEOUT_S if S3_IO_TIMEOUT_S != DEFAULT_S3_IO_TIMEOUT_S else getattr(state.cfg, "s3_io_timeout_s", S3_IO_TIMEOUT_S)
-    async with asyncio.timeout(timeout_s):
-        return await asyncio.to_thread(state.original_store.put_version, doc_id, reservation, data, reservation.sha256)
+    return await version_original.run_store(state, timeout_s, lambda: state.original_store.put_version(doc_id, reservation, data, reservation.sha256))
+
+
+def _require_store(request: Request) -> None:
+    """원본 저장소가 죽은 것을 알면 바로 끝냄: 읽고 쓰는 상한까지 기다리지 않게."""
+    states = getattr(request.app.state, "servers", None)
+    if states is not None and not states.alive(ORIGINAL):
+        raise ApiError(503, "SERVICE_UNAVAILABLE", UNAVAILABLE_MESSAGE)
 
 
 class _UploadDenied(ApiError):
@@ -111,7 +124,7 @@ def _check_access(
     now = existing if mode == "new_version" else None
     if mode == "new_version" and now is None:
         raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", "not_found")
-    level = now.security_level if now is not None and meta.get("security_level") in (None, "") else security_level(meta)
+    level = security_level(meta, now and now.security_level)
     answer = evaluate_upload(policy, granted(who, policy.rules), {**meta, "security_level": level}, now and asdict(now))
     if answer.hidden:  # 없는 문서와 같은 답. 까닭은 감사에만
         raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", answer.refused)
@@ -173,6 +186,7 @@ async def _revision_target(request: Request, who: Reader, doc_id: str) -> DocInf
 @router.post("", status_code=202, summary="문서 올리기", openapi_extra=UPLOAD_BODY, responses=UPLOAD_RESPONSES)
 async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_role)]) -> Accepted:
     """multipart: `file`(설정 `upload_formats.allowed`), `mode`(new|new_version), `doc_id`, `reason`, 머리말 없는 파일의 화면 입력(`source_header.FORM_KEYS`)."""
+    _require_store(request)  # 파일을 다 받은 뒤에 실패하지 않게
     form = await request.form()
     file, mode, target = form.get("file"), form.get("mode"), str(form.get("doc_id") or "").strip()
     source_format = upload_format(file, request_policy(request, "upload_formats").allowed)
@@ -206,15 +220,12 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     if errors:
         raise invalid(errors)
     meta = source.meta
-    block = request_policy(request, "input_pii_policy").block_types  # 요청에 고정한 PIPE 스냅샷의 값
-    pii_block, pii_warn = header_pii(meta, block)
-    reason, reason_block, reason_warn = pii(str(form.get("reason") or ""), block)  # 감사에 넣기 전에 거름(16차 2절 #7)
-    if pii_block or reason_block:
-        where, kinds = ("머리말 글 값", HEADER_BLOCKS.union(block)) if pii_block else ("업로드 사유", block)
-        raise ApiError(400, "VALIDATION_FAILED", f"{where}에 {pii_phrase(kinds)}가 있습니다.",
-                       {"issues": [*pii_block, *(f"DATA:PII_IN_REASON:{k}" for k in reason_block)]})
+    policy = request_policy(request, "input_pii_policy")  # 요청에 고정한 PIPE 스냅샷의 값
+    reason, reason_block, reason_warn = pii(str(form.get("reason") or ""), policy.block_types, policy.hides)  # 감사에 넣기 전에 거름(16차 2절 #7)
+    if reason_block:
+        raise ApiError(400, "VALIDATION_FAILED", f"업로드 사유에 {pii_phrase(policy.block_types)}가 있습니다.", {"issues": [f"DATA:PII_IN_REASON:{k}" for k in reason_block]})
     # 예약(되살리기용 reservation_warnings)과 Job 이 같은 값을 갖도록 예약 전에 정규화
-    warnings = normalize_warning_codes([*warnings, *pii_warn, *(f"WARN:PII_IN_REASON:{k}" for k in reason_warn)])
+    warnings = normalize_warning_codes([*warnings, *(f"WARN:PII_IN_REASON:{k}" for k in reason_warn)])
     if mode == "new_version" and meta["doc_id"] != target:
         raise invalid(["DATA:INVALID_VALUE:doc_id"], "고른 문서와 파일 머리말의 문서 ID 가 다릅니다.")
     intake, tid, uploader = request.app.state.intake, trace_id(request), str(ctx.user_id)
@@ -248,51 +259,99 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         meta["doc_id"], assign, mode == "new", uploader, tid,
         Reservation(str(uuid.uuid4()), source_type, warnings, requires_review=requires_review, accepted_scope=accepted_scope,
                     source_format=source_format, uploader_view=who.reads,
-                    stated={"mode": mode, **(publishing.detail() if publishing is not None else {})}),
+                    stated={"mode": mode, **(publishing.detail() if publishing is not None else {})},
+                    accepted_role=ctx.role.lower(),
+                    accepted_doc_type=existing.doc_type if mode == "new_version" else None),
         {"reason": reason[:REASON_MAX]}, audit.client_ip(request)), content)
     base = f"/admin/v1/ingestion/uploads/{job.job_id}"
     return {"job_id": job.job_id, "status": job.status, "doc_id": job.doc_id, "status_url": base, "events_url": f"{base}/events",
             "warnings": job.warnings, "trace_id": tid}
 
 
-async def _own_job(job_id: str, request: Request, ctx: Uploader) -> Job:
-    """의존성이라 SSE 가 시작되기 전에 404 를 냄."""
-    job = await request.app.state.intake.get(job_id)
-    if not job or (not has_role(ctx, (ADMIN,)) and job.uploader != str(ctx.user_id)):  # 남의 작업은 없는 것과 같음
-        raise ApiError(404, "NOT_FOUND", "없는 작업입니다.")
-    return job
+async def _job_viewer(request: Request, ctx: Annotated[AuthContext, Depends(require_active)]) -> AuthContext:
+    """작업을 읽기 전의 문: 올릴 수 있거나 `view_uploads` 를 받은 사람. 작업이 있는지와 상관없이 같은 403."""
+    return ctx if request_features(request, ctx).may("view_uploads") else await _uploader(request, ctx)
 
 
-OwnJob = Annotated[Job, Depends(_own_job)]
+JobViewer = Annotated[AuthContext, Depends(_job_viewer)]
 
 
-async def _job_view(request: Request, ctx: AuthContext, job: Job) -> dict[str, Any]:
-    """진행 상태 본문. 반려 사유는 문서를 지금도 볼 수 있을 때만(22차 3-1): 부서를 옮겼거나 문서의 열람 값이 바뀌었으면 뺌.
-    반려된 판이 있으면 문서 행도 있음(외래 키). 그래도 문서를 못 찾으면 볼 수 없는 것으로 봄."""
-    view = job.view(str(ctx.user_id))
-    if view["reject_reason"] is not None and not _can_see(request_reader(request, ctx), await request.app.state.lookup_doc(job.doc_id)):
-        view["reject_reason"] = None
+def _can_see_job(who: Reader, doc: DocInfo | None, job: Job) -> bool:
+    """작업의 문서 정보를 열어 줄지: 생성된 판이 있으면 문서와 판 머리말을 둘 다 볼 수 있어야 함."""
+    if doc is None:
+        return False
+    if job.version_id is not None:
+        return can_view_doc_and_version(who.view, asdict(doc), job.version_head)
+    return can_view(who.view, asdict(doc))
+
+
+async def _with_replaces(request: Request, ctx: AuthContext, job: Job, view: dict[str, Any]) -> dict[str, Any]:
     if job.replaces_doc_id is not None and view["status"] == "published":
-        view["warnings"] = [*view["warnings"], *await replaces_notices(job.doc_id, job.replaces_doc_id, request_reader(request, ctx).view, request.app.state.lookup_doc)]
+        notices = await replaces_notices(job.doc_id, job.replaces_doc_id, request_reader(request, ctx).view, request.app.state.lookup_doc)
+        view["warnings"] = [*view["warnings"], *notices]
     return view
 
 
+async def _job_view(request: Request, ctx: AuthContext, job: Job) -> dict[str, Any] | None:
+    """진행 상태 본문. 볼 수 없는 작업이면 None. 문서 행은 한 본문에 많아야 한 번만 읽고,
+    반려 사유는 올린 본인이 그 문서와 반려 판 머리말을 지금도 둘 다 볼 수 있을 때만 읽음(업로드 명세 4.1)."""
+    uid = str(ctx.user_id)
+    is_uploader = job.uploader == uid
+    if is_uploader or has_role(ctx):
+        view = job.view(uid)
+        if is_uploader and job.status == "rejected":
+            doc = await request.app.state.lookup_doc(job.doc_id)
+            visible = doc is not None and can_view_doc_and_version(request_reader(request, ctx).view, asdict(doc), job.version_head)
+            view["reject_reason"] = await request.app.state.intake.reject_reason(job) if visible else None
+        return await _with_replaces(request, ctx, job, view)
+    depts = request_features(request, ctx).depts("view_uploads")
+    if not depts:
+        return None
+    doc = await request.app.state.lookup_doc(job.doc_id)
+    owner = doc.dept_owner if doc else None
+    if depts != "all" and owner not in depts:
+        return None
+    view = job.view(uid)
+    if _can_see_job(request_reader(request, ctx), doc, job):
+        return await _with_replaces(request, ctx, job, view)
+    return without_document(view)
+
+
+async def _opened_job(job_id: str, request: Request, ctx: JobViewer) -> tuple[Job, dict[str, Any]]:
+    """작업과 그 첫 본문. 의존성이라 SSE 가 시작되기 전에 404 를 냄. 볼 수 없는 작업은 없는 작업과 같은 답."""
+    job = await request.app.state.intake.get(job_id)
+    view = job and await _job_view(request, ctx, job)
+    if not view:
+        raise ApiError(404, "NOT_FOUND", "없는 작업입니다.")
+    return job, view
+
+
+OpenedJob = Annotated[tuple[Job, dict[str, Any]], Depends(_opened_job)]
 JOB_EVENTS_PATH = "/admin/v1/ingestion/uploads/{job_id}/events"
 JOB_PATHS = ("/admin/v1/ingestion/uploads/{job_id}", JOB_EVENTS_PATH)
 
 
 @router.get("/{job_id}", summary="진행 상태 조회(폴링)", responses=JOB_ERRORS)
-async def job_status(job: OwnJob, request: Request, ctx: Uploader) -> JobView:
-    return await _job_view(request, ctx, job)
+async def job_status(opened: OpenedJob) -> JobView:
+    return opened[1]
+
+
+async def _next_event(job_id: str, request: Request) -> tuple[Job, dict[str, Any]] | None:
+    """열린 SSE 의 다음 이벤트: 설정 스냅샷 재고정 → 폴링과 같은 계정 · 권한 관문 → `_opened_job`. 막히거나 사라지면 None."""
+    repin_settings_snapshot(request)
+    try:
+        ctx = await _job_viewer(request, await require_active(await current_auth_context(request)))
+        return await _opened_job(job_id, request, ctx)
+    except (ApiError, HTTPException):
+        return None
 
 
 @router.get("/{job_id}/events", response_class=EventSourceResponse, summary="진행 상태 이벤트(SSE)", responses=EVENTS_RESPONSES)
-async def job_events(job: OwnJob, request: Request, ctx: Uploader) -> AsyncIterator[ServerSentEvent]:
-    """상태가 바뀔 때마다 `event: status`(본문은 조회와 같음), 끝 상태를 보내면 닫음.
+async def job_events(opened: OpenedJob, request: Request) -> AsyncIterator[ServerSentEvent]:
+    """상태가 바뀔 때마다 `event: status`(본문은 조회와 같음), 끝 상태를 보내거나 그 사이 작업을 볼 수 없게 되면 닫음.
     ponytail: 작업을 1초마다 다시 봄. 처리 작업이 다른 프로세스가 되어도(회신 뒤) 같은 조회로 됨."""
-    last = None
-    while True:
-        view = await _job_view(request, ctx, job)
+    (job, view), last = opened, None
+    while view:
         if view != last:
             yield ServerSentEvent(event="status", data=view)
             last = view
@@ -301,4 +360,29 @@ async def job_events(job: OwnJob, request: Request, ctx: Uploader) -> AsyncItera
         cfg = getattr(request.app.state, "cfg", None)
         poll_s = POLL_S if POLL_S != DEFAULT_SSE_POLL_S else getattr(cfg, "sse_poll_s", POLL_S)
         await asyncio.sleep(poll_s)
-        job = await request.app.state.intake.get(job.job_id) or job
+        nxt = await _next_event(job.job_id, request)
+        if nxt is None:
+            return
+        job, view = nxt
+
+
+@router.get("/{doc_id}/versions/{version_id}/original", summary="반려된 판의 원본 받기", response_class=Response, responses=ORIGINAL_RESPONSES)
+async def rejected_original(request: Request, doc_id: str, version_id: UUID, ctx: Annotated[AuthContext, Depends(require_active)]) -> Response:
+    """그 판을 올린 사람과 검수할 수 있는 사람. 바뀐 글 받기와 같은 판정이고, 원문 보기와 같은 호출 한도."""
+    tid, state, ip = trace_id(request), request.app.state, audit.client_ip(request)
+    await enforce(request, ctx, "document", tid)
+    if not is_doc_id(doc_id):
+        raise not_found()
+    reader = request_reader(request, ctx)
+    who = DocAccess(reader, granted(reader, request_policy(request, "document_permissions").rules), granted(reader, upload_review_policy(request).review_rules))
+    try:
+        opened, receipt = await version_original.find(state.pool, who, doc_id, version_id)
+    except Unseen as e:
+        await state.intake.acl_denied(ctx.user_id, denial_detail(ctx, doc_id, version_original.VIA, e.reason, tid), ip, tid)
+        raise not_found() from None
+    _require_store(request)
+    source_format, file = await version_original.read(state.original_store, receipt, state.cfg.s3_io_timeout_s, getattr(state, "servers", None))
+    await version_original.record_view(state.pool, ctx.user_id, opened.detail(ctx, tid), ip)
+    return Response(file, media_type=FORMATS[source_format].media_type, headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": f'attachment; filename="{doc_id}_{opened.doc_version}.{source_format}"'})

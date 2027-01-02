@@ -18,7 +18,7 @@ def day(n: int) -> str:
 
 
 async def shown(k: Scene, status: str = "INACTIVE", user: UUID = LEAVER) -> str | None:
-    r = await k.s.admin.get("/admin/v1/accounts", params={"status": status, "limit": 100}, headers={"x-actor": "admin"})
+    r = await k.s.admin.get("/admin/v1/accounts", params={"status": status, "limit": 100}, headers={"x-actor": "company_admin"})
     assert r.status_code == 200, r.text
     [item] = [item for item in r.json()["accounts"] if item["user_id"] == str(user)]
     return item["personal_data_removal_on"]
@@ -42,7 +42,7 @@ def test_a_person_closed_later_the_same_day_is_not_removed_before_the_day_told_w
         await k.publish(DOC, ASK)
         await k.enabled()
         await k.person(status="active")
-        r = await k.s.admin.put(f"/admin/v1/accounts/{LEAVER}/access-end-date", json={"access_end_date": day(-1)}, headers={"x-actor": "admin"})
+        r = await k.s.admin.put(f"/admin/v1/accounts/{LEAVER}/access-end-date", json={"access_end_date": day(-1)}, headers={"x-actor": "company_admin"})
         assert r.status_code == 200 and r.json()["personal_data_removal_on"] == await shown(k, "ACTIVE") == day(31)
         assert await close_expired(k) == 1
         assert await shown(k) == day(31)

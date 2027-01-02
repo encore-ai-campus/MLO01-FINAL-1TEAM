@@ -8,6 +8,7 @@ import httpcore
 import httpx
 import pytest
 from asgi_client import post
+from fakes import records_saved
 
 from rag_api.auth.context import get_auth_context
 from rag_api.main import create_app
@@ -202,6 +203,7 @@ def test_real_http_qa_preserves_acl_and_applies_full_egress_scope(provider, monk
         content = LLMAnswer(status="answered", answer=[{"text": "합성 답변", "citations": [a.chunk_id]}, *wrong])
         return response(provider, content.model_dump_json())
 
+    records_saved(monkeypatch)
     app = create_app(llm_approval=approve)
     client, seen = with_transport(config(provider), handler, app.state.llm_approval)
     app.state.active_pack, app.state.engine, app.state.llm, app.state.pool = "it_service", engine, client, None
@@ -349,7 +351,7 @@ def test_generation_scoped_wire_logs_are_sanitized(caplog):
         async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200))) as other:
             await other.get("https://unrelated.example.test/after")
 
-    with caplog.at_level(logging.DEBUG):
+    with caplog.at_level(logging.DEBUG), caplog.at_level(logging.DEBUG, "httpx"):  # 앱을 띄운 시험이 앞에 있으면 httpx 는 경고부터임(`logs.setup`)
         asyncio.run(go())
     assert len(seen) == 2
     assert all(marker not in caplog.text for marker in (path, reason, SENSITIVE, MOCK_KEY, PROMPT[1]["content"]))

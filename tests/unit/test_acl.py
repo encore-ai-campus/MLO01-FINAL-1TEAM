@@ -45,7 +45,7 @@ def seen(c, d="d"):
     (ctx("system"), ["PUBLIC", "ALL_EMP"]),
     (ctx(status="ACTIVE", dept="HR", role="EMPLOYEE"), ["PUBLIC", "ALL_EMP", "HR"]),
     (ctx(status="ACTIVE", dept="FIN", extra=["HR", "FIN"], role="DEPT_MANAGER"), ["PUBLIC", "ALL_EMP", "FIN", "HR"]),
-    (ctx(status="ACTIVE", dept="COMMON", role="ADMIN"), None),
+    (ctx(status="ACTIVE", dept="COMMON", role="ADMIN"), ["PUBLIC", "ALL_EMP", "COMMON"]),
     # 표 밖: 승인 전 ADMIN 역할·상태 없는 user 는 좁은 쪽
     (ctx(status="PENDING", role="ADMIN"), ["PUBLIC"]),
     (ctx(), ["PUBLIC"]),

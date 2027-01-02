@@ -5,13 +5,15 @@ import os
 import stat
 from collections.abc import Iterable
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 
 from rag_pipeline import pack_knowledge_input, pack_law_input
 from rag_pipeline.pack_model import Manifest, Pack, PackRejected, Reader, unique
 from rag_pipeline.pack_vectors import input_digest, read_vectors
-from rag_shared.chunking import Chunk, chunk_markdown
+from rag_shared.chunking import Chunk, Cut, chunk_markdown
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS, KURE_V3_TOKENIZER_SHA256, count_embed_tokens
+from rag_shared.policy_settings.index_profile import DEFAULT_INDEX_PROFILE, Chunking
 
 READERS: dict[str, Reader] = {"knowledge": pack_knowledge_input.READER, "law": pack_law_input.READER}
 
@@ -94,6 +96,20 @@ def _check_token_limit(texts: list[str], tokenizer) -> None:
         raise ValueError("chunk exceeds embedding token limit")
 
 
+def pack_cut(tokenizer, sizes: Chunking = DEFAULT_INDEX_PROFILE.chunking) -> Cut:
+    """팩은 늘 규격의 숫자로 쪼개 만듦: 받는 회사의 설정을 모름."""
+    return Cut(tokenizer, EMBED_MAX_TOKENS, sizes)
+
+
+def cut_for_company(pack: Pack, tokenizer, sizes: Chunking) -> Pack:
+    """회사의 숫자가 팩을 쪼갠 숫자와 다르면 팩의 원문을 다시 쪼갬. 담아 온 벡터는 다른 글의 것이라 버리고 이 서버에서 계산."""
+    if not pack.docs or sizes == pack.sizes:
+        return pack
+    cut = pack_cut(tokenizer, sizes)
+    docs = tuple(replace(doc, chunks=tuple(chunk_markdown(doc.meta, doc.body, cut))) for doc in pack.docs)
+    return replace(pack, docs=docs, vectors=None, sizes=sizes)
+
+
 def load_pack(root: Path, *, tokenizer=None, tokenizer_sha256=KURE_V3_TOKENIZER_SHA256) -> Pack:
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -110,7 +126,7 @@ def load_pack(root: Path, *, tokenizer=None, tokenizer_sha256=KURE_V3_TOKENIZER_
     def split(meta: dict, body: str) -> list[Chunk]:
         if tokenizer is None:
             raise ValueError("packs with chunks require the verified KURE tokenizer")
-        return chunk_markdown(meta, body, tokenizer)
+        return chunk_markdown(meta, body, pack_cut(tokenizer))
 
     contents, texts = READERS[manifest.kind].read(data, split)
     _check_token_limit(texts, tokenizer)

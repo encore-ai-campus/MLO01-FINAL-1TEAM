@@ -12,11 +12,11 @@ from rag_api.settings.display import request_display
 from rag_shared.audit import client_ip
 from rag_shared.auth_context import pinned_active_pack
 from rag_shared.errors import ACCOUNT_403, NOT_ALLOWED
-from rag_shared.policy.features import FEATURES, Feature, Features, features
+from rag_shared.policy.features import FEATURES, Feature
 from rag_shared.policy.permission import Action, Granted, granted, permitted
-from rag_shared.policy_settings import DEFAULTS, request_policy, request_reader
+from rag_shared.policy_settings import DEFAULTS, request_features, request_policy, request_reader
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
-from rag_shared.policy_settings.input_pii_policy import pii_phrase
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy, pii_phrase
 from rag_shared.rate_limits import user_profile
 from rag_shared.source_check import DEPT_CODE_MAX, DOC_ID_MAX
 from rag_shared.workflow_policy import upload_review_policy  # 요청에 고정한 스냅샷의 값
@@ -59,14 +59,9 @@ def review_cycle(request: Request) -> DocumentReviewCycle:
     return request_policy(request, "document_review_cycle")
 
 
-def pii_block(request: Request) -> tuple[str, ...]:
-    """요청에 고정한 스냅샷의 막을 개인정보 종류(`input_pii_policy.block_types`)."""
-    return request_policy(request, "input_pii_policy").block_types
-
-
-def request_features(request: Request, ctx: AuthContext) -> Features:
-    """요청에 고정한 `feature_permissions` 에서 이 사람이 하는 관리 화면의 일. 경로의 문과 화면의 목록(`ui/context`)이 같이 씀."""
-    return features(request_reader(request, ctx), request_policy(request, "feature_permissions").rules)
+def pii_policy(request: Request) -> InputPiiPolicy:
+    """요청에 고정한 스냅샷의 개인정보 설정."""
+    return request_policy(request, "input_pii_policy")
 
 
 def _no_dept() -> ApiError:

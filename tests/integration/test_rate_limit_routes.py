@@ -23,6 +23,8 @@ COUNTED = {
     "GET /api/v1/documents/{doc_id}/compare": ("document", {"params": {"doc_version": "v1.0"}}),
     "GET /api/v1/laws/{law_id}": ("document", {}),
     "GET /admin/v1/documents/{doc_id}/versions/{version_id}/markdown": ("document", {}),
+    "POST /api/v1/capture/text": ("qa", {"content": b"", "headers": {"content-type": "image/png"}}),
+    f"GET {UPLOAD}/{{doc_id}}/versions/{{version_id}}/original": ("document", {}),
     f"POST {UPLOAD}": ("upload", {"data": {"mode": "new_version", "doc_id": "V-LGL-A"}, "files": {"file": ("a.md", file_of("V-LGL-A").encode())}}),
 }
 # 세지 않는 주소. 운영(상태 · 지표 · 두 앱 사이), 업로드 진행, 화면의 메뉴 · 추천 질문, 관리 화면(목록 · 상세 · 고치기)
@@ -100,6 +102,7 @@ GET /admin/v1/ontology/requests/mine
 GET /admin/v1/ontology/unregistered-terms
 GET /admin/v1/packs
 PUT /admin/v1/packs/active
+POST /admin/v1/packs/reauth
 GET /admin/v1/review-tasks
 GET /admin/v1/review-tasks/{task_id}
 POST /admin/v1/review-tasks/{task_id}/decision
@@ -130,12 +133,15 @@ def test_every_address_is_known_to_be_counted_or_not(monkeypatch):
             found = {}
             for ask in (client, intake):
                 ask._transport.app.state.rate_limiter = Full()
+                ask._transport.app.state.text_reader = object()  # 글자 읽기 서버가 있어야 캡처의 주소가 열림. 부르기 전에 막힘
                 for method, path in routes_of(ask._transport.app):
                     seen.clear()
                     _, sent = COUNTED.get(f"{method} {path}", (None, {} if method == "GET" else {"json": {}}))
-                    r = await ask.request(method, re.sub(r"\{(\w+)[^}]*\}", lambda name: "V-HUB-D" if name[1] == "doc_id" else str(uuid4()), path), headers={"x-actor": "company_admin"}, **sent)
+                    r = await ask.request(method, re.sub(r"\{(\w+)[^}]*\}", lambda name: "V-HUB-D" if name[1] == "doc_id" else str(uuid4()), path), headers={"x-actor": "company_admin"} | sent.get("headers", {}),
+                                          **{name: value for name, value in sent.items() if name != "headers"})
                     assert (r.status_code == 429) == bool(seen), (method, path, r.status_code)
                     found[f"{method} {path}"] = next(iter(seen), None)
+                ask._transport.app.state.text_reader = None  # 앱이 끝날 때 닫지 않게
         assert {route: feature for route, feature in found.items() if feature} == {route: feature for route, (feature, _) in COUNTED.items()}
         assert sorted(route for route, feature in found.items() if feature is None) == sorted(NOT_COUNTED)  # 새 주소면 세는지 정해 위의 목록에
     asyncio.run(run())

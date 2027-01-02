@@ -100,13 +100,12 @@ def test_bad_grade_pairs_are_422_on_allowed_depts(level, depts, sent):
     assert field_of(lambda: ontology_admin._acl(level, depts, sent)) == (422, "allowed_depts")
 
 
-def test_the_dictionary_asks_only_about_grade_a_outside_the_department():
-    sql = ontology_admin.view_sql(default_reader(ADMIN).view.any_dept(), "d")
-    assert sql.args == (["HR"],) and "security_level <> 'A'" in sql.text and "NOT" not in sql.text
-    # 팩 · 문서 종류로 거르지 않음(다른 팩의 B · C 관련 문서는 보임, 계획 C절 숨김 판정)
+def test_the_dictionary_uses_the_requesters_view_range():
+    sql = ontology_admin.view_sql(default_reader(ADMIN).view, "d")
+    assert sql.args == (["PUBLIC", "ALL_EMP", "HR", "FIN"],) and "security_level <> 'A'" in sql.text and "NOT" not in sql.text
+    # 팩으로는 거르지 않음(다른 팩의 볼 수 있는 관련 문서는 보임)
     for text in (ontology_admin.ADMIN_CONCEPTS_SQL, ontology_admin.RELATED_DOCS_SQL, sql.text):
         assert "knowledge_pack" not in text.split("FROM ontology_concept")[-1].replace("c.knowledge_pack,", "")
-        assert "doc_type" not in text.split("FROM ontology_concept")[-1]
 
 
 class Conn:
@@ -165,12 +164,12 @@ def test_term_conflict_is_409_with_term_and_other_concept():
 
 
 def test_description_pii_is_400_with_field_or_masked_with_warning():
-    assert field_of(lambda: ontology_admin._pii("description", "카드 4111-1111-1111-1111 로 결제", PII_BLOCK)) == (400, "description")
-    masked, warnings = ontology_admin._pii("reason", "담당 010-1234-5678 확인", PII_BLOCK)
+    assert field_of(lambda: ontology_admin._pii("description", "카드 4111-1111-1111-1111 로 결제", DEFAULTS["input_pii_policy"])) == (400, "description")
+    masked, warnings = ontology_admin._pii("reason", "담당 010-1234-5678 확인", DEFAULTS["input_pii_policy"])
     assert "010-1234-5678" not in masked and warnings == ["WARN:PII_IN_REASON"]
-    assert ontology_admin._pii("reason", None, PII_BLOCK) == (None, [])
+    assert ontology_admin._pii("reason", None, DEFAULTS["input_pii_policy"]) == (None, [])
     # 설정이 연락처를 막으면(input_pii_policy.block_types) 사전 설명 · 회수 사유도 400
-    assert field_of(lambda: ontology_admin._pii("reason", "담당 010-1234-5678 확인", [*PII_BLOCK, "phone_number"])) == (400, "reason")
+    assert field_of(lambda: ontology_admin._pii("reason", "담당 010-1234-5678 확인", DEFAULTS["input_pii_policy"].model_copy(update={"block_types": (*PII_BLOCK, "phone_number")}))) == (400, "reason")
 
 
 @pytest.mark.parametrize("rules, role, status", [

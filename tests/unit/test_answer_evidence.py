@@ -11,7 +11,6 @@ from fakes import SENT_CHUNK, FakeLLM
 from test_qa import dictionary, stats  # noqa: F401  (autouse 고정물)
 
 from readers import default_reader
-from rag_api.audit.later import drain
 from rag_api.contracts.qa import QARequest
 from rag_api.knowledge_engine import term_stats
 from rag_api.qa import evidence, service
@@ -36,16 +35,11 @@ def cites(*which):
 
 def ask(company, engine, llm=None, **req):
     """(응답, 감사 `qa_answer`, 계산 기록, 거부 감사). 물음은 `정산`."""
-    trail, pool = AnswerTrail(), t.AuditPool()
-
-    async def go():
-        r = await service.answer(engine, llm, t.RULES, dataclasses.replace(t.SETTINGS, evidence=company), QARequest(**{"question": "정산"} | req),
-                                 default_reader(t.FIN), "qa-test", t.TODAY, pool=pool, ip=None, trail=trail)
-        await drain()
-        return r
-    r = asyncio.run(go())
+    trail = AnswerTrail()
+    r = asyncio.run(service.answer(engine, llm, t.RULES, dataclasses.replace(t.SETTINGS, evidence=company), QARequest(**{"question": "정산"} | req),
+                                   default_reader(t.FIN), "qa-test", t.TODAY, trail=trail))
     trail.finish(r.trace_id, r)
-    return r, trail.event(), trail.run({"llm": None}), pool.rows
+    return r, trail.event(), trail.run({"llm": None}), trail.denied
 
 
 def counted(run) -> list[tuple]:

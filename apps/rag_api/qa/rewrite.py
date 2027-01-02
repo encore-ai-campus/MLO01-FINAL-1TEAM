@@ -2,7 +2,7 @@
 import logging
 import re
 import unicodedata
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -14,6 +14,7 @@ from rag_api.shared.config import Config
 from rag_shared.cleanse import protect_pii
 from rag_shared.llm import LLMClient, LLMFailed
 from rag_shared.llm_policy import InputScope, REWRITE_FIELDS
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.tokenize import tokenize_ko
 
@@ -57,21 +58,23 @@ def sanitize_history(
     history: Sequence[ConversationTurn],
     policy: QaHistoryPolicy,
     *,
-    pii_block: Collection[str],
+    pii_policy: InputPiiPolicy,
     trace_id: str | None = None,
 ) -> tuple[ConversationTurn, ...]:
     """Stateless 대화 이력을 정제합니다(P1-2, P3-1).
 
-    - 모든 턴에 NFC 정규화 + `protect_pii()`를 적용합니다. 막을 PII(`pii_block`, 설정 `input_pii_policy.block_types`)가 탐지된 턴은
-      통째로 제외(drop)하고 원문 없이 `qa.history_pii_dropped` 경고를 남깁니다.
-    - 일반 마스킹 대상은 마스킹 결과를 사용하고, 모든 턴 텍스트는 `prompt._inert()`를 통과시킵니다.
+    - 모든 턴에 NFC 정규화를 적용하고, 모든 턴 텍스트는 `prompt._inert()`를 통과시킵니다.
+    - 개인정보는 이번 질문과 같은 값(설정 `input_pii_policy.questions`)을 따릅니다. `off` 면 쓰인 그대로 둡니다.
+      `mask` 면 막을 PII(`block_types`)가 탐지된 턴은 통째로 제외(drop)하고 원문 없이 `qa.history_pii_dropped` 경고를 남기며,
+      나머지 종류는 마스킹 결과를 사용합니다.
     """
     cleaned: list[ConversationTurn] = []
     for turn in history:
         if turn.role == "assistant" and not policy.include_assistant:
             continue
-        normalized = unicodedata.normalize("NFC", turn.content)
-        masked_text, blocked_kinds, _ = protect_pii(normalized, pii_block)
+        text, blocked_kinds = unicodedata.normalize("NFC", turn.content), []
+        if pii_policy.questions == "mask":
+            text, blocked_kinds, _ = protect_pii(text, pii_policy.block_types, pii_policy.hides)
         if blocked_kinds:
             log.warning(
                 "대화 이력 턴에서 치명 PII가 탐지되어 제외됨: kinds=%s",
@@ -79,7 +82,7 @@ def sanitize_history(
                 extra={"event": "qa.history_pii_dropped", "trace_id": trace_id},
             )
             continue
-        inert_text = _inert(masked_text).strip()
+        inert_text = _inert(text).strip()
         if not inert_text:
             continue
         # _inert 이스케이프(&lt; 등)로 길이가 소폭 늘어도 검증 오류 없이 정제 턴을 유지

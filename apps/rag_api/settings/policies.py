@@ -14,17 +14,19 @@ from rag_api.contracts.common import ApiError
 from rag_api.contracts.policies import (PolicyItem, PolicyListResponse, PolicySyncDetails, PolicyUpdateRequest,
                                         PolicyUpdateResponse)
 from rag_api.documents.admin.common import _conflict
-from rag_api.settings import models, policy_names
+from rag_api.settings import index_profile, models, policy_names
 from rag_api.settings.account_lock import current_actor, lock_accounts
 from rag_api.settings.pipe_sync import sync_pipe
 from rag_api.settings.policy_names import PERMISSION_KEYS
 from rag_api.settings.snapshot import refresh_app_snapshot
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
-from rag_shared.account_state import usable
-from rag_shared.policy import ADMIN
+from rag_shared.account_state import lock_auto_classify, usable
+from rag_shared.policy.features import FEATURES, Features
 from rag_shared.policy.who import has_role
-from rag_shared.policy_settings import DEFAULTS, KEYS, MOVED, MOVED_TO, PIPE_KEYS, STORED_SQL, parse_setting, parse_stored, read_policy, stored_keys, stored_row
+from rag_shared.policy_settings import (DEFAULTS, KEYS, MOVED, MOVED_TO, PIPE_KEYS, STORED_SQL, parse_setting,
+                                        parse_stored, read_features, read_policy, stored_keys, stored_row)
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.roles import RolesPolicy
 
 _LOCK_SQL = "SELECT setting_value::text AS val, version FROM system_setting WHERE setting_key = $1 FOR UPDATE"
@@ -46,18 +48,22 @@ _WITH_EXTRA_SQL = f"SELECT u.role, u.dept_code, u.extra_depts FROM user_account 
 _ADD_ROLES_SQL = "INSERT INTO account_role (role_id) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING"  # 이름은 지우지 않음: 계정이 가리킴
 
 
+def jobs(mine: Features) -> frozenset[str]:
+    """이 사람이 하는 일: A급이 걸린 일(`RolesPolicy.abilities`)과 관리 화면의 일."""
+    return mine.granted.who.can | {feature for feature in FEATURES if mine.may(feature)}
+
+
 def may_edit(ctx: AuthContext, can: Collection[str], key: str) -> bool:
-    """이 설정을 고칠 수 있는지. `can` 은 그 사람의 역할이 하는 일(`RolesPolicy.abilities`). 모르는 이름은 시스템 관리자에게 지나가고 뒤에서 404."""
-    if key == "roles":  # A급이 열리는 자리
+    """이 설정을 고칠 수 있는지. `can` 은 그 사람이 하는 일(`jobs`). 옮긴 옛 이름도 새 이름의 권한으로 보고, 모르는 이름은 `edit_settings` 를 받은 사람에게 지나가 뒤에서 404."""
+    target = MOVED_TO.get(key, key)
+    if target == "roles":  # A급이 열리는 자리
         return has_role(ctx)
-    return "edit_permissions" in can if key in PERMISSION_KEYS else has_role(ctx, (ADMIN,))
+    return ("edit_permissions" if target in PERMISSION_KEYS else "edit_settings") in can
 
 
-def shown_keys(ctx: AuthContext, can: Collection[str]) -> list[str]:
-    """조회에 보일 설정: 시스템 관리자와 전사 관리자는 모두, 권한 설정만 고치는 역할은 그 설정들과 역할(규칙에 적을 이름)."""
-    if has_role(ctx, (ADMIN,)):
-        return list(KEYS)
-    return [key for key in KEYS if key in (*PERMISSION_KEYS, "roles")] if "edit_permissions" in can else []
+def shown_keys(can: Collection[str]) -> list[str]:
+    """조회에 보일 설정: 받은 일들의 합. 권한 설정을 고치는 사람에게는 역할도(규칙에 적을 이름)."""
+    return [key for key in KEYS if ("edit_permissions" if key in (*PERMISSION_KEYS, "roles") else "edit_settings") in can]
 
 
 def not_editable() -> ApiError:
@@ -147,17 +153,28 @@ async def _write(conn, key: str, body: PolicyUpdateRequest, after: dict, ctx: Au
     return int(row["version"]), int(after_version), json.loads(row["val"])
 
 
+async def _jobs_now(conn, actor: AuthContext, key: str) -> frozenset[str]:
+    """줄을 선 뒤의 `jobs`. 권한 설정과 역할을 저장할 때는 관리 화면의 권한을 읽지 않음: 그 값이 틀렸을 때 고치는 길이라 막히면 안 됨."""
+    if key in (*PERMISSION_KEYS, "roles"):
+        return (await read_policy(conn, "roles")).abilities(actor)
+    return jobs(await read_features(conn, actor))
+
+
 async def _prepare(conn, key: str, after: dict, ctx: AuthContext) -> None:
     """역할 이름이 든 설정은 줄을 선 뒤에 봄: 저장하는 사람의 지금 역할, 값에 적은 부서와 역할, 빼려는 역할을 쓰는 곳. 새 역할은 이름 표에 더함."""
     if key in policy_names.NAMES_ROLES:
         await lock_accounts(conn)
         actor = await current_actor(conn, ctx)
-        roles = await read_policy(conn, "roles")
-        if actor is None or not may_edit(actor, roles.abilities(actor), key):
+        if actor is None or not may_edit(actor, await _jobs_now(conn, actor, key), key):
             raise not_editable()
+    elif key == "auto_classify":
+        await lock_accounts(conn)
+    if key == "auto_classify":
+        await lock_auto_classify(conn)
     await policy_names.check_depts(conn, key, after)
     await policy_names.check_roles(conn, key, after)
     await models.check_saved(conn, key, after)
+    await index_profile.check_saved(conn, key, after)
     if key == "roles":  # 저장이 뒤에서 막히면 함께 되돌아감
         await conn.execute(_ADD_ROLES_SQL, [name.lower() for name in after["roles"]])
 
@@ -174,9 +191,9 @@ async def _opened_by_extra(conn, before: dict, after: dict) -> int:
 
 
 async def update_policy(app, key: str, body: PolicyUpdateRequest, ctx: AuthContext, trace_id: str, *,
-                        ip: str | None, pii_block: Collection[str]) -> PolicyUpdateResponse:
+                        ip: str | None, pii_policy: InputPiiPolicy) -> PolicyUpdateResponse:
     after = _validated(key, body.value)
-    masked_reason, _ = check_reason(body.reason, pii_block)
+    masked_reason, _ = check_reason(body.reason, pii_policy)
     async with app.state.pool.acquire() as conn:
         async with conn.transaction():
             await _prepare(conn, key, after, ctx)

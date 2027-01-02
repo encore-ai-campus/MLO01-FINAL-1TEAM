@@ -163,3 +163,43 @@ def wait_for(done, seconds=10):
     while not done():
         assert time.monotonic() < until, "기다린 일이 일어나지 않음"
         time.sleep(0.05)
+
+
+def test_convert_turn_give_resets_held_and_suppresses_disconnect():
+    import asyncpg
+    from rag_pipeline.convert_step import ConvertTurn
+
+    class BrokenConn:
+        def is_closed(self):
+            return False
+
+        async def execute(self, *args):
+            raise asyncpg.PostgresConnectionError("lost")
+
+    turn = ConvertTurn(BrokenConn(), held=True)
+    asyncio.run(turn.give())
+    assert turn.held is False
+
+
+def test_reading_slot_wait_does_not_consume_scan_timeout():
+    from contextlib import asynccontextmanager
+    from test_convert_scans import SCAN, at
+
+    class SlowSlotReader:
+        def __init__(self):
+            self.seen = 0
+
+        @asynccontextmanager
+        async def slot(self):
+            await asyncio.sleep(0.6)
+            yield
+
+        async def read(self, picture):
+            self.seen += 1
+            await asyncio.sleep(0.1)
+            return [at(100, "본문이다.")]
+
+    reader = SlowSlotReader()
+    reading = process.Reading(reader, max_pages=5, timeout_seconds=1)
+    done = asyncio.run(process.convert(pdf(SCAN, SCAN), "pdf", LIMITS, reading))
+    assert reader.seen == 2 and "본문이다." in done.markdown

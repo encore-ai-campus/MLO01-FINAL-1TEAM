@@ -26,10 +26,10 @@ def lacks_right(who: str, hide: tuple) -> set[str]:
     """이 사람이 볼 권한이 없어 답변이 가려지는 신고. 규칙의 문장만 보고 적음."""
     if who == "company_admin":
         return set()
-    lacked = {"내린 법무 A급", "빠진 내린 법무 A급"}
-    if who == "mgr_fin":
-        lacked |= {"인사 A급", "빠진 인사 A급", "인사 A급과 모름", "A급이던 인사 B급의 지난 판", "B급이던 인사 A급의 지난 판", "A급이던 내린 인사 B급의 지난 판"} | (
-            {"빠진 법무 B급", "인사 B급 참고 사례", "내린 인사 B급", "빠진 내린 인사 B급"} if "B" in hide else set())
+    lacked = {"내린 법무 A급", "빠진 내린 법무 A급", "인사 A급", "빠진 인사 A급", "인사 A급과 모름",
+              "A급이던 인사 B급의 지난 판", "B급이던 인사 A급의 지난 판", "A급이던 내린 인사 B급의 지난 판"}
+    if who == "mgr_fin" and "B" in hide:
+        lacked |= {"빠진 법무 B급", "인사 B급 참고 사례", "내린 인사 B급", "빠진 내린 인사 B급"}
     return lacked
 
 

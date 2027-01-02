@@ -38,16 +38,17 @@ DOCS = {
     "V-HR-B": ("HR", "B", ["HR"], "official_policy"), "V-HR-A": ("HR", "A", ["HR"], "official_policy"), "V-LGL-A": ("LGL", "A", ["LGL"], "official_policy"),
     "V-ALL-C": ("HR", "C", ["ALL_EMP"], "official_policy"), "V-ALL-R": ("FIN", "C", ["ALL_EMP"], "benchmark_reference"), "V-HUB-D": ("HR", "D", ["PUBLIC"], "official_policy"),
 }
-USERS = {n: UUID(int=5000 + n) for n in range(11)}
+USERS = {n: UUID(int=5000 + n) for n in range(12)}
 PEOPLE = {
     "admin": person("ADMIN", "HR", user=USERS[0]), "mgr_fin": person("DEPT_MANAGER", "FIN", user=USERS[1]), "mgr_hr": person("DEPT_MANAGER", "HR", user=USERS[2]),
     "new_hr": person("NEW_HIRE", "HR", user=USERS[3]), "emp_fin": person("EMPLOYEE", "FIN", user=USERS[4]), "emp_hr_fin": person("EMPLOYEE", "HR", ["FIN"], user=USERS[5]),
     "emp_lgl": person("EMPLOYEE", "LGL", user=USERS[6]), "mgr_lgl": person("DEPT_MANAGER", "LGL", user=USERS[7]), "one": person("EMPLOYEE", "FIN", user=ONE_PERSON),
+    "emp_hr": person("EMPLOYEE", "HR", user=USERS[11]),
     "company_admin": person("COMPANY_ADMIN", "EXEC", user=USERS[10]), "head": person("DIVISION_HEAD", "FIN", user=USERS[8]), "chief": person("C_LEVEL", "EXEC", user=USERS[9]),  # 회사가 역할을 만들기 전에는 공개 문서만
 }
 # 회사 예 → 이 규칙으로 달라지는 사람(답이 바뀌는 문서가 있어야 함). 나머지는 그대로여야 함
-CHANGED = {"신입은 자기 부서만": {"new_hr"}, "재무팀은 법무팀 B급도": {"mgr_fin", "emp_fin", "one"}, "겸직 부서는 사규만": {"emp_hr_fin"},
-           "참고 사례는 인사팀만": {"mgr_fin", "emp_fin", "emp_lgl", "one"}, "한 사람에게만 법무팀": {"one"}, "시스템 관리자도 다른 부서 B급을 못 봄": {"admin"}}
+CHANGED = {"신입은 자기 부서만": {"admin", "new_hr"}, "재무팀은 법무팀 B급도": {"admin", "mgr_fin", "emp_fin", "one"}, "겸직 부서는 사규만": {"admin", "emp_hr_fin"},
+           "참고 사례는 인사팀만": {"admin", "mgr_fin", "emp_fin", "emp_lgl", "one"}, "한 사람에게만 법무팀": {"admin", "one"}, "시스템 관리자도 다른 부서 B급을 못 봄": set()}
 
 
 def mark(doc: str) -> str:
@@ -108,7 +109,7 @@ async def seed(conn) -> None:
                            USERS[2], f"신고 {DOCS[doc][0]}", f"답변 {mark(doc)}", doc)
 
 
-def _memory_store(cfg):
+def _memory_store(cfg, **_):
     return MemoryOriginalStore(cfg.raw_bucket)
 
 
@@ -191,7 +192,7 @@ class Asker:
         return [path for path, text in texts.items() if doc in text or mark(doc) in text]
 
 
-async def save(client, key: str, value: dict, version: int = 0, *, actor: str = "admin") -> None:
+async def save(client, key: str, value: dict, version: int = 0, *, actor: str = "company_admin") -> None:
     r = await client.put(f"{POLICIES}/{key}", headers={"x-actor": actor}, json={"version": version, "value": value, "reason": "규칙 시험"})
     assert (r.status_code, r.json().get("sync_details")) == (200, {"app": "synced", "pipe": "synced" if key in PIPE_KEYS else None}), r.text
 
@@ -220,7 +221,7 @@ def test_a_saved_rule_holds_on_every_path_of_both_apps(monkeypatch, company):
         async with both_apps(monkeypatch) as (owner, client, intake):
             before = {name: (await Asker(owner, client, intake, name).everything()).opened for name in names}
             assert before == {name: visible(default, name) for name in names}
-            if "admin" in CHANGED[company]:
+            if company == "시스템 관리자도 다른 부서 B급을 못 봄":
                 for key, value in zip(("document_permissions", "upload_review_permissions"), narrow_the_other_two(), strict=True):
                     await save(client, key, value)
             await save(client, KEY, raw)
@@ -231,7 +232,7 @@ def test_a_saved_rule_holds_on_every_path_of_both_apps(monkeypatch, company):
                 assert all(me.told(doc) for doc in want), name
                 for doc in DOCS.keys() - want:
                     shown = me.told(doc)
-                    if PEOPLE[name].role == "ADMIN" and "admin" not in CHANGED[company]:  # 소속 밖 A급: 관리 목록의 제목만(14차 37줄)
+                    if PEOPLE[name].role == "ADMIN" and (company != "시스템 관리자도 다른 부서 B급을 못 봄" or doc == "V-HR-A"):  # 못 보는 문서: 관리 목록의 처리 상태만(V-HR-A 는 own_dept 관리 규칙에 듦)
                         shown = me.told(doc, "관리")
                     assert not shown, (name, doc, shown)
             await later.drain()
@@ -252,7 +253,7 @@ def test_a_department_that_does_not_exist_is_refused(monkeypatch):
         async with both_apps(monkeypatch) as (_, client, _):
             async def put(opened, **who):
                 value = {"rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": "all"}, {"who": {"roles": ["EMPLOYEE"], **who}, "allowed_depts": opened}], "hide_answers_citing_levels": []}
-                r = await client.put(f"{POLICIES}/{KEY}", headers={"x-actor": "admin"}, json={"version": 0, "value": value, "reason": "규칙 시험"})
+                r = await client.put(f"{POLICIES}/{KEY}", headers={"x-actor": "company_admin"}, json={"version": 0, "value": value, "reason": "규칙 시험"})
                 return r.status_code, r.json().get("error", {}).get("field")
             assert await put(["own_dept", "own_depts"]) == (422, "value.rules.1.allowed_depts")
             assert await put(["own_dept"], depts=["HRR"]) == (422, "value.rules.1.who.depts")
@@ -271,9 +272,9 @@ def test_the_narrowed_admin_does_not_read_the_answer_that_carries_the_document(m
             async def report() -> tuple:
                 body = (await client.get(f"/admin/v1/feedback/{fid}", headers={"x-actor": "admin"})).json()
                 return body["answer"], body["cited"][0]["doc_id"], body["cited"][0]["dept_owner"]
+            assert await report() == (f"답변 {mark('V-LGL-B')}", None, "LGL")  # 기본값(12-31 사용자): HR ADMIN 은 LGL B급 인용 가림, 답변은 B급 유지(결정 19)
+            await save(client, KEY, COMPANIES["한 사람에게만 법무팀"])  # ADMIN 에 all 부여 시 다시 열림
             assert await report() == (f"답변 {mark('V-LGL-B')}", "V-LGL-B", "LGL")
-            await save(client, KEY, raw | {"hide_answers_citing_levels": []})
-            assert await report() == (f"답변 {mark('V-LGL-B')}", None, "LGL")
             await save(client, KEY, raw, 1)
             assert await report() == (None, None, "LGL")
     asyncio.run(run())
@@ -363,6 +364,10 @@ def test_a_source_left_out_of_a_report_is_judged_like_a_cited_one(monkeypatch):
                 return [tuple(r) for r in rows]
 
             await receive("앞", "new_hr")
+            # 이 시험은 "볼 수 있는 검수자(admin)"와 "못 보는 검수자(mgr_fin)"를 견주므로 ADMIN 에 자기 부서 A급을 명시적으로 열어 둠
+            roles_with_a = json.loads(DEFAULTS["roles"].model_dump_json())
+            roles_with_a["roles"]["ADMIN"]["grade_a"] = ["own_dept"]
+            await save(client, "roles", roles_with_a)
             for version, hide in enumerate(([], ["B"], ["C"], ["B", "C"], [])):
                 await save(client, KEY, rules(hide), version)
                 if hide == ["C"]:
@@ -394,8 +399,7 @@ def test_a_source_left_out_of_a_report_is_judged_like_a_cited_one(monkeypatch):
 
 
 def test_the_dictionary_and_audit_screens_close_only_with_their_own_setting(monkeypatch):
-    """보기 · 문서 관리 · 올리기와 검수를 모두 좁혀도 사전 편집과 감사 조회는 그 화면의 권한(`feature_permissions`)이 엶(14차 38줄, 22차 82줄): 시스템 관리자가 못 보는
-    B급에서 나온 용어의 뜻과 고친 앞뒤 값이 보임. 두 일을 ADMIN 에게서 빼야 닫힘. 검색의 용어 카드는 보기 규칙만으로 닫힘."""
+    """사전 화면은 요청자의 보기 범위(`who.view`)로 못 보는 B급 출처 개념 · 후보를 숨김. 감사 조회는 `feature_permissions`(`view_audit`)로 닫힘."""
     doc, head, day = "V-LGL-B", {"x-actor": "admin"}, today_kst().isoformat()
     screens = {"사전 관리 목록": "/admin/v1/ontology/concepts", "사전 후보": "/admin/v1/ontology/candidates",
                "감사 조회": f"/admin/v1/audit-logs?from={day}&to={day}&action=dict_update"}
@@ -403,7 +407,7 @@ def test_the_dictionary_and_audit_screens_close_only_with_their_own_setting(monk
     async def run():
         async with both_apps(monkeypatch) as (owner, client, _):
             await apply_increment(owner, "20261221_01_rag_app_feedback_ontology_update")
-            changed = await client.patch(f"/admin/v1/ontology/concepts/CON-{doc}", headers=head, json={"description": f"고친 뜻 {mark(doc)}"})
+            changed = await client.patch(f"/admin/v1/ontology/concepts/CON-{doc}", headers={"x-actor": "company_admin"}, json={"description": f"고친 뜻 {mark(doc)}"})
             asked = await client.post("/admin/v1/ontology/requests", headers={"x-actor": "mgr_lgl"}, json={"op": "update", "concept_id": f"CON-{doc}", "values": {"synonyms": ["다른말"]}, "reason": "고침"})
             assert (changed.status_code, asked.status_code) == (200, 201), (changed.text, asked.text)
             for key, value in zip(("document_permissions", "upload_review_permissions"), narrow_the_other_two(), strict=True):
@@ -411,10 +415,80 @@ def test_the_dictionary_and_audit_screens_close_only_with_their_own_setting(monk
             await save(client, KEY, COMPANIES["시스템 관리자도 다른 부서 B급을 못 봄"])
             await later.drain()
             replies = {name: await client.get(url, headers=head) for name, url in screens.items()}
-            assert {name: (r.status_code, f"CON-{doc}" in r.text) for name, r in replies.items()} == dict.fromkeys(screens, (200, True))
+            assert {name: (r.status_code, f"CON-{doc}" in r.text) for name, r in replies.items()} == {
+                "사전 관리 목록": (200, False), "사전 후보": (200, False), "감사 조회": (200, True)}
             found = await client.post("/api/v1/search/documents", headers=head, json={"query": term(doc)})
             assert found.json()["term_cards"] == [] and mark(doc) not in found.text
 
             await save(client, "feature_permissions", without("edit_dictionary", "view_audit").model_dump(mode="json"))
             assert {name: (await client.get(url, headers=head)).status_code for name, url in screens.items()} == dict.fromkeys(screens, 403)
+    asyncio.run(run())
+
+
+def test_default_admin_and_employee_block_own_dept_grade_a_across_all_paths(monkeypatch):
+    """HR 소속 기본 ADMIN · EMPLOYEE 모두 HR 전용 A급의 목록·원문·이전 판·검색·답변·인용에서 차단되고,
+    관리 목록·상세에서도 열람권 없는 문서의 원제목이 숨겨지며 제목 검색(q)에도 일치하지 않음.
+    같은 부서 B급·공개 문서·명시적 허용·COMPANY_ADMIN 은 기존 동작과 처리 상태 확인을 유지함."""
+    title_hr_a, title_fin_b = "고유기밀제목_HR_A_9182", "고유재무제목_FIN_B_7364"
+
+    async def run():
+        async with both_apps(monkeypatch) as (owner, client, intake):
+            await owner.execute("UPDATE document SET title = $1 WHERE doc_id = 'V-HR-A'", title_hr_a)
+            await owner.execute("UPDATE document SET title = $1 WHERE doc_id = 'V-FIN-B'", title_fin_b)
+            admin = await Asker(owner, client, intake, "admin").everything()
+            staff = await Asker(owner, client, intake, "emp_hr").everything()
+            chief = await Asker(owner, client, intake, "company_admin").everything()
+            expected_base = {"V-HR-B", "V-ALL-C", "V-ALL-R", "V-HUB-D"}
+            for me, skip_a, skip_b in ((admin, ("관리",), ("관리", "신고")), (staff, (), ())):
+                assert me.opened == expected_base and me.found == expected_base, me.name
+                assert "V-HR-A" not in me.opened and "V-HR-A" not in me.found and "V-HR-A" not in me.uploadable
+                assert me.told("V-HR-A", *skip_a) == [], (me.name, me.told("V-HR-A", *skip_a))
+                assert me.told("V-FIN-B", *skip_b) == [], (me.name, me.told("V-FIN-B", *skip_b))
+                for doc in ("V-HR-B", "V-ALL-C", "V-HUB-D"):
+                    assert me.told(doc), (me.name, doc)
+            # 기본 ADMIN 의 관리 목록·상세: 열람권 없는 문서(V-HR-A · V-FIN-B)는 처리 상태만 보이고 원제목은 null + 응답 어디에도 원제목 없음
+            for secret in (title_hr_a, title_fin_b):
+                assert all(secret not in text for text in admin.texts.values()), secret
+            admin_list = {d["doc_id"]: d for d in json.loads(admin.texts["관리 목록"])["documents"]}
+            assert (admin_list["V-HR-A"]["title"], admin_list["V-HR-A"]["state"]) == (None, "published")
+            assert (admin_list["V-FIN-B"]["title"], admin_list["V-FIN-B"]["state"]) == (None, "published")
+            assert admin_list["V-HR-B"]["title"] == "V-HR-B 규정"
+            for doc in ("V-HR-A", "V-FIN-B"):
+                detail = json.loads(admin.texts[f"관리 상세 {doc}"])
+                assert detail["title"] is None and detail["state"] == "published" and len(detail["versions"]) == 2
+            # 기본 ADMIN 의 제목 검색(q): 열람권 없는 문서의 고유 제목으로는 0건, doc_id 검색과 볼 수 있는 문서 제목 검색은 유지
+            for secret in (title_hr_a, title_fin_b):
+                r = await client.get("/admin/v1/documents", headers={"x-actor": "admin"}, params={"q": secret})
+                assert r.status_code == 200 and r.json()["documents"] == [], (secret, r.text)
+            for doc in ("V-HR-A", "V-FIN-B"):
+                r = await client.get("/admin/v1/documents", headers={"x-actor": "admin"}, params={"q": doc})
+                assert r.status_code == 200 and [(d["doc_id"], d["title"], d["state"]) for d in r.json()["documents"]] == [(doc, None, "published")]
+            r_hr_b = await client.get("/admin/v1/documents", headers={"x-actor": "admin"}, params={"q": "V-HR-B 규정"})
+            assert [d["doc_id"] for d in r_hr_b.json()["documents"]] == ["V-HR-B"]
+            # COMPANY_ADMIN 은 원제목 조회·검색·처리 상태 모두 정상
+            assert chief.opened == set(DOCS) and chief.found == set(DOCS)
+            chief_list = {d["doc_id"]: d for d in json.loads(chief.texts["관리 목록"])["documents"]}
+            assert (chief_list["V-HR-A"]["title"], chief_list["V-FIN-B"]["title"]) == (title_hr_a, title_fin_b)
+            for doc, secret in (("V-HR-A", title_hr_a), ("V-FIN-B", title_fin_b)):
+                r = await client.get("/admin/v1/documents", headers={"x-actor": "company_admin"}, params={"q": secret})
+                assert [(d["doc_id"], d["title"]) for d in r.json()["documents"]] == [(doc, secret)]
+            # 회사가 명시적으로 ADMIN 에 자기 부서 A급을 주면 HR A급 원제목·검색만 열리고 FIN B급은 여전히 가려짐
+            roles_with_a = json.loads(DEFAULTS["roles"].model_dump_json())
+            roles_with_a["roles"]["ADMIN"]["grade_a"] = ["own_dept"]
+            await save(client, "roles", roles_with_a)
+            admin_opened = await Asker(owner, client, intake, "admin").everything()
+            staff_still = await Asker(owner, client, intake, "emp_hr").everything()
+            assert admin_opened.opened == expected_base | {"V-HR-A"} and admin_opened.found == expected_base | {"V-HR-A"}
+            assert admin_opened.told("V-LGL-A", "관리") == [] and admin_opened.told("V-FIN-B", "관리", "신고") == []
+            assert staff_still.opened == expected_base and staff_still.told("V-HR-A") == []
+            opened_list = {d["doc_id"]: d for d in json.loads(admin_opened.texts["관리 목록"])["documents"]}
+            assert (opened_list["V-HR-A"]["title"], opened_list["V-FIN-B"]["title"]) == (title_hr_a, None)
+            r_a = await client.get("/admin/v1/documents", headers={"x-actor": "admin"}, params={"q": title_hr_a})
+            r_b = await client.get("/admin/v1/documents", headers={"x-actor": "admin"}, params={"q": title_fin_b})
+            assert [d["doc_id"] for d in r_a.json()["documents"]] == ["V-HR-A"] and r_b.json()["documents"] == []
+            # 회사가 명시적으로 ADMIN 에 all 을 주면 FIN B급 원제목·검색도 열림
+            all_views = {"rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": "all"}], "hide_answers_citing_levels": []}
+            await save(client, KEY, all_views)
+            r_b_open = await client.get("/admin/v1/documents", headers={"x-actor": "admin"}, params={"q": title_fin_b})
+            assert [(d["doc_id"], d["title"], d["state"]) for d in r_b_open.json()["documents"]] == [("V-FIN-B", title_fin_b, "published")]
     asyncio.run(run())

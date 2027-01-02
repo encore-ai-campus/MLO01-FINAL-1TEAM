@@ -1,4 +1,4 @@
-"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04 · 20261227_05 · 20261227_06 · 20261227_07 · 20261227_08 · 20261227_09 · 20261227_10 · 20261228_03 · 20261228_05 · 20261228_06 · 20261229_01 · 20261230_01 · 20261231_04 · 20261231_05 · 20261231_06)가 코드 검증과 같은 판정인지.
+"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04 · 20261227_05 · 20261227_06 · 20261227_07 · 20261227_08 · 20261227_09 · 20261227_10 · 20261228_03 · 20261228_05 · 20261228_06 · 20261229_01 · 20261230_01 · 20261231_04 · 20261231_05 · 20261231_06 · 20261231_08 · 20261231_09 · 20261231_10 · 20261231_12 · 20261231_13)가 코드 검증과 같은 판정인지.
 
 키마다 바른 예(기본값 포함)에서 자리 하나씩 바꾼 예를 자동으로 만들어(모든 자리에 다른 종류 넣기 · 칸 빼기 · 모르는 칸 · 목록
 비우기 · 중복 · 허용 밖 값 · 긴 글자 · NUL · 코드가 아는 모든 허용 값 넣기) 코드 판정과 DB 판정(rag_app 으로 고쳐 넣기)을 견준다.
@@ -140,6 +140,10 @@ def _changed(key: str, **changes) -> dict:
     return raw
 
 
+def _sizes(**changes) -> dict:
+    return {"chunking": DEFAULTS["index_profile"].chunking.model_dump() | changes}
+
+
 def _random_anomaly(rnd: random.Random) -> dict:
     """여러 칸을 한꺼번에 바꾼 값. 자동 예는 한 자리씩만 바꿈. 열에 아홉은 바른 칸이라 모두 바른 값도 나옴."""
     def fill(node):
@@ -227,6 +231,10 @@ BASES: dict[str, list] = {
     "input_pii_policy": [
         DEFAULTS["input_pii_policy"].model_dump(mode="json"), {},
         {"block_types": [*DEFAULTS["input_pii_policy"].block_types, "phone_number"], "mask_types": ["salary"]},
+        DEFAULTS["input_pii_policy"].model_dump(mode="json") | {"person_titles": ["매니저", "수석 매니저"]},
+        {"questions": "off"}, {"questions": "mask", "person_titles": ["매니저"]},
+        {"feedback": "off"}, {"documents": "review"}, {"feedback": "protect", "documents": "review", "questions": "mask"},
+        {"document_score": 0.01, "hide_score": 0.05, "salary_check_score": 0.01, "salary_person_score": 0.3}, {"document_score": 0.4, "hide_score": 0.4, "salary_check_score": 0.3, "salary_person_score": 0.7},
     ],
     "ontology_policy": [
         DEFAULTS["ontology_policy"].model_dump(mode="json"), {},
@@ -251,7 +259,8 @@ BASES: dict[str, list] = {
     "document_terms": [{"turn_on_after_grade_a": False}, {"turn_on_after_grade_a": True}],
     "law_sync": [DEFAULTS["law_sync"].model_dump(mode="json"),
                  {"enabled": False, "extra_law_ids": ["001872", "ADM-21828"], "excluded_law_ids": ["000001", "ADM-1"]}],
-    "upload_formats": [_formats(), _formats(allowed=["md"]), _formats(allowed=["pdf", "md"], max_pages=600, timeout_seconds=300)],
+    "upload_formats": [_formats(), _formats(allowed=["md"]), _formats(allowed=["pdf", "md"], max_pages=600, timeout_seconds=300),
+                       _formats(copy_ban_words=[]), _formats(copy_ban_words=["복사 금지", "COPY", "가" * 40])],
     "answer_record": [DEFAULTS["answer_record"].model_dump(mode="json"), {"mode": "off", "pending_hours": 1, "keep_days": 7},
                       {"mode": "feedback_only", "pending_hours": 168, "keep_days": 365}],
     "candidate_extraction": [DEFAULTS["candidate_extraction"].model_dump(mode="json"), {"enabled": False, "open_limit": 1, "docs_per_night": 1, "retry_days": 0},
@@ -259,6 +268,11 @@ BASES: dict[str, list] = {
     "dept_grants": [DEFAULTS["dept_grants"].model_dump(mode="json"), {"max_days": 1}, {"max_days": 3660}],
     "builder_limits": [_changed("builder_limits")],
     "auto_classify": [_changed("auto_classify"), _changed("auto_classify", min_confidence=1, sensitive_share=0, sensitive_depts=[], hold_words=[], rule_title_words=[], form_title_words=[], publish_clear=False)],
+    "capture": [_changed("capture"), {"enabled": False, "max_bytes": 10_485_760, "code_prefixes": []}],
+    "scan": [_changed("scan"), {"enabled": False, "max_pages": 1, "timeout_seconds": 3600}],
+    "question_words": [_changed("question_words"), {"leave": ["안식월"], "money": ["복지포인트"], "case": ["워크숍 신청서"], "procedure": ["진행 절차"]}],
+    "index_profile": [_changed("index_profile"), _sizes(target_min_chars=1, target_max_chars=2, tail_merge_max_chars=2, table_max_chars=2),
+                      _sizes(table_max_chars=10_000, heading_extra_chars=10_000, tiny_chars=1)],
     "original_reconcile": [_changed("original_reconcile"), _changed("original_reconcile", close_removed=False, confirm_minutes=1440, max_removed=1000)],
     "document_permissions": [DEFAULTS["document_permissions"].model_dump(mode="json"), {"rules": [_rule()]},
                              {"rules": [{"who": {"roles": ["DEPT_MANAGER"]}, "actions": ["unpublish"], "scope": "own_dept"}]}],
@@ -287,6 +301,8 @@ BASES: dict[str, list] = {
     "training_data": [{"enabled": False}, {"enabled": True}],
 }
 
+# 회사가 적는 낱말의 목록(`auto_classify.Words`)
+WORD_LISTS = (["가"], ["가나"], ["가" * 40], ["가" * 41], [" 가나"], ["가나\n"], ["가나", "가나"], ["가 나"], [1], "가나", [f"낱말{n}" for n in range(50)], [f"낱말{n}" for n in range(51)], None)
 # 규칙에 적는 역할: 있는 이름, 회사가 만든 이름, 적지 못하는 이름, 꼴이 틀린 이름
 ROLE_NAMES = ("ADMIN", "DIVISION_HEAD", "A2", "R" * 32, "COMPANY_ADMIN", "SYSTEM", "R" * 33, "R", "2A", "_A", "admin", "Admin", "DIVISION-HEAD", "ADMIN\n", " ADMIN", "본부장", "É2", "*", "")
 # 서로 걸린 규칙(자동 예에도 들지만 이름을 대고 둠): 기본값 예 하나에서 바꾼 것
@@ -328,6 +344,12 @@ RELATED: dict[str, list] = {
         {"mask_types": ["phone_number"]},                                                 # 일곱 종류를 다 나누지 않음
         {"block_types": list(_PII.block_types) + ["salary"], "mask_types": ["phone_number"]},
         {"block_types": list(LABELS), "mask_types": []},
+        *({"person_titles": v} for v in WORD_LISTS),
+        *({"questions": v} for v in ("on", "", None, True, 1, ["mask"], {"mask": True}, "MASK", " mask")),
+        *({"feedback": v} for v in ("mask", "on", "", None, True, 1, ["protect"], {"protect": True}, "PROTECT")),
+        *({name: v} for name in ("document_score", "hide_score", "salary_check_score", "salary_person_score")
+          for v in (0, 0.001, 0.02, 0.04, 0.05, 0.2, 0.3, 0.31, 0.35, 0.4, 0.41, 0.5, 0.7, 0.71, 1, -0.1, "0.3", "", None, True, [0.3], {})),
+        *({"documents": v} for v in ("mask", "off", "", None, False, ["review"], {})),
     ],
     "request_limits": [
         *_limit_edges(),
@@ -347,7 +369,9 @@ RELATED: dict[str, list] = {
         *(_formats(**change) for change in (
             {"allowed": ["docx", "hwpx", "pdf"]}, {"allowed": ["md"]}, {"allowed": ["md", "pdf"]}, {"review": []}, {"review": ["pdf"]},
             {"allowed": ["MD"]}, {"allowed": [["md"]]}, {"max_pages": 0}, {"max_pages": 1}, {"max_pages": 600}, {"max_pages": 601},
-            {"timeout_seconds": 4}, {"timeout_seconds": 5}, {"timeout_seconds": 300}, {"timeout_seconds": 301})),
+            {"timeout_seconds": 4}, {"timeout_seconds": 5}, {"timeout_seconds": 300}, {"timeout_seconds": 301},
+            {"copy_ban_words": None}, {"copy_ban_words": "복사 금지"}, {"copy_ban_words": ["가"]}, {"copy_ban_words": ["가" * 41]}, {"copy_ban_words": [" 복사"]},
+            {"copy_ban_words": ["복사", "복사"]}, {"copy_ban_words": [1]}, {"copy_ban_words": {}}, {"copy_words": []})),
     ],
     "answer_record": [DEFAULTS["answer_record"].model_dump(mode="json") | change for change in (
         {"pending_hours": 0}, {"pending_hours": 169}, {"keep_days": 6}, {"keep_days": 366}, {"mode": "ALL"}, {"mode": ["all"]})],
@@ -360,8 +384,18 @@ RELATED: dict[str, list] = {
         *({"min_confidence": n} for n in (0.49, 0.5, 1, 1.01, "0.6", True, None)), *({"sensitive_share": n} for n in (-0.01, 0, 1, 1.01, "0", False)),
         *({"sensitive_depts": v} for v in (["HR", "HR"], ["*"], ["PUBLIC"], ["ALL_EMP"], ["own_dept"], ["HR "], [""], ["가" * 32], ["가" * 33], [1], "HR", None, [f"D{n}" for n in range(50)], [f"D{n}" for n in range(51)])),
         *({"hold_dept": v} for v in ("HR", "", "*", "PUBLIC", "ALL_EMP", "own_dept", "all", " HR", "가" * 33, ["COMMON"], None, 1)),
-        *({name: v} for name in ("hold_words", "rule_title_words", "form_title_words") for v in (["가"], ["가나"], ["가" * 40], ["가" * 41], [" 가나"], ["가나\n"], ["가나", "가나"], ["가 나"], [1], "가나", [f"낱말{n}" for n in range(50)], [f"낱말{n}" for n in range(51)], None)),
+        *({name: v} for name in ("hold_words", "rule_title_words", "form_title_words") for v in WORD_LISTS),
         *({"publish_clear": v} for v in (True, False, "true", 1, None, [])), {"publish_formats": ["md"]})],
+    "capture": [_changed("capture", **change) for change in (
+        *({"max_bytes": n} for n in (0, 1, 10_485_760, 10_485_761, 5.0, "5", True)), {"enabled": 1}, {"enabled": None},
+        *({"code_prefixes": v} for v in (["ERR-", "ERR-"], ["E"], ["E" * 20], ["E" * 21], ["ERR_", "HR-"], ["9ERR"], ["-"], ["ERR.*"], ["(E+)+"], ["ERR -"], [" ERR"], ["ERR-\n"], ["오류-"], ["ÉRR"], [""], [1], [["ERR-"]], "ERR-", None,
+                                         [f"E{n}-" for n in range(20)], [f"E{n}-" for n in range(21)])))],
+    "scan": [_changed("scan", **change) for change in (
+        *({"max_pages": n} for n in (0, 1, 600, 601, 5.0, "5", True, None)), *({"timeout_seconds": n} for n in (9, 10, 3600, 3601, 60.5)), {"enabled": 1}, {"enabled": None}, {"review": False})],
+    "question_words": [_changed("question_words", **{name: v}) for name in ("leave", "money", "case", "procedure") for v in WORD_LISTS],
+    "index_profile": [{}, {"chunking": {}}, {"chunking": None}, {"chunking": [1]}, _changed("index_profile", generation=1), _sizes(more=1), _sizes(tiny_chars=0),
+                      _sizes(tiny_chars=10_001), _sizes(tiny_chars=40.5), _sizes(tiny_chars="40"), _sizes(tiny_chars=True), _sizes(tiny_chars=None),
+                      _sizes(target_min_chars=880), _sizes(target_max_chars=1051), _sizes(tail_merge_max_chars=1101), _sizes(table_max_chars=1049)],
     "original_reconcile": [_changed("original_reconcile", **change) for change in (
         *({"confirm_minutes": n} for n in (9, 10, 1440, 1441, 30.0)), *({"max_removed": n} for n in (0, 1, 1000, 1001, 5.0)), {"close_removed": 1}, {"close_removed": None})],
     "document_permissions": [

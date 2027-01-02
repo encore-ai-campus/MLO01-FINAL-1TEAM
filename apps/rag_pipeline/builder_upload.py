@@ -103,9 +103,11 @@ async def _check_template(name: str, template: DocInfo, rule: Rule, lookup: Look
 
 
 async def replaces_notices(doc_id: str, template_id: str, view: Viewer, lookup: LookupDoc) -> tuple[str, ...]:
-    """게시했지만 양식을 다른 사규가 먼저 대신해 이어지지 않았으면 그 경고. 앞의 사규를 볼 수 없는 사람에게는 알리지 않음."""
+    """게시했지만 양식을 다른 사규가 먼저 대신해 이어지지 않았으면 그 경고. 양식이나 앞의 사규를 볼 수 없는 사람에게는 알리지 않음."""
     template = await lookup(template_id)
-    first = template.replaced_by if template is not None else None
+    if not _open(view, template):
+        return ()
+    first = template.replaced_by
     if first in (None, doc_id) or not _open(view, await lookup(first)):
         return ()
     return ("WARN:REPLACES_TAKEN",)

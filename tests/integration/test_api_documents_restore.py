@@ -379,7 +379,8 @@ def test_approve_e2e_new_revision_grade_a_quarterly_and_errors_as_real_roles(tok
                     assert json.loads(deny_row["d"])["via"] == "review"
                     assert json.loads(deny_row["d"])["reason"] == "grade_a_denied"
 
-                    r_gra_ok = await client.post(f"{DOCS}/APR-GRA-001/versions/{v_gra}/approve", headers=_as("admin"))
+                    assert (await client.post(f"{DOCS}/APR-GRA-001/versions/{v_gra}/approve", headers=_as("admin"))).status_code == 404
+                    r_gra_ok = await client.post(f"{DOCS}/APR-GRA-001/versions/{v_gra}/approve", headers=_as("company_admin"))
                     assert r_gra_ok.status_code == 202
                     await one(worker, pipe_pool)
                     gra_st = (await client.get(r_gra_ok.json()["status_url"], headers=_as("admin"))).json()
@@ -702,7 +703,7 @@ def test_rustfs_purged_old_version_rollback_via_api_and_restore_job_status(token
                 r = await client.post(
                     f"{DOCS}/{DOC}/rollback",
                     json={"current_version_id": str(mid), "reason": "구버전 복구"},
-                    headers=_as("admin"),
+                    headers=_as("company_admin"),
                 )
                 assert r.status_code == 202
                 _assert_private_no_store(r)
@@ -876,19 +877,19 @@ def test_approve_review_access_and_restore_request_equality_as_real_rag_app():
                             "SELECT detail_json->>'reason' FROM auth_audit_log"
                             " WHERE action = 'acl_denied' AND detail_json->>'doc_id' = $1", did) == reason, did
 
-                    # 5. ADMIN 도 문서(C 전 직원)가 대기 판(A HR)보다 넓으면 409 APPROVAL_ACL_CONFLICT, 작업 · 감사 0건.
-                    #    열람 값을 대기 판에 맞추면 202. 작업이 걸린 채 소관 부서만 바꾸고 같은 승인을 다시 보내면 409, 작업 · 감사 1건씩
-                    wide = await approve("APV-GEN-001", "admin")
+                    # 5. ADMIN(review_a 없음)은 404, COMPANY_ADMIN 도 문서(C 전 직원)가 대기 판(A HR)보다 넓으면 409 APPROVAL_ACL_CONFLICT
+                    assert (await approve("APV-GEN-001", "admin")).status_code == 404
+                    wide = await approve("APV-GEN-001", "company_admin")
                     assert (wide.status_code, wide.json()["error"]["detail"]) == (409, {"reason": "APPROVAL_ACL_CONFLICT"})
                     assert (await jobs("APV-GEN-001"), await audits("doc_approve", "APV-GEN-001")) == (0, 0)
-                    r_fit = await client.patch(f"{DOCS}/APV-GEN-001/acl", headers=_as("admin"),
+                    r_fit = await client.patch(f"{DOCS}/APV-GEN-001/acl", headers=_as("company_admin"),
                                                json={"security_level": "A", "allowed_depts": ["HR"]})
                     assert r_fit.status_code == 200
-                    ap1 = await approve("APV-GEN-001", "admin")
+                    ap1 = await approve("APV-GEN-001", "company_admin")
                     assert ap1.status_code == 202
-                    r_acl = await client.patch(f"{DOCS}/APV-GEN-001/acl", headers=_as("admin"), json={"dept_owner": "HR"})
+                    r_acl = await client.patch(f"{DOCS}/APV-GEN-001/acl", headers=_as("company_admin"), json={"dept_owner": "HR"})
                     assert r_acl.status_code == 200
-                    assert in_progress(await approve("APV-GEN-001", "admin"), ap1.json()["job_id"])
+                    assert in_progress(await approve("APV-GEN-001", "company_admin"), ap1.json()["job_id"])
                     assert (await jobs("APV-GEN-001"), await audits("doc_approve", "APV-GEN-001")) == (1, 1)
 
                     # 2. 같은 되살리기 두 번 → 같은 job_id, 작업 · 감사 1건씩

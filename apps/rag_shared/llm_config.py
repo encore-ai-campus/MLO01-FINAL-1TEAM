@@ -2,13 +2,14 @@
 import math
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 from functools import cached_property
 from types import MappingProxyType
-from typing import Any, Self, get_type_hints
+from typing import Self
 from urllib.parse import urlsplit
 
-from rag_shared.llm_options import OFFICIAL_URLS, is_loopback, origin, request_options
+from rag_shared.env_config import check_counts, env_values, health_urls, is_loopback, origin
+from rag_shared.llm_options import OFFICIAL_URLS, request_options
 from rag_shared.llm_policy import TransferPolicy, load_transfer_policy
 
 DEFAULT_LLM_MAX_TOKENS = 4096
@@ -23,6 +24,7 @@ class LLMConfig:
     llm_options_profile: str = "standard"
     llm_transfer_policy_file: str = field(default="", repr=False)
     llm_base_url: str = ""
+    llm_health_urls: str = ""  # LLM 을 돌리는 엔진의 상태 주소(쉼표로 여럿, vLLM 은 `/health`). 비우면 `<llm_base_url>/models`. compatible 만 씀
     llm_model: str = ""  # 주소가 있으면 필수
     llm_api_key: str = field(default="unused", repr=False)
     llm_timeout_s: float = 20.0  # QA 기준서(2026-12-01) 4절 권장 기본값. 넘으면 대체 응답. 운영 값은 분석 과제 2
@@ -39,6 +41,7 @@ class LLMConfig:
         if self.llm_url:
             self._check_destination()
             _ = self.llm_request_options
+            _ = self.llm_health
         if not 0 < self.llm_timeout_s < math.inf:  # nan 이면 시간 상한이 걸리지 않음
             raise ValueError(f"LLM_TIMEOUT_S: 0 보다 큰 유한한 값이어야 합니다 ({self.llm_timeout_s})")
         if not 0 < self.llm_top_p <= 1:  # 0 이면 고를 낱말이 없음. nan 은 비교가 거짓이라 여기서 걸림
@@ -81,30 +84,16 @@ class LLMConfig:
         return self.llm_base_url or OFFICIAL_URLS.get(self.llm_provider, "")
 
     @property
+    def llm_health(self) -> tuple[str, ...]:
+        """뒤에서 물을 상태 주소. 밖의 유료 서버(openai · anthropic)에는 묻지 않음."""
+        if not self.llm_url or self.llm_provider != "compatible":
+            return ()
+        return health_urls(self.llm_health_urls, f"{self.llm_url.rstrip('/')}/models", env_name="LLM_HEALTH_URLS")
+
+    @property
     def llm_is_local(self) -> bool:
         return bool(self.llm_url and self.llm_provider == "compatible" and is_loopback(origin(self.llm_url)))
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> Self:
         return cls(**env_values(cls, env))
-
-
-def check_counts(config, names: tuple[str, ...]) -> None:
-    for name in names:
-        val = getattr(config, name)
-        if isinstance(val, bool) or val < 1:
-            raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({val})")
-
-
-def env_values(cls, env: Mapping[str, str]) -> dict[str, Any]:
-    """설정 클래스의 필드 가운데 환경 변수가 있는 것."""
-    types = get_type_hints(cls)  # f.type 는 문자열일 수도 있어 실제 형으로 받음
-    return {f.name: _parse(f.name.upper(), raw, types[f.name]) for f in fields(cls) if (raw := env.get(f.name.upper())) is not None}
-
-
-def _parse(name: str, raw: str, typ: type):
-    if typ is bool:
-        if raw.lower() not in ("true", "false"):
-            raise ValueError(f"{name}: true 또는 false 여야 합니다 ({raw!r})")
-        return raw.lower() == "true"
-    return typ(raw)

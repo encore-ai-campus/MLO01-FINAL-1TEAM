@@ -44,15 +44,15 @@ def test_the_running_app_follows_the_saved_numbers(monkeypatch):
                 return [d["doc_id"] for d in found], len(found[0]["snippets"][0]["text"]), len(old[0]["snippet"]), len(seen["workflow"]["next_steps"])
 
             docs, snippet, old_snippet, steps = await look()
-            assert (docs, snippet, steps) == (["T-1"], 200, 2)  # 저장한 것이 없음
+            assert (sorted(docs), snippet, steps) == (["T-1", "T-2"], 200, 2)  # 저장한 것이 없음: 동의어로 넓힘
 
-            assert (await rule.put(200, changed(expansion={"mode": "flat"})))["sync_details"] == {"app": "synced", "pipe": None}
-            assert sorted((await look())[0]) == ["T-1", "T-2"]  # 동의어로 넓힘
+            assert (await rule.put(200, changed(expansion={"mode": "off"})))["sync_details"] == {"app": "synced", "pipe": None}
+            assert (await look())[0] == ["T-1"]
             await rule.put(200, changed(expansion={"mode": "hierarchical"}))
             assert (await look())[0] == ["T-1", "T-2"]
             await rule.put(200, changed(expansion={"mode": "hierarchical"}, fusion={"expansion": 0}))
             assert (await look())[0] == ["T-1"]
-            await rule.put(200, changed(display={"snippet_chars": 50}, graph={"hops": 1}))
+            await rule.put(200, changed(expansion={"mode": "off"}, display={"snippet_chars": 50}, graph={"hops": 1}))
             docs, short, old_short, steps = await look()
             assert (docs, short, steps) == (["T-1"], 50, 1) and old_short <= 65 < old_snippet  # 이전 자료는 <mark> 만큼 더 긺
             await rule.put(422, changed(candidates={"keyword": 101}))

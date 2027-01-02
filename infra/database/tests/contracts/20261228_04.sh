@@ -39,19 +39,19 @@ CREATE FUNCTION pg_temp.attempt(p_no int, VARIADIC p_chunks text[]) RETURNS json
         'judged', '{"lacking": false, "chunks": 10, "pieces": []}'::jsonb, 'candidates', (SELECT jsonb_agg(jsonb_build_object('chunk_id', c, 'grade', 'C', 'rrf', 0.01) ORDER BY n) FROM unnest(p_chunks) WITH ORDINALITY AS u(c, n)))
 $f$;
 CREATE FUNCTION pg_temp.run(VARIADIC p_attempts jsonb[]) RETURNS jsonb LANGUAGE sql AS $f$
-    SELECT jsonb_build_object('attempts', to_jsonb(p_attempts), 'evidence', '["B"]'::jsonb, 'rewrite', 'none', 'sentences', null, 'llm_error', null, 'ms', '{}'::jsonb,
-        'versions', '{"code": null, "prompt": null, "dictionary": null, "embedding": null, "data": null, "policy": {}}'::jsonb)
+    SELECT jsonb_build_object('attempts', to_jsonb(p_attempts), 'evidence', '["DOC-B::v1::c001"]'::jsonb, 'rewrite', 'none', 'sentences', null, 'llm_error', null, 'ms', '{}'::jsonb,
+        'versions', '{"code": "0123456789abcdef", "prompt": "fedcba9876543210", "dictionary": null, "embedding": null, "data": null, "policy": {}}'::jsonb)
 $f$;
 INSERT INTO public.answer_feedback (feedback_id, query_text, feedback_type, trace_id) VALUES ('00000000-0000-4000-8000-0000000000f1', 'q', 'like', 'qa-' || repeat('1', 32));
-INSERT INTO public.answer_run VALUES ('qa-' || repeat('1', 32), now(), pg_temp.run(pg_temp.attempt(0, 'A', 'B'), pg_temp.attempt(1, 'B', 'C'))), ('qa-' || repeat('2', 32), now(), pg_temp.run(pg_temp.attempt(0, 'A')));
+INSERT INTO public.answer_run VALUES ('qa-' || repeat('1', 32), now(), pg_temp.run(pg_temp.attempt(0, 'DOC-A::v1::c001', 'DOC-B::v1::c001'), pg_temp.attempt(1, 'DOC-B::v1::c001', 'DOC-C::v1::c001'))), ('qa-' || repeat('2', 32), now(), pg_temp.run(pg_temp.attempt(0, 'DOC-A::v1::c001')));
 SET LOCAL ROLE rag_app;
-SELECT pg_temp.expect(v, '') FROM (VALUES ('evidence_label = ''partial'', labeled_at = now()'), ('evidence_label = ''sufficient'', labeled_at = now(), useful_chunk_ids = ''{A,B}'', labeled_by = NULL'),
+SELECT pg_temp.expect(v, '') FROM (VALUES ('evidence_label = ''partial'', labeled_at = now()'), ('evidence_label = ''sufficient'', labeled_at = now(), useful_chunk_ids = ''{DOC-A::v1::c001,DOC-B::v1::c001}'', labeled_by = NULL'),
     ('evidence_label = ''insufficient'', labeled_at = now(), useful_chunk_ids = ''{}'''), ('evidence_label = NULL, useful_chunk_ids = NULL')) AS ok(v);
-SELECT pg_temp.expect(v, '23514') FROM (VALUES ('evidence_label = ''good'', labeled_at = now()'), ('evidence_label = ''partial'''), ('useful_chunk_ids = ''{A}'''), ('labeled_at = now()'),
-    ('evidence_label = ''partial'', labeled_at = now(), useful_chunk_ids = ''{A,NULL}'''), ('evidence_label = ''partial'', labeled_at = now(), useful_chunk_ids = array_fill(''A''::text, ARRAY[101])')) AS bad(v);
+SELECT pg_temp.expect(v, '23514') FROM (VALUES ('evidence_label = ''good'', labeled_at = now()'), ('evidence_label = ''partial'''), ('useful_chunk_ids = ''{DOC-A::v1::c001}'''), ('labeled_at = now()'),
+    ('evidence_label = ''partial'', labeled_at = now(), useful_chunk_ids = ''{DOC-A::v1::c001,NULL}'''), ('evidence_label = ''partial'', labeled_at = now(), useful_chunk_ids = array_fill(''DOC-A::v1::c001''::text, ARRAY[101])')) AS bad(v);
 DO $$
 BEGIN
-    IF (SELECT array_agg(chunk_id) FROM public.fn_answer_candidates('qa-' || repeat('1', 32))) IS DISTINCT FROM ARRAY['B', 'C', 'A'] THEN
+    IF (SELECT array_agg(chunk_id) FROM public.fn_answer_candidates('qa-' || repeat('1', 32))) IS DISTINCT FROM ARRAY['DOC-B::v1::c001', 'DOC-C::v1::c001', 'DOC-A::v1::c001'] THEN
         RAISE EXCEPTION 'contract 20261228_04: candidates of the last search first, each once';
     END IF;
     IF EXISTS (SELECT FROM public.fn_answer_candidates('qa-' || repeat('2', 32))) THEN

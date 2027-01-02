@@ -6,7 +6,7 @@ from dataclasses import asdict
 from uuid import uuid5, NAMESPACE_URL
 
 import yaml
-from fakes import tiny_tokenizer_path
+from fakes import cut_by, tiny_tokenizer_path
 
 from rag_pipeline.pack_input import READERS
 from rag_pipeline.pack_vectors import input_digest
@@ -60,7 +60,7 @@ def document(doc_id="STD-FIN-901", body="## 제1조\n합성 서식 본문", **me
     digest, version = content_hash(head, body), str(head.get("doc_version"))
     row = {"doc_id": doc_id, "doc_version": version, "version_id": version_id(doc_id, version, digest), "content_hash": digest, "markdown": text}
     return row, [{"version_id": row["version_id"], "doc_id": doc_id, "chunk_index": n, **asdict(chunk)}
-                 for n, chunk in enumerate(chunk_markdown(head, body, load_tokenizer(tiny_tokenizer_path())), 1)]
+                 for n, chunk in enumerate(chunk_markdown(head, body, cut_by(load_tokenizer(tiny_tokenizer_path()))), 1)]
 
 
 def write_lines(path, rows):

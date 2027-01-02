@@ -79,14 +79,16 @@ def test_only_visible_relations_are_counted():
     async def steps(w):
         await w.publish("EXIT-1", dept="HR", allowed=["HR"])
         await w.publish("BUY-1", extra="step_next: [EXIT-1]\n")
-        assert (await listed(w))["precedes"]["relations"] == 1
+        assert (await listed(w, "company_admin"))["precedes"]["relations"] == 1
+        assert (await listed(w, "admin"))["precedes"]["relations"] == 0
         for actor in ("fin", "emp"):
             assert await w.refused(actor, "GET", TYPES) == (403, "ROLE_REQUIRED")
         w.set(feature_permissions=feature_rules(("DEPT_MANAGER", "all", ["edit_dictionary"])))
         assert ((await listed(w, "fin"))["precedes"]["relations"], (await listed(w, "hr"))["precedes"]["relations"]) == (0, 1)
         await w.access("EXIT-1", "A", "HR")
         w.set()
-        assert (await listed(w))["precedes"]["relations"] == 0
+        assert (await listed(w, "company_admin"))["precedes"]["relations"] == 1
+        assert (await listed(w, "admin"))["precedes"]["relations"] == 0
     go(steps)
 
 

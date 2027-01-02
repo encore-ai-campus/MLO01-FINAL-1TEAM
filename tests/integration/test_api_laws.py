@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import asyncpg
 import pytest
-from fakes import tiny_tokenizer_path
+from fakes import cut_by, tiny_tokenizer_path
 from integration_accounts import LOGIN
 from integration_common import FakeEmbedder, fake_vec
 from requester import headers, install
@@ -56,7 +56,7 @@ async def _put(conn, code, version, start, end, status, markdown):
     title, number = markdown.splitlines()[0][2:], uuid4()
     await conn.execute("INSERT INTO law_reference (law_version_id, doc_code, law_version, title, effective_from, effective_to, content_markdown, status)"
                        " VALUES ($1, $2, $3, $4, $5, $6, $7, $8)", number, code, version, title, start, end, markdown, status)
-    chunks = chunk_markdown({"doc_id": code, "title": title, "doc_version": version}, markdown, TOKENIZER, 700)
+    chunks = chunk_markdown({"doc_id": code, "title": title, "doc_version": version}, markdown, cut_by(TOKENIZER, 700))
     await conn.executemany(
         "INSERT INTO law_chunk (law_chunk_id, law_version_id, doc_code, chunk_index, section_path, content, tsv, embedding)"
         " VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec)",

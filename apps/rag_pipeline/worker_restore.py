@@ -6,8 +6,10 @@ from rag_pipeline.chunk_history import (demote_version_chunks, promote_version_c
                                         retag_current_version_chunks)
 from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, VERSIONS_SQL, archive_chunks
 from rag_pipeline.index_dictionary import lock_dictionary
+from rag_pipeline.index_profile import settle
 from rag_pipeline.publish import ChunkOwner, insert_chunks, link_replaced, point_to_version
 from rag_pipeline.restore_request import RestoreRequest
+from rag_pipeline.server_check import ARCHIVE
 from rag_pipeline.storage import (
     StorageAddressError,
     StorageContentError,
@@ -19,6 +21,7 @@ from rag_pipeline.storage import (
 from rag_shared.chunking import Chunk
 from rag_shared.embed_tokens import count_embed_tokens
 from rag_shared.embedding import embed_text
+from rag_shared.engine_health import EMBEDDING
 from rag_shared.policy import ACCESS_KEYS, restored_access
 from rag_shared.review_tasks import Decision, DocTask, close_task, refresh_flags
 from rag_shared.source_check import CLASSIFICATION_METHODS, DOC_TYPES, approval_scope_fits, is_valid_title, validate_header_fields
@@ -51,7 +54,7 @@ async def restore_state(conn, job, request: RestoreRequest):
                chunk_archive_uri, chunk_archive_version_id, chunk_archive_sha256, raw_markdown, content_hash
         FROM document_version WHERE doc_id=$1 AND version_id=$2 FOR UPDATE
     """, job.doc_id, job.target_version_id)
-    # 승인은 DB 의 가린 글만 쓰므로 폐기한 판도 됨(16차 250줄). 되돌리기 · 되살리기는 안 됨
+    # 승인은 DB 에 저장된 글만 쓰므로 원본을 폐기한 판도 됨(16차 250줄). 되돌리기 · 되살리기는 안 됨
     purged = target and target["pii_purged_at"] is not None
     if purged and request.kind != "approve":
         raise _job_error("SKIP:PII_PURGED")
@@ -102,7 +105,7 @@ async def finish_approve(worker, conn, job, request: RestoreRequest, doc, target
     await conn.execute("UPDATE document_version SET version_status = 'active' WHERE version_id = $1", vid)
     updated_doc = {**doc, "title": head["title"], "knowledge_pack": head["knowledge_pack"]}
     await point_to_version(conn, vid, head, target["sync_quarter"])
-    await link_replaced(conn, head, job.trace_id)
+    await link_replaced(conn, head, updated_doc, job.trace_id)
     await promote_version_chunks(conn, job.doc_id, vid, head, updated_doc)
     await worker._edges(conn, head, vid, updated_doc)
     await close_task(conn, DocTask("doc_classify", job.doc_id, vid), Decision("approved", request.requested_by))
@@ -189,6 +192,9 @@ async def run_restore(worker, conn, job) -> None:
     read_pin = (target["chunk_archive_uri"], target["chunk_archive_version_id"], target["chunk_archive_sha256"])
     ref = VersionRef(target["chunk_archive_uri"], target["chunk_archive_version_id"])
     io_timeout = ARCHIVE_IO_TIMEOUT_S if getattr(worker, "archive_io_timeout_s", None) is None else worker.archive_io_timeout_s
+    # 승인과, 조각이 DB 에 있는 되돌리기는 위에서 끝남: 두 서버를 쓰지 않음
+    worker.servers.require(ARCHIVE)
+    worker.servers.require(EMBEDDING)
     try:
         async with asyncio.timeout(io_timeout):
             raw_archive = await asyncio.to_thread(
@@ -215,6 +221,7 @@ async def run_restore(worker, conn, job) -> None:
         await hook(conn, job, target)
     async with conn.transaction():
         await lock_dictionary(conn)
+        await settle(conn)
         doc, ready = await restore_state(conn, job, request)
         if restore_target_key(ready) != restore_target_key(target):
             raise _job_error("SKIP:STATE_CHANGED")

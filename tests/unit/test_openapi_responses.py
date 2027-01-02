@@ -154,6 +154,8 @@ CODES = {
     ("GET", "/api/v1/laws"): {200: [], 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE"], 422: ["VALIDATION_FAILED"], **COMMON},
     ("GET", "/api/v1/laws/{law_id}"): {200: [], 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE"], 404: ["NOT_FOUND"],
                                        422: ["VALIDATION_FAILED"], **COMMON},
+    ("POST", "/api/v1/capture/text"): {200: [], 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE"], 404: ["NOT_FOUND"], 413: [],
+                                       422: ["VALIDATION_FAILED"], **COMMON},
     ("POST", UPLOADS): {202: [], 400: ["VALIDATION_FAILED"], 401: ["UNAUTHENTICATED"],
                         403: ["ROLE_REQUIRED", "ACCOUNT_PENDING", "ACCOUNT_REJECTED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [],
                         422: ["VALIDATION_FAILED"], 429: ["RATE_LIMITED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
@@ -161,6 +163,8 @@ CODES = {
                                      503: ["SERVICE_UNAVAILABLE"]},
     ("GET", UPLOADS + "/{job_id}/events"): {200: [], 401: ["UNAUTHENTICATED"], 404: ["NOT_FOUND"], 500: ["INTERNAL_ERROR"],
                                             503: ["SERVICE_UNAVAILABLE"]},
+    ("GET", UPLOADS + "/{doc_id}/versions/{version_id}/original"): {
+        200: [], 404: ["NOT_FOUND"], 409: ["REVIEW_VERSION_CHANGED"], 429: ["RATE_LIMITED"], **ADMIN_COMMON},
 }
 API, PIPELINE = create_api_app().openapi(), create_pipeline_app().openapi()
 
@@ -520,6 +524,10 @@ def test_acl_denied_403_needs_the_department_fields():
 def test_job_view_fields_are_in_the_order_job_view_sends():
     """응답 모델이 JSON 순서를 바꾸지 않게: 모델 필드 순서 = Job.view() 키 순서."""
     assert list(JobView.model_fields) == list(Job("j", "u", "D", None, None, None).view())
+
+
+def test_the_answer_503_says_the_record_could_not_be_kept():
+    assert "답변 기록을 남기지 못함" in API["paths"]["/api/v1/qa/answers"]["post"]["responses"]["503"]["description"]
 
 
 def test_unit_requests_fail_when_a_response_is_not_in_openapi():

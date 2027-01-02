@@ -75,10 +75,10 @@ def test_the_current_version_a_missing_version_and_an_unknown_document(api):
 
 def test_the_recorded_grade_is_the_stricter_one_and_grade_a_stays_closed(api):
     async def run(client, conn):
-        async def level_of(who, level_now, level_then):
+        async def level_of(who, level_now, level_then, *, depts="HR"):
             await conn.execute("UPDATE document SET security_level = $1 WHERE doc_id = 'V-NARROW'", level_now)
             await conn.execute("UPDATE document_version SET raw_markdown = $1 WHERE doc_id = 'V-NARROW' AND doc_version = 'v1.0'",
-                               f"---\nallowed_depts: [HR]\nsecurity_level: {level_then}\n---\n이전 본문\n")
+                               f"---\nallowed_depts: [{depts}]\nsecurity_level: {level_then}\n---\n이전 본문\n")
             found = await compare(client, who, "V-NARROW", doc_version="v1.0")
             if found.status_code != 200:
                 (denied,) = await denials(conn, found)
@@ -90,9 +90,11 @@ def test_the_recorded_grade_is_the_stricter_one_and_grade_a_stays_closed(api):
             assert await level_of("hr", "B", "C") == (200, "B")
             assert await level_of("hr", "B", "A") == (200, "A")
             assert await level_of("hr", "A", "B") == (200, "A")
-            assert await level_of("admin", "B", "A") == (404, "grade_a_denied")  # 지금은 B급, 지난 판이 A급
+            assert await level_of("admin", "B", "A") == (404, "dept_forbidden")
+            await conn.execute("UPDATE document SET allowed_depts = ARRAY['HR', 'PLN'] WHERE doc_id = 'V-NARROW'")
+            assert await level_of("pln_sls", "B", "A", depts="HR, PLN") == (404, "grade_a_denied")  # 지금은 B급, 지난 판이 A급
         finally:
-            await conn.execute("UPDATE document SET security_level = 'B', is_discoverable = true WHERE doc_id = 'V-NARROW'")
+            await conn.execute("UPDATE document SET security_level = 'B', allowed_depts = ARRAY['HR'], is_discoverable = true WHERE doc_id = 'V-NARROW'")
             await conn.execute("UPDATE document_version SET raw_markdown = $1 WHERE doc_id = 'V-NARROW' AND doc_version = 'v1.0'", hdr("V-NARROW", "ALL_EMP") + "본문\n")
     api(run)
 

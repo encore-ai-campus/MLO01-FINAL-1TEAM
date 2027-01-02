@@ -24,12 +24,12 @@ QUEUE_STATUSES = ("reserved", "pending", "processing")  # pipeline_job.job_statu
 QUEUE_SQL = "SELECT job_status, count(*) FROM pipeline_job GROUP BY job_status"
 TASK_TYPES = ("doc_classify", "quarterly_overdue", "knowledge_candidate", "dict_candidate", "ontology_candidate", "law_impact", "dept_recommend")  # review_task.task_type 의 CHECK
 TASKS_SQL = "SELECT task_type, count(*) FROM review_task WHERE status = 'pending' GROUP BY task_type"
-# 팩 설치의 기록은 이름에 팩의 해시가 들어가 `other` 로 모음(가장 최근 것)
+# 팩 설치의 기록은 이름에 팩의 해시가 들어가 `other` 로 모음(가장 최근 것). 쪼개는 숫자의 기록은 작업이 아니라 뺌
 CHECKPOINTS_SQL = """
 SELECT CASE WHEN pipeline_name IN ('retag', 'dictionary-applied', 'llm_candidates', 'embedding-swap', 'original-reconcile') THEN pipeline_name
             WHEN starts_with(pipeline_name, 'parquet_archive_') THEN 'archive_quarters' ELSE 'other' END,
        extract(epoch FROM now() - max(last_processed_at))::float8
-FROM pipeline_checkpoint GROUP BY 1
+FROM pipeline_checkpoint WHERE pipeline_name <> 'index-profile' GROUP BY 1
 """
 # 검수 대기는 관리 화면 알림과 같은 수(documents.md 5절). 멈춘 작업은 $1 분 넘게 처리 중인 것
 COUNTS_SQL = """

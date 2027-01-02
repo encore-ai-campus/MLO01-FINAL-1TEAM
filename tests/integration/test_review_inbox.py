@@ -110,8 +110,9 @@ def test_everyone_sees_exactly_what_each_screen_shows_them(monkeypatch, capsys, 
                 want = {kind: found for kind, found in (await screens(ask, actor)).items() if found}
                 got = await listed(ask, actor)
                 assert got == want, (name, actor)
-                for kind, found in got.items():
-                    total.setdefault(kind, set()).update(found)
+                if actor != "company_admin":
+                    for kind, found in got.items():
+                        total.setdefault(kind, set()).update(found)
             assert set(total) == SEEN[name]  # 견준 것이 비어 있지 않음
             assert name != "기본값" or total["ontology_candidate"] == {str(TERMS["보이는말"][1])}  # A급에서 뽑은 말은 시스템 관리자에게 안 나옴(22차 42줄)
             assert total.get("feedback", set()) <= {str(UUID(int=7101)), str(UUID(int=7102))}  # 좋아요와 끝난 신고는 없음
@@ -125,7 +126,7 @@ def test_the_line_says_what_waits_from_the_oldest(monkeypatch, capsys):
             await owner.execute("DELETE FROM review_task WHERE target_id = $1", str(VERSIONS["R-SELF", "v1.0"]))  # 할 일 줄이 없는 옛 대기 판
             odd = json.dumps({"op": "create", "origin": "dept_manager", "values": {"canonical_term": {"꼴": "틀림"}}})
             await owner.execute("INSERT INTO review_task (task_type, target_type, target_id, payload_json) VALUES ('ontology_candidate', 'concept_request', '손상된 요청', $1::jsonb)", odd)
-            tasks = (await ask("admin")).json()["tasks"]
+            tasks = (await ask("company_admin")).json()["tasks"]
             assert "손상된 요청" in [task["title"] for task in tasks]  # 꼴이 틀린 후보 하나가 목록 전체를 막지 않음
             times = [datetime.fromisoformat(task["created_at"]) for task in tasks]
             assert times == sorted(times) and all(task["created_at"].endswith("+09:00") for task in tasks)
@@ -135,6 +136,8 @@ def test_the_line_says_what_waits_from_the_oldest(monkeypatch, capsys):
             assert (old["task_id"], old["reason"]) == (str(VERSIONS["R-SELF", "v1.0"]), "manual_review")
             overdue = one["quarterly_overdue", "R-B"]
             assert [overdue[key] for key in ("title", "dept_owner", "version_id", "via")] == ["R-B 문서", "HR", str(VERSIONS["R-B", "v1.1"]), None]
+            admin_one = {(task["kind"], task["doc_id"] or task["task_id"]): task for task in (await ask("admin")).json()["tasks"]}
+            assert admin_one["quarterly_overdue", "R-B"]["title"] is None
             term, report = one["ontology_candidate", str(TERMS["보이는말"][1])], one["feedback", str(UUID(int=7101))]
             assert (term["title"], term["doc_id"]) == ("보이는말", None)
             assert (report["reason"], report["dept_owner"]) == ("error_report", None)
@@ -180,8 +183,8 @@ def test_a_hidden_task_leaves_no_trace(monkeypatch):
             async def text(actor):
                 r = await ask(actor)
                 return r.text.replace(r.json()["trace_id"], "")
-            before = {actor: await text(actor) for actor in ("admin", "hr")}
-            assert "가린말" not in before["admin"] and "R-A-IN" not in before["hr"] and "R-A-IN" in before["admin"]  # 검수의 A급은 시스템 관리자에게(19차 36줄)
+            before = {actor: await text(actor) for actor in ("company_admin", "admin", "hr")}
+            assert "가린말" not in before["admin"] and "R-A-IN" not in before["hr"] and "R-A-IN" not in before["admin"] and "R-A-IN" in before["company_admin"]
             await owner.execute("DELETE FROM review_task WHERE task_id = $1", TERMS["가린말"][1])
             assert await text("admin") == before["admin"]
             await owner.execute("UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1", VERSIONS["R-A-IN", "v1.2"])
@@ -246,7 +249,7 @@ def test_conflicts_wait_for_the_same_people_as_on_their_screens():
             assert [task[key] for key in ("kind", "title", "dept_owner", "doc_id", "conflict_id")] == ["knowledge_candidate", "식대 지침 ↔ 복리후생 규정", None, None, None]
 
             await w.access("FIN-9", "B", "FIN")
-            assert await everyone() == dict.fromkeys(both - {"hr"}, {"후보"})  # 상대 문서를 못 보면 자기 규정의 것도 없음
+            assert await everyone() == dict.fromkeys(both - {"hr", "admin"}, {"후보"})  # 상대 문서를 못 보면 자기 규정의 것도 없음
             w.lent["hr"] = ("FIN",)
             assert can_view(w.view_of("hr"), {"security_level": "B", "allowed_depts": ["FIN"], "doc_type": "official_policy"}) and "hr" not in await everyone()  # 읽을 수는 있음
             w.lent.clear()
@@ -318,7 +321,7 @@ def test_what_is_listed_opens_and_what_is_not_does_not_exist():
             await concept(w, "HR-ONLY", "HR-2", level="B", depts=["HR"])
             await w.publish("HR-2", dept="CX", allowed=["CX"])
             assert (await w.call("company_admin", "PATCH", "/admin/v1/departments/TF_AI_SEC", {"focus_concept_ids": ["HR-ONLY"]}))[0] == 200
-            assert {who: [task["reason"] for task in (await opened(w, who)).values()] for who in ("cx", "admin")} == {"cx": ["mission"], "admin": ["focus"]}  # 못 보는 용어로 맞았다는 말이 목록에도 없음
+            assert {who: [task["reason"] for task in (await opened(w, who)).values()] for who in ("cx", "company_admin")} == {"cx": ["mission"], "company_admin": ["focus"]}  # 못 보는 용어로 맞았다는 말이 목록에도 없음
     asyncio.run(run())
 
 

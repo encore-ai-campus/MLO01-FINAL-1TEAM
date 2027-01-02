@@ -28,6 +28,11 @@ FILES = {  # 같은 사규 세 벌. 번호가 표의 칸으로 나뉜 연락망�
                  htbl(*((r, c, 1, 1, value) for r, row in enumerate(CONTACTS) for c, value in enumerate(row)))),
     "pdf": pdf(lines(*RULES, "연락처 01012345678")),
 }
+CLEAN_FILES = {  # 개인정보 없는 같은 사규 세 벌(바로 게시 규칙 시험용)
+    "docx": docx(*(p(f"<w:r><w:t>{t}</w:t></w:r>") for t in RULES)),
+    "hwpx": hwpx(*(hp(f"<hp:run><hp:t>{t}</hp:t></hp:run>") for t in RULES)),
+    "pdf": pdf(lines(*RULES)),
+}
 FORM = {"title": "여비 규정", "doc_type": "official_policy", "source_tier": "1", "dept_owner": "FIN", "allowed_depts": "FIN",
         "effective_from": "2026-12-01"}
 
@@ -105,13 +110,14 @@ WHERE a.attrelid = 'pipeline_job'::regclass AND x.grantee = 'rag_pipeline'::regr
 async def site(s3, raw, tokenizer, limit_s=LIMIT_S):
     async with asyncio.timeout(limit_s), isolated_db() as db, role_pool(db, "rag_pipeline", max_size=6) as pipe_pool, role_pool(db, "rag_app") as app_pool:
         await _prepare_both(db.owner)
-        await db.owner.execute("UPDATE user_account SET dept_code = 'FIN' WHERE user_id = $1", FIN)
         # 시험 도우미가 준 표 단위 UPDATE 를 걷고 증분이 준 열 권한만 남겨 서버와 같게
         columns = await db.owner.fetchval(COLUMN_UPDATES)
         await db.owner.execute("REVOKE UPDATE ON pipeline_job FROM rag_pipeline")
         await db.owner.execute(f"GRANT UPDATE ({columns}) ON pipeline_job TO rag_pipeline")
-        contexts = {"admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"), "fin": _ctx(FIN, "DEPT_MANAGER", "FIN"), "hr": _ctx(HR, "DEPT_MANAGER", "HR"),
+        contexts = {"admin": _ctx(ADMIN_UID, "ADMIN", "FIN"), "fin": _ctx(FIN, "DEPT_MANAGER", "FIN"), "hr": _ctx(HR, "DEPT_MANAGER", "HR"),
                     "emp": _ctx(EMP_UID, "EMPLOYEE", "FIN"), "company_admin": _ctx(DESIGNATED_UID, "COMPANY_ADMIN", "COMMON")}  # 바로 게시하는 사람
+        for ctx in contexts.values():  # 워커가 올린 사람을 계정 표에서 다시 읽음
+            await db.owner.execute("UPDATE user_account SET role = lower($2), dept_code = $3 WHERE user_id = $1", ctx.user_id, ctx.role, ctx.dept_code)
         pipe_app, api_app = _make_pipe_app(pipe_pool, s3, raw, contexts), _make_app(app_pool)
         api_app.dependency_overrides[get_auth_context] = pipe_app.dependency_overrides[get_auth_context]
         async with http(pipe_app) as uploads, http(api_app) as admin:

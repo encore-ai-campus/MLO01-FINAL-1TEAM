@@ -137,7 +137,7 @@ def test_candidates_carry_the_values_of_the_document_and_each_version_is_read_on
         values = b.payload["values"]
         assert (b.task_type, b.target_dept_owner, b.payload["op"], b.payload["origin"], b.payload["source_doc_id"]) == ("ontology_candidate", "HR", "create", "llm", "CAND-B")
         assert (values["security_level"], values["allowed_depts"], values["dept_owner"], values["knowledge_pack"], values["synonyms"]) == ("B", ["HR"], "HR", "it_service", ["지결"])
-        assert b.payload["scope"] == {"status": None, "security_level": "B", "allowed_depts": ["HR"], "source_doc_id": "CAND-B", "source_security_level": "B", "source_allowed_depts": ["HR"]}
+        assert b.payload["scope"] == {"status": None, "security_level": "B", "allowed_depts": ["HR"], "source_doc_id": "CAND-B", "source_security_level": "B", "source_allowed_depts": ["HR"], "source_doc_type": "official_policy"}
         assert await w.owner.fetchval("SELECT count(*) FROM auth_audit_log") == audits
         # 다시 돌려도 같은 판은 묻지 않고, 새 판만
         w.sent.clear()
@@ -263,7 +263,7 @@ def test_words_are_added_only_to_concepts_seen_by_the_same_people(world):
         assert (await w.run()).done == 1
         [task] = await w.tasks()
         assert (task.task_type, task.target_id, task.payload["values"], task.payload["before"]) == ("dict_candidate", "CON-FIN", {"synonyms": ["지결"]}, {"synonyms": []})
-        assert task.payload["scope"] == {"status": "approved", "security_level": "B", "allowed_depts": ["FIN"], "source_doc_id": None, "source_security_level": None, "source_allowed_depts": None}
+        assert task.payload["scope"] == {"status": "approved", "security_level": "B", "allowed_depts": ["FIN"], "source_doc_id": None, "source_security_level": None, "source_allowed_depts": None, "source_doc_type": None}
         # 그 동의어를 반려하면 같은 말은 내지 않고 다른 말은 냄
         await w.owner.execute("UPDATE review_task SET status = 'rejected', decided_at = now()")
         w.reply = lambda asked: [item("지결", known=2)]
@@ -404,7 +404,7 @@ def test_approved_candidates_reach_the_dictionary_and_hidden_ones_are_not_listed
         w.reply = lambda asked: [item("긴급품의", "긴급")] if "절차" in asked["text"] else [item("지출결의서", "지결"), item("카드", known=1), item("급히 쓸 때")]
         assert (await w.run()).done == 4
         async with role_pool(w.db, "rag_app") as pool, http(app := _make_app(pool)) as client:
-            listed = {t["target_id"]: t for t in (await client.get(TASKS)).json()["candidates"]}
+            listed = {t["target_id"]: t for t in (await client.get(TASKS, headers=_as("chief"))).json()["candidates"]}
             assert set(listed) == {"FIN 긴급품의", "지출결의서", "CON-CARD", "급히쓸때"}
             assert "scope" not in listed["FIN 긴급품의"]["payload"]
             # 사전 편집을 받은 다른 부서 사람에게 재무팀 문서의 후보는 없는 것
@@ -413,9 +413,9 @@ def test_approved_candidates_reach_the_dictionary_and_hidden_ones_are_not_listed
             assert "FIN 긴급품의" not in seen and "지출결의서" in seen
             assert (await client.get(f"{TASKS}/{listed['FIN 긴급품의']['task_id']}", headers=_as("hr"))).status_code == 404
             for target in ("FIN 긴급품의", "지출결의서", "CON-CARD"):
-                r = await client.post(f"{TASKS}/{listed[target]['task_id']}/approve")
+                r = await client.post(f"{TASKS}/{listed[target]['task_id']}/approve", headers=_as("chief"))
                 assert r.status_code == 200, r.text
-            assert (await client.post(f"{TASKS}/{listed['급히쓸때']['task_id']}/reject", json={"reason": "보통 말"})).status_code == 200
+            assert (await client.post(f"{TASKS}/{listed['급히쓸때']['task_id']}/reject", json={"reason": "보통 말"}, headers=_as("chief"))).status_code == 200
             row = await w.owner.fetchrow("SELECT canonical_term, synonyms, dept_owner, security_level, allowed_depts, source_type, source_doc_id FROM ontology_concept WHERE canonical_term = '긴급품의'")
             assert tuple(row) == ("긴급품의", ["긴급"], "FIN", "B", ["FIN"], "llm_approved", "CAND-FIN")
             assert await w.owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'dict_update' AND detail_json->>'origin' = 'llm'") == 3
@@ -452,10 +452,25 @@ def test_a_word_is_not_added_after_its_document_became_narrower(world, change, r
         await w.owner.execute(f"UPDATE document SET {change} WHERE doc_id = 'CAND-C'")
         async with role_pool(w.db, "rag_app") as pool, http(_make_app(pool)) as client:
             [task] = [str(r["task_id"]) for r in await w.owner.fetch("SELECT task_id FROM review_task WHERE target_type = 'concept'")]
-            r = await client.post(f"{TASKS}/{task}/approve")
+            r = await client.post(f"{TASKS}/{task}/approve", headers=_as("chief"))
             if reason is None:
                 assert r.status_code == 200, r.text
             else:
                 assert (r.status_code, r.json()["error"]["detail"]["reason"]) == (409, reason)
             assert await w.owner.fetchval("SELECT synonyms FROM ontology_concept WHERE concept_id = 'CON-CARD'") == (["카드"] if reason is None else [])
+    world(go)
+
+
+def test_what_a_reviewer_let_stand_is_hidden_before_it_is_sent(world):
+    """승인한 문서의 번호와 급여는 저장된 글에 그대로 있음: LLM 에게도, 검수함에 넣는 근거 글에도 가지 않음."""
+    async def go(w):
+        await w.doc("CAND-1", BODY + "\n지출결의서 담당은 010-2345-6789 이다.\n\n홍길동 과장의 연봉은 5,200만 원이다.\n")
+        await w.owner.execute("UPDATE document SET title = '담당 900101-1234567 안내'")
+        w.reply = lambda asked: [item("지출결의서")]
+        got = await w.run()
+        assert got.done == 1 and await w.targets() == ["지출결의서"]
+        asked = json.dumps(w.sent, ensure_ascii=False)
+        kept = await w.owner.fetchval("SELECT string_agg(payload_json::text, '') FROM review_task")
+        assert "담당은 ●●●-●●●●-●●●● 이다" in asked and "연봉은 ●●●●●● ●이다" in asked and not any(value in asked + kept for value in ("2345-6789", "5,200", "1234567"))
+        assert {s["title"] for s in w.sent} == {"담당 ●●●●●●-●●●●●●● 안내"}
     world(go)

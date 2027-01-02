@@ -130,6 +130,11 @@ def test_security_level_is_given_or_inferred(depts, level, expected):
     assert security_level({"allowed_depts": depts, "security_level": level}) == expected
 
 
+@pytest.mark.parametrize("level, expected", [(None, "A"), ("", "A"), ("B", "B")])
+def test_a_version_without_a_level_keeps_the_level_of_the_document(level, expected):
+    assert security_level({"allowed_depts": ["FIN"], "security_level": level}, "A") == expected
+
+
 ALL_KEYS = sorted(KNOWN_KEYS)
 # parse_source 가 낼 수 있는 모양(문자열·정수·목록)과 짝이 안 맞는 값
 RAW_VALUES = ["x", "7", "[a, b]", "[a]", "[]", "[PUBLIC, HR]", "[1, 2]", "http://[::1", "http://[", "2026-13-45", "٢٠٢٦-١٢-٠١", "A",
@@ -337,3 +342,17 @@ def test_an_empty_list_is_a_wrong_value_not_a_missing_one(key):
 def test_an_empty_list_where_a_value_is_required_is_one_error():
     assert check(effective_from=[])[0] == ["DATA:MISSING_FIELD:effective_from"] and check(title=[])[0] == ["DATA:MISSING_FIELD:title"]
     assert check(step_prev=[], step_next=[], glossary_terms=[]) == ([], [])  # 목록 칸은 빈 목록이 맞음
+
+
+@pytest.mark.parametrize("line, errors", [
+    ("step_prev: T-FIN-000", []), ("glossary_terms: 적격증빙", []), ("step_prev: null", []),
+    ("step_prev: 7", ["DATA:INVALID_VALUE:step_prev"]), ("glossary_terms: 2026", ["DATA:INVALID_VALUE:glossary_terms"]),
+    ("step_prev: T-FIN-000, T-FIN-009", ["DATA:INVALID_VALUE:step_prev"]), ("step_prev: 외주 규정", ["DATA:INVALID_VALUE:step_prev"]),
+    ("step_prev:\n  - T-FIN-000\n  - T-FIN-009", []), ("step_prev:\n- 외주 규정", ["DATA:INVALID_VALUE:step_prev"]),
+    ("step_prev:\n  T-FIN-000", ["DATA:INVALID_VALUE:step_prev"]), ("glossary_terms:\n  적격증빙", ["DATA:INVALID_VALUE:glossary_terms"]),
+    ("glossary_terms:\n- 연차: 쉬는 날", ["DATA:INVALID_VALUE:glossary_terms"]),
+])
+def test_a_list_key_written_without_brackets_is_read_or_reported(line, errors):
+    """읽지 못한 값을 말없이 비우지 않음."""
+    meta, _ = parse_source(SRC.replace("step_next:", f"{line}\nstep_next:"))
+    assert validate_source(meta, departments=DEPTS)[0] == errors
