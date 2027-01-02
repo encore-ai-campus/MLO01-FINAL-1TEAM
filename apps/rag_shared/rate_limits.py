@@ -41,8 +41,10 @@ PUBLIC_STATUS = {"PENDING": "pending", "REVISION_REQ": "pending", "REJECTED": "r
 READ_POLICY = "SELECT version, digest, settings, key_fingerprint FROM api_rate.policy WHERE singleton"
 LOCK_COUNTER = "SELECT state FROM api_rate.counter WHERE subject_key = $1 FOR UPDATE"
 UPSERT_COUNTER = """
-INSERT INTO api_rate.counter (subject_key) VALUES ($1)
-ON CONFLICT (subject_key) DO UPDATE SET subject_key = EXCLUDED.subject_key RETURNING state
+INSERT INTO api_rate.counter (subject_key, state, last_seen, retain_until)
+VALUES ($1, '{}'::jsonb, clock_timestamp(), '-infinity'::timestamptz)
+ON CONFLICT (subject_key) DO UPDATE SET subject_key = EXCLUDED.subject_key
+RETURNING state
 """
 WRITE_COUNTER = """
 UPDATE api_rate.counter SET state = $2, last_seen = $3, retain_until = $4 WHERE subject_key = $1

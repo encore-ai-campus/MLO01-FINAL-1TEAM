@@ -16,7 +16,7 @@ from rag_shared.rate_settings import DEFAULT_PATH, RateSettings, read_settings
 from rag_shared.logs import JsonFormatter
 from rag_shared.rate_accounting import account, daily_end, retention_deadline
 from rag_shared.rate_checks import CHECK_COUNTER, NO_COUNTER, verify_counter
-from rag_shared.rate_limits import PolicyRejected, PolicyUnavailable, RateLimiter, create_limiter, identify
+from rag_shared.rate_limits import PolicyRejected, PolicyUnavailable, RateLimiter, UPSERT_COUNTER, create_limiter, identify
 
 SETTINGS = read_settings(DEFAULT_PATH)
 POLICY = SETTINGS.rate
@@ -331,3 +331,10 @@ def test_create_limiter_verifies_counter_only_when_active_policy_is_enabled(monk
     disabled_row = {"version": SETTINGS.version, "digest": "x", "settings": off_policy.model_dump_json(), "key_fingerprint": None}
     limiter = asyncio.run(create_limiter(_FakePool(_FakeConn(counter_ok=False, policy_row=disabled_row)), publisher=False))
     assert limiter is not None
+
+
+def test_upsert_counter_supplies_explicit_column_defaults():
+    compact = " ".join(UPSERT_COUNTER.split())
+    assert "INSERT INTO api_rate.counter (subject_key, state, last_seen, retain_until)" in compact
+    assert "VALUES ($1, '{}'::jsonb, clock_timestamp(), '-infinity'::timestamptz)" in compact
+    assert "ON CONFLICT (subject_key) DO UPDATE SET subject_key = EXCLUDED.subject_key RETURNING state" in compact

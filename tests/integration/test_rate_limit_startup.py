@@ -207,3 +207,45 @@ def test_the_shipped_file_blocks_the_21st_view_of_a_minute_and_a_new_file_switch
             assert await _wait_until_unblocked(view) == 404
             assert await view(2) == [404, 404]
     server(steps)
+
+
+async def _wait_minute_window(db) -> float:
+    epoch = float(await db.owner.fetchval("SELECT EXTRACT(EPOCH FROM clock_timestamp())::double precision"))
+    if epoch % 60 > 50:
+        await asyncio.sleep(60 - (epoch % 60) + 0.2)
+    return float(await db.owner.fetchval("SELECT EXTRACT(EPOCH FROM clock_timestamp())::double precision"))
+
+
+async def _counter_minute_count(db) -> tuple[int, str | None]:
+    row = await db.owner.fetchrow(
+        "SELECT count(*) AS total, min(state->'usage'->'document'->'minute'->>1) AS count FROM api_rate.counter"
+    )
+    return row["total"], row["count"]
+
+
+async def _verify_counter_without_default(s: Server, column: str) -> None:
+    await s.db.owner.execute("DELETE FROM api_rate.policy; DELETE FROM api_rate.counter")
+    await s.starts(APP, limits=s.off(1))
+    await s.db.owner.execute(f"ALTER TABLE api_rate.counter ALTER COLUMN {column} DROP DEFAULT")
+    default = await s.db.owner.fetchval(
+        "SELECT column_default FROM information_schema.columns"
+        " WHERE table_schema = 'api_rate' AND table_name = 'counter' AND column_name = $1",
+        column,
+    )
+    assert default is None
+    async with s.run(APP, key=ONE) as (client, _):
+        assert client is not None
+        start_epoch = await _wait_minute_window(s.db)
+        assert (await client.get(DOCUMENT)).status_code == 404
+        assert await _counter_minute_count(s.db) == (1, "1")
+        assert (await client.get(DOCUMENT)).status_code == 404
+        assert await _counter_minute_count(s.db) == (1, "2")
+        end_epoch = float(await s.db.owner.fetchval("SELECT EXTRACT(EPOCH FROM clock_timestamp())::double precision"))
+        assert int(start_epoch // 60) == int(end_epoch // 60)
+
+
+def test_counter_upsert_succeeds_when_column_defaults_are_dropped(server):
+    async def steps(s):
+        for column in ("state", "last_seen", "retain_until"):
+            await _verify_counter_without_default(s, column)
+    server(steps)
