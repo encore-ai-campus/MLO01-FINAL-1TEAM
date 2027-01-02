@@ -1,0 +1,43 @@
+name: WinRM CI
+on:
+  pull_request:
+    paths:
+      - "infra/winrm/**"
+      - "doc/dc01-pki-winrm-ldaps.md"
+      - ".github/workflows/winrm-ci.yml"
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - name: Windows PowerShell 5.1 fixtures
+        shell: powershell
+        run: |
+          if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'Expected 5.1' }
+          ./infra/winrm/Test-DcTransportChecks.ps1
+          ./infra/winrm/Test-DcRollback.ps1
+      - name: PowerShell Core fixtures
+        shell: pwsh
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          ./infra/winrm/Test-DcTransportChecks.ps1
+          ./infra/winrm/Test-DcRollback.ps1
+      - name: PSScriptAnalyzer 1.25.0
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'pssa-125.zip'
+          $dest = Join-Path $env:RUNNER_TEMP 'pssa-125'
+          Invoke-WebRequest 'https://www.powershellgallery.com/api/v2/package/PSScriptAnalyzer/1.25.0' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '14E634C828EB98EFB9F40B2918BA90F139ED5ECCDF663A2A747736D996995D60') { throw 'Analyzer package changed' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $dest
+          $module = Join-Path $dest 'PSScriptAnalyzer.psd1'
+          if ((Get-AuthenticodeSignature $module).Status -ne 'Valid') { throw 'Invalid analyzer signature' }
+          Import-Module $module
+          $issues = @(Invoke-ScriptAnalyzer -Path ./infra/winrm -Recurse)
+          $issues | Select-Object ScriptName,Line,Severity,RuleName | Format-Table
+          if (@($issues | Where-Object { $_.Severity -in 'Error','ParseError' }).Count) { throw 'Static analysis failed' }
