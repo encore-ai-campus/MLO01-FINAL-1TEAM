@@ -1,0 +1,29 @@
+{% from '_pc_icons.html' import icon %}
+<main class="pc-board" id="content">
+  <section class="pc-welcome">
+    <h1>{{ account.name }}님, 안녕하세요.</h1>
+    <time data-today></time>
+    <div class="pc-tasks">
+      <a href="{{ request.url_for('ui-doc-compose').include_query_params(tab='my') }}">{{ icon('folder') }}내 문서함</a>
+      {% if workflow_capabilities and workflow_capabilities.can_upload %}<a href="{{ request.url_for('ui-doc-compose') }}">{{ icon('upload') }}문서 등록</a>{% endif %}
+      {% if managed and account.role in ('admin','dept_manager') %}
+      <a id="people-entry" href="{{ (request.url_for('ui-admin-users') if account.role=='admin' else request.url_for('ui-team-registration')) if request.app.routes|selectattr('name','equalto','ui-admin-users')|list else request.url_for('ui-groupware').include_query_params(workspace='accounts') }}">{{ icon('people') }}{{ '계정 관리' if account.role=='admin' else '팀원 계정 신청' }}</a>
+      {% endif %}
+      {% if account.role=='admin' and extended_api_enabled %}<a href="{{ request.url_for('ui-admin-settings') }}">관리자 설정</a>{% endif %}
+      {% if can_hr_review is sameas true %}<a href="/manager/accounts/review">인사 심사</a>{% endif %}
+    </div>
+  </section>
+  <section aria-labelledby="shortcuts">
+    <div class="pc-heading"><h2 id="shortcuts">업무 바로가기</h2><span>회색 글씨는 연결 준비 중입니다</span></div>
+    <div class="pc-tiles">
+    {% for key, label in [('approve','전자결재'),('trip','출장 · 경비 정산'),('calendar','근태 · 연차 관리'),('mail','메일 · 메신저'),('book','사내 규정 · 업무 포털'),('people','조직도 · 임직원 검색'),('shield','IT 자산 · 보안 요청'),('card','인사 · 급여 포털'),('door','회의실 · 비품 예약')] %}
+      {% if key == 'book' %}<a href="{{ pc_search }}"><span>{{ icon(key) }}</span>{{ label }}</a>
+      {% else %}<div aria-disabled="true"><span>{{ icon(key) }}</span>{{ label }}<span class="pc-sr">연결 준비 중</span></div>{% endif %}
+    {% endfor %}
+    </div>
+  </section>
+  <section class="pc-notices">
+    <h2>공지사항</h2>
+    <p>{{ icon('file') }}공지사항 서비스 연결을 준비하고 있습니다.</p>
+  </section>
+</main>

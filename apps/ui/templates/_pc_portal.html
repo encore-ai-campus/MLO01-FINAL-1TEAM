@@ -1,0 +1,75 @@
+{% extends "layout.html" %}
+{% block title %}사내 그룹웨어 · 업무톡{% endblock %}
+{% set gateway = local_login_enabled and request.app.routes|selectattr('name','equalto','ui-account-api')|list %}
+{% set password_ui %}{% if gateway %}{% include "_password_change.html" ignore missing %}{% endif %}{% endset %}
+{% set managed = gateway and password_ui|trim|length > 0 %}
+{% set directory = managed and account.role in ('admin','dept_manager') and
+    (people_mode is sameas true or request.query_params.get('workspace') == 'accounts') %}
+{% block head %}
+{% if managed %}
+<link rel="stylesheet" href="{{ request.url_for('ui-static', path='css/account-workbench.css') }}">
+<link rel="stylesheet" href="{{ request.url_for('ui-static', path='css/account-directory.css') }}">
+{% endif %}
+{% endblock %}
+{% block body %}
+<div class="gw-shell pc-home{% if directory %} pc-accounts{% endif %}">
+  <header class="guest-header">
+    <div class="guest-nav-left">
+      <div class="brand-lockup">
+        <span class="brand-logo-box" style="background:#111827;color:#fff;border-color:#111827">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21h18M5 21V7l8-4v18M19 21V11l-6-4"/></svg>
+        </span>
+        <span class="brand-name">사내 그룹웨어</span>
+      </div>
+      <span class="guest-nav-sep"></span>
+      {% if directory %}
+      <a class="guest-nav-link" href="{{ request.url_for('ui-groupware') }}">그룹웨어 홈</a>
+      {% else %}<span class="guest-nav-link is-active">홈</span>
+      <a class="guest-nav-link" href="{{ pc_chat }}">업무톡 AI</a>
+      <a class="guest-nav-link" href="{{ pc_search }}">문서 검색</a>
+      <a class="guest-nav-link" href="{{ request.url_for('ui-doc-compose').include_query_params(tab='my') }}">내 문서함</a>{% endif %}
+    </div>
+    <div class="guest-nav-right">
+      {% if local_login_enabled %}
+        {% if authenticated and account %}
+          {% set role_labels = {'employee': '일반 직원', 'new_hire': '신입 사원', 'dept_manager': '부서장', 'admin': '시스템 관리자', 'company_admin': '전사 관리자'} %}
+          <details class="pc-profile"{% if profile_open is sameas true %} open{% endif %}><summary><b>{{ account.name[:1] }}</b><span class="guest-nav-link people-badge">{{ account.name }} · {{ role_labels.get(account.role, '임직원') }}</span></summary>
+          <div><strong>{{ account.name }}</strong><p>{{ account.role_label|default(role_labels.get(account.role,account.role)) }}</p>
+          {% if account.dept_code %}<p>{{ (departments or {}).get(account.dept_code, account.dept_code) }}</p>{% endif %}
+          {% if account.position %}<p>{{ account.position }}</p>{% endif %}</div></details>
+          {% if account.role == 'dept_manager' %}
+            <a class="guest-nav-link" href="{{ request.url_for('ui-manager-dashboard') }}">부서 관리</a>
+          {% elif account.role == 'admin' %}
+            <a class="guest-nav-link" href="{{ request.url_for('ui-admin-documents') }}">전사 문서 검수</a>
+          {% endif %}
+          {{ password_ui }}
+          <form method="post" action="/api/v1/auth/logout" id="ui-logout" data-return-url="{{ request.url_for('ui-groupware').path }}">
+            <button type="submit" class="btn btn-secondary">로그아웃</button>
+          </form>
+        {% else %}
+          <a class="btn btn-primary" href="{{ request.url_for('ui-login') }}">임직원 로그인</a>
+        {% endif %}
+      {% endif %}
+    </div>
+  </header>
+  {% if directory %}
+  <main class="people-view" id="people-center" data-role="{{ account.role }}">
+    {% include "_people_center.html" %}
+  </main>
+  {% else %}
+    {% include "_pc_home.html" %}
+  {% endif %}
+  {% set docked = not directory %}
+  {% set assistant_mode = 'workspace' if docked else 'groupware' %}
+  {% set assistant_welcome = '사내 규정을 검색하거나 AI에게 질문하세요.' %}
+  {% include "_floating_assistant.html" %}
+  {% include "_feedback_modal.html" %}
+</div>
+{% endblock %}
+{% block scripts %}
+{% if managed %}
+<script type="module" src="{{ request.url_for('ui-static', path='js/account-workbench.js') }}"></script>
+{% endif %}
+<script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}?v=20261211g"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261221a"></script>
+{% endblock %}

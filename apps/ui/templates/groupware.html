@@ -1,3 +1,6 @@
+{% if authenticated is sameas true and account %}
+  {% include "_pc_portal.html" %}
+{% else %}
 {% extends "layout.html" %}
 {% block title %}사내 그룹웨어 · 업무톡 위젯 연동{% endblock %}
 {% block head %}
@@ -115,3 +118,4 @@
 <script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}?v=20261211g"></script>
 <script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261221a"></script>
 {% endblock %}
+{% endif %}

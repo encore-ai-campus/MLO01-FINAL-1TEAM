@@ -549,11 +549,11 @@ document.addEventListener("htmx:afterSwap", event => {
     const staticViewer = document.getElementById("guest-static-viewer");
     if (staticViewer) staticViewer.hidden = true;
     const popularDocs = document.getElementById("presearch-popular-docs");
-    if (popularDocs) popularDocs.hidden = true;
+    if (popularDocs && !popularDocs.closest(".pc-lists")) popularDocs.hidden = true;
     const deskHome = document.getElementById("question-desk-home");
     if (deskHome?.classList.contains("presearch-stage")) deskHome.classList.add("is-compact");
     const viewer = event.detail.target.querySelector("[data-doc-viewer-title]");
-    if (viewer) pushRecentItem(viewer.dataset.docViewerTitle, viewer.dataset.docViewerTitle);
+    if (viewer && !document.getElementById("pc-viewed")) pushRecentItem(viewer.dataset.docViewerTitle, viewer.dataset.docViewerTitle);
   }
 });
 
@@ -745,13 +745,16 @@ document.addEventListener("click", event => {
   const recentBtn = event.target.closest("[data-recent-query]");
   if (recentBtn) {
     const q = recentBtn.dataset.recentQuery;
-    if (keywordInput && keywordInput.form) {
+    if (questionInput && document.querySelector("[data-history-toggle]")) {
+      setDeskMode("ask", {focus: true});
+      questionInput.value = q;
+    } else if (keywordInput && keywordInput.form) {
       setDeskMode("search");
       keywordInput.value = q;
       if (window.htmx) window.htmx.trigger(keywordInput.form, "submit");
       else keywordInput.form.requestSubmit();
     } else {
-      location.assign("/ui");
+      location.assign(document.body.dataset.searchPage || "/ui");
     }
     return;
   }
@@ -903,7 +906,7 @@ document.querySelectorAll(".desk-modes button[data-mode]").forEach(btn => {
       event.preventDefault();
       return;
     }
-    if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && questionInput) {
+    if (event.key === "Tab" && !document.body.classList.contains("pc-signed") && !event.shiftKey && !event.ctrlKey && !event.metaKey && questionInput) {
       event.preventDefault();
       setDeskMode(input === keywordInput ? "ask" : "search", {focus: true});
     }
@@ -946,7 +949,7 @@ if (myDeptBtn && deskDeptSel) {
   syncDeptToggle();
 }
 document.getElementById("desk-search-form")?.addEventListener("submit", () => {
-  if (keywordInput?.value.trim()) pushRecentItem(keywordInput.value.trim(), keywordInput.value.trim());
+  if (!document.querySelector("[data-history-toggle]") && keywordInput?.value.trim()) pushRecentItem(keywordInput.value.trim(), keywordInput.value.trim());
 });
 document.getElementById("desk-qa-form")?.addEventListener("submit", () => {
   if (questionInput?.value.trim()) pushRecentItem(questionInput.value.trim(), questionInput.value.trim());
@@ -2071,8 +2074,8 @@ function switchDocScreen(screen) {
   });
   document.querySelectorAll("#app-sidebar a.nav-item").forEach(a => {
     const href = a.getAttribute("href") || "";
-    if (href.endsWith("/ui/documents/new")) a.classList.toggle("is-active", !isMy);
-    else if (href.endsWith("/ui/documents/new?tab=my")) a.classList.toggle("is-active", isMy);
+    if (href.endsWith("/documents/new")) a.classList.toggle("is-active", !isMy);
+    else if (href.endsWith("/documents/new?tab=my")) a.classList.toggle("is-active", isMy);
   });
   const crumb = document.getElementById("compose-crumb-title");
   if (crumb) crumb.textContent = isMy ? "내 문서 · 등록 현황" : "새 문서 작성";
@@ -2253,7 +2256,7 @@ document.addEventListener("click", event => {
   }
 });
 
-/* Resume active draft cleanly when returning to /ui/documents/new (same document = same draft!) */
+/* Resume active draft cleanly when returning to /documents/new (same document = same draft!) */
 if (composeScreen && docTitle && docBodyInput) {
   const params = new URLSearchParams(location.search);
   const targetDocParam = (params.get("doc_id") || docIdInput?.value || "").trim();
@@ -2615,7 +2618,23 @@ function archivePreviousGwTurn() {
     if (node.id === "ui-citation") node.removeAttribute("id");
     archived.appendChild(node);
   }
+  indexArchivedTurn(archived);
   gwHistory.appendChild(archived);
+}
+
+let archivedTurn = 0;
+function indexArchivedTurn(turn) {
+  const prefix = "turn-" + (++archivedTurn) + "-";
+  for (const evidence of turn.querySelectorAll('[id^="evidence-"]')) {
+    for (const link of turn.querySelectorAll("a.cite-link")) {
+      if (link.hash === "#" + evidence.id) link.hash = "#" + prefix + evidence.id;
+    }
+    evidence.id = prefix + evidence.id;
+  }
+  for (const el of turn.querySelectorAll("#qa-feedback-box, #qa-feedback-status")) el.id = prefix + el.id;
+  for (const form of turn.querySelectorAll('[hx-target="#qa-feedback-status"]')) {
+    form.setAttribute("hx-target", "#" + prefix + "qa-feedback-status");
+  }
 }
 
 function buildGwUserBubble(promptObj) {
@@ -2678,7 +2697,7 @@ document.querySelectorAll("[data-gw-mode]").forEach(btn => {
       event.preventDefault();
       return;
     }
-    if (event.key === "Tab" && !event.shiftKey) {
+    if (event.key === "Tab" && !document.body.classList.contains("pc-signed") && !event.shiftKey) {
       event.preventDefault();
       setGwMode(inp === gwSearchInput ? "ask" : "search");
     }
@@ -2748,7 +2767,8 @@ if (gwResult) {
       node.setAttribute("hx-sync", "#gw-widget-result:drop");
       window.htmx?.process?.(node);
     });
-    if (gwScroll) gwScroll.scrollTop = gwScroll.scrollHeight;
+    if (gwScroll) gwScroll.scrollTop = gwResult.getBoundingClientRect().top
+      - gwScroll.getBoundingClientRect().top + gwScroll.scrollTop - 12;
   });
 
   const gwScopeBar = document.getElementById("gw-qa-scope");
@@ -2806,6 +2826,7 @@ if (gwFabBtn && gwWidget) {
     if (gwFabWrap) gwFabWrap.hidden = false;
   });
   document.addEventListener("keydown", event => {
+    if (document.querySelector("dialog[open], .modal-backdrop:not([hidden]):not(dialog)")) return;
     if ((event.metaKey || event.ctrlKey) && event.key === ".") {
       event.preventDefault();
       if (gwWidget.hidden) {
@@ -2825,7 +2846,7 @@ if (gwFabBtn && gwWidget) {
 function handoffDocumentUrl(value) {
   if (typeof value !== "string" || !isSafeMdUrl(value)) return null;
   const url = new URL(value, location.origin);
-  const match = /^\/ui\/documents\/([A-Za-z0-9._-]{1,64})$/.exec(url.pathname);
+  const match = /^\/(?:ui\/)?documents\/([A-Za-z0-9._-]{1,64})$/.exec(url.pathname);
   if (url.origin !== location.origin || !match || [".", ".."].includes(match[1])) return null;
   const params = new URLSearchParams();
   for (const [name, limit] of [["doc_version", 32], ["chunk_id", 128]]) {
@@ -2838,12 +2859,18 @@ function handoffDocumentUrl(value) {
 function handoffTurn(node) {
   const parts = [...node.querySelectorAll(".result-section, .gw-msg-user-row, .state-note")]
     .filter(el => !el.parentElement.closest(".result-section"));
-  const text = parts.map(el => el.innerText?.trim()).filter(Boolean).join("\n\n").slice(0, 16000);
+  const text = parts.map(el => {
+    const copy = el.cloneNode(true);
+    for (const control of copy.querySelectorAll("button, form, [hidden], .gw-msg-meta")) control.remove();
+    for (const line of copy.querySelectorAll("p,article,h2,strong")) line.append("\n");
+    return copy.textContent.replace(/[ \t]+/g, " ").replace(/\n\s*/g, "\n").trim();
+  }).filter(Boolean).join("\n\n").slice(0, 16000);
   if (!text) return null;
   const sources = [...node.querySelectorAll("a.source-link, a[hx-get]")]
     .map(link => ({ href: handoffDocumentUrl(link.getAttribute("href")), label: link.textContent.trim().slice(0, 200) }))
     .filter(link => link.href && link.label).slice(0, 12);
-  return { text, sources };
+  const prompt = node.querySelector(".gw-msg-user > div:last-child")?.textContent?.trim().slice(0, 500) || "";
+  return { text, sources, prompt };
 }
 
 function showHandoffTurn(target, turn) {
@@ -2920,7 +2947,7 @@ document.getElementById("gw-expand-workspace")?.addEventListener("click", () => 
     deskChatScroll.hidden = false;
     if (newChatBtn) newChatBtn.hidden = false;
     const pop = document.getElementById("presearch-popular-docs");
-    if (pop) pop.hidden = true;
+    if (pop && !pop.closest(".pc-lists")) pop.hidden = true;
     if (threadTitleEl && threadTitleEl.hidden && titleCandidate) {
       const clean = String(titleCandidate).trim();
       if (clean) {
@@ -2942,7 +2969,7 @@ document.getElementById("gw-expand-workspace")?.addEventListener("click", () => 
     const curHasTurn = Boolean(deskResult.querySelector(".result-section, .gw-msg-user-row"));
     const total = histCount + (curHasTurn ? 1 : 0);
     if (threadBannerText) {
-      threadBannerText.textContent = `위젯에서 이어진 대화 (${total}건) · 아래 입력창에서 바로 추가 검색·질문을 이어갈 수 있습니다.`;
+      threadBannerText.textContent = `위젯에서 이어진 대화 (${total}건) · 질문이나 검색을 이어가세요.`;
     }
   }
 
@@ -2956,6 +2983,7 @@ document.getElementById("gw-expand-workspace")?.addEventListener("click", () => 
       node.querySelectorAll?.("#ui-citation").forEach(c => c.removeAttribute("id"));
       turn.appendChild(node);
     }
+    indexArchivedTurn(turn);
     threadHist.appendChild(turn);
     threadHist.hidden = false;
   }
@@ -2994,6 +3022,10 @@ document.getElementById("gw-expand-workspace")?.addEventListener("click", () => 
       if (handoff?.owner === handoffOwner && Number.isFinite(handoff.ts) && age >= 0 && age < 10 * 60 * 1000) {
         const turns = Array.isArray(handoff.turns)
           ? handoff.turns.slice(-6).filter(turn => typeof turn?.text === "string" && turn.text) : [];
+        if (handoff.mode === "ask") for (const turn of turns) {
+          const title = typeof turn.prompt === "string" ? turn.prompt.slice(0, 500) : "";
+          if (title) pushRecentItem(title, title);
+        }
         const mode = handoff.mode === "ask" ? "ask" : "search";
         setDeskMode(mode);
         if (typeof handoff.draft === "string") {
