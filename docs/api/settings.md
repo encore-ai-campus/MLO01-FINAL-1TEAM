@@ -179,7 +179,7 @@ GET /admin/v1/packs
   - `sync_details.app`: `"synced"`
   - `sync_details.pipe`: PIPE 응답 `version`이 DB 정본과 일치(이상)하면 `"synced"`, 옛 `version`이면 `"stale"`, 연결 실패 · 타임아웃 · 오류 · 미설정이면 `"unreachable"`.
   - `status`: 양쪽 모두 `"synced"`이면 `"synced"`, 아니면 `"partial_sync"`.
-- 성공은 `200`이며 `Cache-Control: private, no-store`를 붙입니다. 비로그인·시스템 요청은 `401 UNAUTHENTICATED`, 승인 전·거절·중지는 공통 인증 코드에 따른 `403`, 역할 부족은 `403 ROLE_REQUIRED`, DB 장애는 `503 SERVICE_UNAVAILABLE`입니다.
+- 성공은 `200`이며 `Cache-Control: private, no-store`를 붙입니다. `X-Upmutok-Session: observe` 헤더를 붙인 자동 상태 조회는 세션 유휴 만료 시각을 연장하지 않습니다(단, 이용 종료일이 지난 계정은 관찰 요청에서도 만료를 감지해 세션을 회수하고 `403 ACCOUNT_EXPIRED` 반환). 비로그인·시스템 요청은 `401 UNAUTHENTICATED`, 승인 전·거절·중지·이용 종료일 만료는 공통 인증 코드(`ACCOUNT_PENDING` · `ACCOUNT_REJECTED` · `ACCOUNT_INACTIVE` · `ACCOUNT_EXPIRED`)에 따른 `403`, 역할 부족은 `403 ROLE_REQUIRED`, DB 장애는 `503 SERVICE_UNAVAILABLE`입니다.
 
 ### 3.2 전환
 
