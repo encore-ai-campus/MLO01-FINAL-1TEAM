@@ -2071,8 +2071,8 @@ function switchDocScreen(screen) {
   });
   document.querySelectorAll("#app-sidebar a.nav-item").forEach(a => {
     const href = a.getAttribute("href") || "";
-    if (href.endsWith("/ui/documents/new")) a.classList.toggle("is-active", !isMy);
-    else if (href.endsWith("/ui/documents/new?tab=my")) a.classList.toggle("is-active", isMy);
+    if (href.endsWith("/documents/new")) a.classList.toggle("is-active", !isMy);
+    else if (href.endsWith("/documents/new?tab=my")) a.classList.toggle("is-active", isMy);
   });
   const crumb = document.getElementById("compose-crumb-title");
   if (crumb) crumb.textContent = isMy ? "내 문서 · 등록 현황" : "새 문서 작성";
@@ -2825,7 +2825,7 @@ if (gwFabBtn && gwWidget) {
 function handoffDocumentUrl(value) {
   if (typeof value !== "string" || !isSafeMdUrl(value)) return null;
   const url = new URL(value, location.origin);
-  const match = /^\/ui\/documents\/([A-Za-z0-9._-]{1,64})$/.exec(url.pathname);
+  const match = /^\/(?:ui\/)?documents\/([A-Za-z0-9._-]{1,64})$/.exec(url.pathname);
   if (url.origin !== location.origin || !match || [".", ".."].includes(match[1])) return null;
   const params = new URLSearchParams();
   for (const [name, limit] of [["doc_version", 32], ["chunk_id", 128]]) {

@@ -1,0 +1,41 @@
+# Enable only alongside WEB_CANONICAL_PATHS=true on the reviewed protected WEB.
+# Keep the existing login, /ui, auth API, health, CRL and legacy registration locations.
+# Only the existing auth handler may forward a logout to APP.
+location = /logout {
+    if ($request_method != POST) { return 405; }
+    rewrite ^ /api/v1/auth/logout last;
+}
+
+# The enrollment entry point has its own method, query, Origin and cache guards.
+location ~ ^/password/setup(?:/(verify|complete))?$ {
+    rewrite ^/password/setup(.*)$ /password-setup$1 break;
+    allow 192.168.0.0/24;
+    deny all;
+    include /etc/nginx/snippets/upmutok-web-ui-proxy.conf;
+    access_log off;
+}
+location = /password-setup {
+    access_log off;
+    if ($request_method != GET) { return 405; }
+    if ($args != "") { return 404; }
+    return 302 /password/setup;
+}
+location ~ ^/password-setup/(verify|complete)$ {
+    if ($request_method != POST) { return 405; }
+    allow 192.168.0.0/24;
+    deny all;
+    include /etc/nginx/snippets/upmutok-web-ui-proxy.conf;
+    access_log off;
+}
+location = /admin {
+    allow 192.168.0.0/24;
+    deny all;
+    include /etc/nginx/snippets/upmutok-web-ui-proxy.conf;
+    access_log off;
+}
+location ~ ^/(?:home|chat|search|profile|password/change|feedback|guest|portal|erp|documents|manager|account-api|static|admin/(?:users|approvals|documents|feedback|questions|settings))(?:/.*)?$ {
+    allow 192.168.0.0/24;
+    deny all;
+    include /etc/nginx/snippets/upmutok-web-ui-proxy.conf;
+    access_log off;
+}

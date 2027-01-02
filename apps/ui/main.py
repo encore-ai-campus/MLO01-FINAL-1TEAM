@@ -20,6 +20,7 @@ from jinja2 import TemplateError
 from starlette.datastructures import UploadFile
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from ui.paths import BrowserPaths, canonical, clean_location
 from ui.api_client import SESSION_COOKIE, ApiFailure, call, call_pipe, invalid_response, make_client
 
 UI_ROOT = Path(__file__).resolve().parent
@@ -52,6 +53,12 @@ def render(request, name, data=None, status_code=200):
         "today_iso": date.today().isoformat(),
         **(data or {}),
     }
+    account = context.get("account") or {}
+    review_dept = getattr(request.app.state, "hr_review_department", None)
+    context["can_hr_review"] = bool(
+        review_dept and context.get("authenticated") is True
+        and account.get("role") == "dept_manager" and account.get("dept_code") == review_dept
+    )
     if context.get("workflow_capabilities") is None:
         context["workflow_capabilities"] = _effective_workflow_caps(
             context, local_login=request.app.state.local_login_enabled, extended=request.app.state.extended_api_enabled
@@ -235,9 +242,12 @@ def require_doc_id(value):
         raise ApiFailure(422, "VALIDATION_FAILED", "문서 식별자를 확인해 주세요.")
 
 
-def document_return_url(value: str, default: str) -> str:
-    parsed = urlsplit(value) if value.startswith("/ui/") else None
-    if parsed and parsed.path in ("/ui/admin/documents", "/ui/manager/docs"):
+def document_return_url(value: str, default: str, *, standard: bool = False) -> str:
+    allowed = ("/ui/admin/documents", "/ui/manager/docs")
+    if standard:
+        allowed += ("/admin/documents", "/manager/documents")
+    parsed = urlsplit(value) if value.startswith(allowed) else None
+    if parsed and parsed.path in allowed:
         return parsed.path + (f"?{parsed.query}" if parsed.query else "")
     return default
 
@@ -299,8 +309,12 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
     app.state.extended_api_enabled = os.getenv("WEB_EXTENDED_API_ENABLED") == "true"
     if app.state.local_login_enabled and urlsplit(app.state.public_origin).scheme != "https":
         raise ValueError("LOCAL login requires a public HTTPS origin")
+    standard = os.getenv("WEB_CANONICAL_PATHS") == "true"
+    path = canonical if standard else str
+    if standard:
+        app.add_middleware(BrowserPaths)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlsplit(app.state.public_origin).hostname])
-    app.mount("/ui/static", StaticFiles(directory=UI_ROOT / "static"), name="ui-static")
+    app.mount(path("/ui/static"), StaticFiles(directory=UI_ROOT / "static"), name="ui-static")
 
     @app.middleware("http")
     async def identify_request(request, call_next):
@@ -308,7 +322,11 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
         request.state.request_id = f"web-{uuid4().hex}"
         response = await call_next(request)
         response.headers["X-Request-ID"] = request.state.request_id
-        if not request.url.path.startswith("/ui/static/"):
+        if standard:
+            for header in ("Location", "HX-Redirect"):
+                if header in response.headers:
+                    response.headers[header] = clean_location(response.headers[header])
+        if not request.url.path.startswith(path("/ui/static/")):
             response.headers["Cache-Control"] = "private, no-store"
             response.headers["X-Frame-Options"] = "DENY"
         return response
@@ -320,7 +338,8 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             accept = request.headers.get("Accept", "")
             form = request.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
             api_request = (hx or "application/json" in accept
-                           or request.url.path.startswith("/ui/documents/jobs/")
+                           or request.url.path.startswith((path("/ui/documents/jobs/"), "/ui/account-api/"))
+                           or (standard and request.method == "GET" and request.url.path == "/admin/settings/pack")
                            or (request.method not in ("GET", "HEAD") and "text/html" not in accept
                                and form not in ("application/x-www-form-urlencoded", "multipart/form-data")))
             trace = error.trace_id or request.state.request_id
@@ -337,7 +356,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
                                                   {"error": error, "trace_id": trace},
                                                   status_code=error.http_status, headers=headers)
         if error.http_status == 401 and app.state.local_login_enabled:
-            if request.url.path == "/ui/admin/settings/pack":
+            if (not standard or request.method == "GET") and request.url.path == path("/ui/admin/settings/pack"):
                 return JSONResponse({"error": {"code": "UNAUTHENTICATED"}}, status_code=401)
             headers = {"Cache-Control": "private, no-store", "Vary": "HX-Request"}
             if request.headers.get("HX-Request") == "true":
@@ -406,9 +425,10 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             return await login(request)
         return RedirectResponse("/ui")
 
-    @app.get("/ui/")
-    async def ui_index():
-        return RedirectResponse("/ui")
+    if not standard:
+        @app.get("/ui/")
+        async def ui_index():
+            return RedirectResponse("/ui")
 
     async def load_public_portal_data(request: Request) -> dict:
         """Load real D-grade (PUBLIC) documents and public questions using anonymous ACL."""
@@ -424,15 +444,44 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             extra["ojt_questions"] = ojt_res["questions"]
         return extra
 
-    @app.get("/ui", name="ui-home")
+    @app.get(path("/ui"), name="ui-home")
     async def home(request: Request):
         ctx = await page_context(request)
         if app.state.local_login_enabled and not ctx.get("authenticated") and app.state.extended_api_enabled:
             ctx.update(await load_public_portal_data(request))
         return render(request, "live.html", ctx)
 
-    @app.get("/ui/portal", name="ui-portal")
-    @app.get("/ui/guest", name="ui-guest")
+    if standard:
+        @app.get("/profile", name="ui-profile")
+        async def profile(request: Request):
+            ctx, _ = await require_account(request)
+            return render(request, "groupware.html", {**ctx, "profile_open": True})
+
+        @app.get("/profile/security", name="ui-security")
+        @app.get("/password/change", name="ui-password-change")
+        async def password_change(request: Request):
+            await require_account(request)
+            if not any(getattr(r, "name", "") == "ui-account-api" for r in app.routes):
+                raise ApiFailure(404, "NOT_FOUND", "계정 관리 연동이 필요합니다.")
+            return RedirectResponse("/home#change-password", status_code=303)
+
+        @app.get("/chat", name="ui-chat")
+        async def chat_page(request: Request):
+            ctx, _ = await require_account(request)
+            return render(request, "live.html", {**ctx, "chat_mode": True})
+
+        @app.get("/documents", name="ui-documents")
+        async def document_list(request: Request):
+            await require_account(request)
+            return await home(request)
+
+        @app.get("/admin", name="ui-admin")
+        async def admin_index(request: Request):
+            await require_staff(request, ("admin",))
+            return RedirectResponse("/admin/settings", status_code=303)
+
+    @app.get(path("/ui/portal"), name="ui-portal")
+    @app.get(path("/ui/guest"), name="ui-guest")
     @app.get("/erp", name="ui-erp")
     async def public_portal(request: Request):
         if app.state.login_required:
@@ -493,15 +542,39 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             "departments": departments,
         })
 
-    @app.get("/account-registration/team", name="ui-team-registration")
+    def has_directory():
+        return ((UI_ROOT / "templates" / "_people_center.html").is_file()
+                and any(getattr(r, "name", "") == "ui-account-api" for r in app.routes))
+
+    async def account_workspace(request, role):
+        await require_staff(request, (role,))
+        if not has_directory():
+            raise ApiFailure(404, "NOT_FOUND", "계정 관리 연동이 필요합니다.")
+        return RedirectResponse("/home?workspace=accounts", status_code=303)
+
+    if standard:
+        @app.get("/admin/users", name="ui-admin-users")
+        async def users(request: Request):
+            return await account_workspace(request, "admin")
+
+        @app.get("/manager/members", name="ui-manager-members")
+        @app.get("/manager/accounts", name="ui-manager-accounts")
+        async def team_accounts(request: Request):
+            return await account_workspace(request, "dept_manager")
+
+    @app.get(path("/account-registration/team"), name="ui-team-registration")
     async def team_registration(request: Request):
+        if standard and has_directory():
+            return await account_workspace(request, "dept_manager")
         return await account_page(request, "dept_manager")
 
-    @app.get("/account-registration/admin", name="ui-admin-approval")
+    @app.get(path("/account-registration/admin"), name="ui-admin-approval")
     async def admin_approval(request: Request):
+        if standard and has_directory():
+            return await account_workspace(request, "admin")
         return await account_page(request, "admin")
 
-    @app.post("/account-registration/team", name="ui-create-account")
+    @app.post(path("/account-registration/team"), name="ui-create-account")
     async def create_account(request: Request):
         check_origin(request)
         await account_for(request, "dept_manager", write=True)
@@ -518,7 +591,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
         response.headers["Content-Security-Policy"] = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
         return response
 
-    @app.post("/account-registration/admin/{user_id}/approve", name="ui-approve-account")
+    @app.post(path("/account-registration/admin/{user_id}/approve"), name="ui-approve-account")
     async def approve_account(request: Request, user_id: UUID):
         check_origin(request)
         await account_for(request, "admin", write=True)
@@ -532,8 +605,8 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
     # -----------------------------------------------------------------------
     # Live Search, Archive Search, AI QA, Feedback, Document Viewer
     # -----------------------------------------------------------------------
-    @app.post("/ui/search", name="ui-search")
-    @app.post("/ui/guest/search", name="ui-guest-search")
+    @app.post(path("/ui/search"), name="ui-search")
+    @app.post(path("/ui/guest/search"), name="ui-guest-search")
     async def search(request: Request):
         guest_mode = request.scope["route"].name == "ui-guest-search"
         check_origin(request)
@@ -568,7 +641,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             data.update(authenticated=False, force_public_portal=True)
         return await render_result(request, "partials/search.html", data)
 
-    @app.post("/ui/qa", name="ui-qa")
+    @app.post(path("/ui/qa"), name="ui-qa")
     async def qa(request: Request):
         check_origin(request)
         async with request.form(max_fields=11) as fields:
@@ -584,7 +657,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             raise invalid_response()
         return await render_result(request, "partials/answer.html", {"result": result, "question": question})
 
-    @app.post("/ui/feedback", name="ui-feedback")
+    @app.post(path("/ui/feedback"), name="ui-feedback")
     async def submit_feedback(request: Request):
         check_origin(request)
         async with request.form(max_fields=16) as fields:
@@ -628,7 +701,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             raise denied
         return {"owner": owner, "level": level, "departments": acl, "doc_type": doc_type}
 
-    @app.get("/ui/documents/new", name="ui-doc-compose")
+    @app.get(path("/ui/documents/new"), name="ui-doc-compose")
     async def doc_compose_page(
         request: Request,
         mode: str = "new",
@@ -669,7 +742,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             "forget_job": job_id if job_error and job_error.http_status in (403, 404) else None,
         })
 
-    @app.post("/ui/documents/upload", name="ui-doc-upload")
+    @app.post(path("/ui/documents/upload"), name="ui-doc-upload")
     async def doc_upload(request: Request):
         check_origin(request, allow_multipart=True)
         ctx, account = await require_upload(request)
@@ -761,7 +834,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             return render(request, "partials/upload_job.html", {"job": result})
         return RedirectResponse(f"/ui/documents/new?job_id={quote(str(result.get('job_id', '')), safe='')}", status_code=303)
 
-    @app.get("/ui/documents/jobs/{job_id}", name="ui-doc-job-status")
+    @app.get(path("/ui/documents/jobs/{job_id}"), name="ui-doc-job-status")
     async def doc_job_status(request: Request, job_id: UUID):
         await require_upload(request)
         result = await call_pipe(request, "GET", f"/admin/v1/ingestion/uploads/{job_id}", deadline=10)
@@ -769,8 +842,8 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             return render(request, "partials/upload_job.html", {"job": result})
         return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
 
-    @app.get("/ui/documents/{doc_id}", name="ui-document")
-    @app.get("/ui/guest/documents/{doc_id}", name="ui-guest-document")
+    @app.get(path("/ui/documents/{doc_id}"), name="ui-document")
+    @app.get(path("/ui/guest/documents/{doc_id}"), name="ui-guest-document")
     async def document(request: Request, doc_id: Annotated[str, RoutePath(min_length=1, max_length=64)],
                        doc_version: Annotated[str | None, Query(min_length=1, max_length=32)] = None,
                        chunk_id: Annotated[str | None, Query(min_length=1, max_length=128)] = None):
@@ -793,7 +866,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
     # -----------------------------------------------------------------------
     # Department Manager Workspace (부서 관리: 대시보드 | 부서 문서 | 팀원 등록)
     # -----------------------------------------------------------------------
-    @app.get("/ui/manager", name="ui-manager-dashboard")
+    @app.get(path("/ui/manager"), name="ui-manager-dashboard")
     async def manager_dashboard(request: Request):
         ctx, _ = await require_staff(request, ("dept_manager", "admin"))
         dept = ctx.get("account_dept")
@@ -814,7 +887,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             "ojt_error": ojt_err,
         })
 
-    @app.get("/ui/manager/docs", name="ui-manager-docs")
+    @app.get(path("/ui/manager/docs"), name="ui-manager-docs")
     async def manager_docs(request: Request, view: str = "all", q: str = ""):
         ctx, _ = await require_staff(request, ("dept_manager", "admin"))
         if view not in ("review", "draft", "expiring", "unverified", "all"):
@@ -835,7 +908,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             "docs_error": docs_err,
         })
 
-    @app.post("/ui/manager/ojt-questions", name="ui-manager-ojt-save")
+    @app.post(path("/ui/manager/ojt-questions"), name="ui-manager-ojt-save")
     async def manager_ojt_save(request: Request):
         check_origin(request)
         ctx, _ = await require_staff(request, ("dept_manager", "admin"))
@@ -851,7 +924,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
     # -----------------------------------------------------------------------
     # Enterprise Admin Console (문서 관리·검수 | 피드백·계정·OJT | 시스템 설정)
     # -----------------------------------------------------------------------
-    @app.get("/ui/admin/documents", name="ui-admin-documents")
+    @app.get(path("/ui/admin/documents"), name="ui-admin-documents")
     async def admin_documents_page(request: Request, view: str = "review", q: str = "", selected: str = ""):
         ctx, account = await require_reviewer(request)
         role_key = str((account or {}).get("role") or "").lower()
@@ -895,7 +968,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             "diff": diff_data,
         })
 
-    @app.post("/ui/admin/documents/{doc_id}/versions/{version_id}/approve", name="ui-admin-doc-approve")
+    @app.post(path("/ui/admin/documents/{doc_id}/versions/{version_id}/approve"), name="ui-admin-doc-approve")
     async def admin_doc_approve(request: Request, doc_id: str, version_id: UUID):
         check_origin(request)
         await require_reviewer(request)
@@ -907,7 +980,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
                    json={"reason": reason} if reason else {})
         return RedirectResponse(f"/ui/admin/documents?selected={quote(doc_id, safe='')}", status_code=303)
 
-    @app.post("/ui/admin/documents/{doc_id}/versions/{version_id}/reject", name="ui-admin-doc-reject")
+    @app.post(path("/ui/admin/documents/{doc_id}/versions/{version_id}/reject"), name="ui-admin-doc-reject")
     async def admin_doc_reject(request: Request, doc_id: str, version_id: UUID):
         check_origin(request)
         await require_reviewer(request)
@@ -920,7 +993,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
                    origin=app.state.public_origin, json={"reason": reason})
         return RedirectResponse(f"/ui/admin/documents?selected={quote(doc_id, safe='')}", status_code=303)
 
-    @app.post("/ui/admin/documents/{doc_id}/acl", name="ui-admin-doc-acl")
+    @app.post(path("/ui/admin/documents/{doc_id}/acl"), name="ui-admin-doc-acl")
     async def admin_doc_acl(request: Request, doc_id: str):
         check_origin(request)
         await require_staff(request, ("admin", "dept_manager"))
@@ -946,9 +1019,9 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             raise ApiFailure(422, "VALIDATION_FAILED", "변경할 문서 권한을 입력해 주세요.")
         await call(request, "PATCH", f"/admin/v1/documents/{quote(doc_id, safe='')}/acl",
                    origin=app.state.public_origin, json=payload)
-        return RedirectResponse(document_return_url(next_url, "/ui/admin/documents"), status_code=303)
+        return RedirectResponse(document_return_url(next_url, "/ui/admin/documents", standard=standard), status_code=303)
 
-    @app.post("/ui/admin/documents/{doc_id}/unpublish", name="ui-admin-doc-unpublish")
+    @app.post(path("/ui/admin/documents/{doc_id}/unpublish"), name="ui-admin-doc-unpublish")
     async def admin_doc_unpublish(request: Request, doc_id: str):
         check_origin(request)
         await require_staff(request, ("admin", "dept_manager"))
@@ -960,9 +1033,9 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             raise ApiFailure(422, "VALIDATION_FAILED", "문서 내리기 사유를 입력해 주세요.")
         await call(request, "POST", f"/admin/v1/documents/{quote(doc_id, safe='')}/unpublish",
                    origin=app.state.public_origin, json={"reason": reason})
-        return RedirectResponse(document_return_url(next_url, "/ui/admin/documents"), status_code=303)
+        return RedirectResponse(document_return_url(next_url, "/ui/admin/documents", standard=standard), status_code=303)
 
-    @app.post("/ui/admin/documents/{doc_id}/verify", name="ui-admin-doc-verify")
+    @app.post(path("/ui/admin/documents/{doc_id}/verify"), name="ui-admin-doc-verify")
     async def admin_doc_verify(request: Request, doc_id: str):
         check_origin(request)
         await require_staff(request, ("admin", "dept_manager"))
@@ -972,9 +1045,9 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             next_url = str(fields.get("next") or "/ui/manager/docs")
         await call(request, "POST", f"/admin/v1/documents/{quote(doc_id, safe='')}/verify",
                    origin=app.state.public_origin, json={"reason": reason} if reason else {})
-        return RedirectResponse(document_return_url(next_url, "/ui/manager/docs"), status_code=303)
+        return RedirectResponse(document_return_url(next_url, "/ui/manager/docs", standard=standard), status_code=303)
 
-    @app.get("/ui/admin/feedback", name="ui-admin-feedback")
+    @app.get(path("/ui/admin/feedback"), name="ui-admin-feedback")
     async def admin_feedback_page(request: Request, status: str = "open,in_review", golden: bool = False):
         ctx, _ = await require_staff(request, ("admin", "dept_manager"))
         params = {"status": status, "golden": "true" if golden else "false"}
@@ -989,7 +1062,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             "ops_error": fb_err,
         })
 
-    @app.get("/ui/admin/ojt", name="ui-admin-ojt")
+    @app.get(path("/ui/admin/ojt"), name="ui-admin-ojt")
     async def admin_ojt_page(request: Request):
         ctx, _ = await require_staff(request, ("admin",))
         ojt_res, ojt_err = await optional_api(call(request, "GET", "/api/v1/ojt/questions", deadline=5))
@@ -1000,7 +1073,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             "ops_error": ojt_err,
         })
 
-    @app.post("/ui/admin/ojt/public", name="ui-admin-ojt-public-save")
+    @app.post(path("/ui/admin/ojt/public"), name="ui-admin-ojt-public-save")
     async def admin_ojt_public_save(request: Request):
         check_origin(request)
         await require_staff(request, ("admin",))
@@ -1010,7 +1083,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
                    origin=app.state.public_origin, json={"questions": lines[:3]})
         return RedirectResponse("/ui/admin/ojt?saved=public", status_code=303)
 
-    @app.post("/ui/admin/ojt/department", name="ui-admin-ojt-dept-save")
+    @app.post(path("/ui/admin/ojt/department"), name="ui-admin-ojt-dept-save")
     async def admin_ojt_dept_save(request: Request):
         check_origin(request)
         await require_staff(request, ("admin", "dept_manager"))
@@ -1026,7 +1099,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
     # One use per rendered form, including double submissions before the first APP reply.
     pack_forms = {}
 
-    @app.get("/ui/admin/settings", name="ui-admin-settings")
+    @app.get(path("/ui/admin/settings"), name="ui-admin-settings")
     async def admin_settings_page(request: Request):
         ctx, _ = await require_staff(request, ("admin",))
         packs_res, packs_err = await optional_api(call(request, "GET", "/admin/v1/packs", deadline=10))
@@ -1050,7 +1123,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             "packs_error": packs_err,
         })
 
-    @app.get("/ui/admin/settings/pack", name="ui-admin-pack-status")
+    @app.get(path("/ui/admin/settings/pack"), name="ui-admin-pack-status")
     async def admin_pack_status(request: Request):
         # APP rechecks the current session and ADMIN role on every read.
         if not app.state.local_login_enabled or not request.cookies.get(SESSION_COOKIE):
@@ -1058,7 +1131,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
         result = await call(request, "GET", "/admin/v1/packs", deadline=3)
         return JSONResponse({key: result.get(key) for key in ("active_pack", "status", "sync_details")})
 
-    @app.post("/ui/admin/settings/pack", name="ui-admin-pack-switch")
+    @app.post(path("/ui/admin/settings/pack"), name="ui-admin-pack-switch")
     async def admin_pack_switch(request: Request):
         check_origin(request)
         await require_staff(request, ("admin",))
@@ -1107,7 +1180,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
     # -----------------------------------------------------------------------
     # External Groupware Embed (Live rag_api-connected floating widget!)
     # -----------------------------------------------------------------------
-    @app.get("/ui/groupware", name="ui-groupware")
+    @app.get(path("/ui/groupware"), name="ui-groupware")
     async def groupware(request: Request):
         if app.state.login_required:
             ctx, _ = await require_account(request)
