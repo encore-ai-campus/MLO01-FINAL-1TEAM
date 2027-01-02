@@ -146,7 +146,7 @@ def test_the_shipped_file_blocks_the_21st_view_of_a_minute_and_a_new_file_switch
         async with s.run(APP, key=ONE, limits=str(path)) as (client, _):
             async def view(times: int) -> list[int]:
                 return [(await client.get(DOCUMENT)).status_code for _ in range(times)]
-            assert await view(20) == [404] * 20 and await view(5) == [429] * 5  # 비로그인은 분당 20번(20차 64줄)
+            assert await view(20) == [404] * 20 and await view(5) == [429] * 5  # 비로그인은 분당 20번(api_limits.yaml)
             shown = (await client.get("/metrics")).text
             assert 'rag_rate_limit_alerts_total{kind="repeated"} 1.0' in shown and 'rag_rate_limit_alerts_total{kind="document_daily"} 0.0' in shown
             Path(s.off(9)).replace(path)
