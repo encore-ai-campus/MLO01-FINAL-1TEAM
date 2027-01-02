@@ -139,6 +139,54 @@ def test_a_file_older_than_the_published_policy_is_told(server):
     server(steps)
 
 
+async def _policy_state(db) -> tuple[int, bool]:
+    row = await db.owner.fetchrow("SELECT version, (settings->>'enabled')::boolean AS enabled FROM api_rate.policy WHERE singleton")
+    return row["version"], row["enabled"]
+
+
+async def _wait_until_unblocked(view) -> int:
+    async with asyncio.timeout(10):
+        while (status := (await view(1))[0]) == 429:
+            await asyncio.sleep(0.2)
+    return status
+
+
+def test_missing_counter_table_refuses_enabled_startup_and_preserves_disabled_policy(server):
+    async def steps(s):
+        await s.starts(APP, limits=s.off(1))
+        await s.db.owner.execute("DROP TABLE api_rate.counter")
+        assert await s.reason(APP, key=ONE) == rate.NO_COUNTER
+        assert "api_rate.counter" in rate.NO_COUNTER and "20261208_03" in rate.NO_COUNTER
+        assert await _policy_state(s.db) == (1, False)
+        await asyncio.gather(s.starts(APP, limits=s.off()), s.starts(PIPE, limits=s.off()))
+        assert "rate_limit.not_applied" in await s.starts(APP, key=ONE)
+    server(steps)
+
+
+def test_broken_counter_structure_refuses_enabled_startup_and_preserves_disabled_policy(server):
+    async def steps(s):
+        await s.starts(APP, limits=s.off(1))
+        await s.db.owner.execute("ALTER TABLE api_rate.counter DROP COLUMN retain_until")
+        assert await s.reason(APP, key=ONE) == rate.NO_COUNTER
+        assert await _policy_state(s.db) == (1, False)
+    server(steps)
+
+
+def test_missing_counter_privileges_refuse_app_and_pipe_until_restored(server):
+    async def steps(s):
+        await s.starts(APP, limits=s.off(1))
+        await s.db.owner.execute("REVOKE UPDATE ON api_rate.counter FROM rag_app")
+        assert await s.reason(APP, key=ONE) == rate.NO_COUNTER
+        assert await _policy_state(s.db) == (1, False)
+        await s.db.owner.execute("GRANT UPDATE ON api_rate.counter TO rag_app")
+        await s.db.owner.execute("REVOKE INSERT ON api_rate.counter FROM rag_pipeline")
+        await s.starts(APP, key=ONE)
+        assert await s.reason(PIPE, key=ONE) == rate.NO_COUNTER
+        await s.db.owner.execute("GRANT INSERT ON api_rate.counter TO rag_pipeline")
+        await s.starts(PIPE, key=ONE)
+    server(steps)
+
+
 def test_the_shipped_file_blocks_the_21st_view_of_a_minute_and_a_new_file_switches_it_off_without_a_restart(server):
     async def steps(s):
         path = s.folder / "limits.yaml"
@@ -146,11 +194,16 @@ def test_the_shipped_file_blocks_the_21st_view_of_a_minute_and_a_new_file_switch
         async with s.run(APP, key=ONE, limits=str(path)) as (client, _):
             async def view(times: int) -> list[int]:
                 return [(await client.get(DOCUMENT)).status_code for _ in range(times)]
+            epoch = float(await s.db.owner.fetchval("SELECT EXTRACT(EPOCH FROM clock_timestamp())::double precision"))
+            if epoch % 60 > 45:
+                await asyncio.sleep(60 - (epoch % 60) + 0.2)
+            start_epoch = float(await s.db.owner.fetchval("SELECT EXTRACT(EPOCH FROM clock_timestamp())::double precision"))
             assert await view(20) == [404] * 20 and await view(5) == [429] * 5  # 비로그인은 분당 20번(api_limits.yaml)
+            end_epoch = float(await s.db.owner.fetchval("SELECT EXTRACT(EPOCH FROM clock_timestamp())::double precision"))
+            assert int(start_epoch // 60) == int(end_epoch // 60)
             shown = (await client.get("/metrics")).text
             assert 'rag_rate_limit_alerts_total{kind="repeated"} 1.0' in shown and 'rag_rate_limit_alerts_total{kind="document_daily"} 0.0' in shown
             Path(s.off(9)).replace(path)
-            async with asyncio.timeout(10):
-                while await view(1) == [429]:
-                    await asyncio.sleep(0.2)
+            assert await _wait_until_unblocked(view) == 404
+            assert await view(2) == [404, 404]
     server(steps)

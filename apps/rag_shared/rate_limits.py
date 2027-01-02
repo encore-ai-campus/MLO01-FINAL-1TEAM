@@ -19,6 +19,9 @@ from rag_shared.auth_context import AuthContext
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
 from rag_shared.rate_accounting import Decision, account, retention_deadline
+from rag_shared.rate_checks import (
+    NO_COUNTER, NO_KEY, NO_POLICY, NO_TABLE, OFF, OTHER_KEY, PolicyUnavailable, verify_counter,
+)
 from rag_shared.rate_settings import (
     Feature, RateSettings, RatePolicy, rate_key, read_settings, startup_settings,
 )
@@ -44,18 +47,6 @@ ON CONFLICT (subject_key) DO UPDATE SET subject_key = EXCLUDED.subject_key RETUR
 WRITE_COUNTER = """
 UPDATE api_rate.counter SET state = $2, last_seen = $3, retain_until = $4 WHERE subject_key = $1
 """
-# 앱이 뜨지 않을 때 운영자가 보는 글. 하는 법은 api_limits.md
-OFF = "한도 없이 띄우려면 APP 의 한도 파일(RAG_API_LIMITS_FILE)에 enabled: false 와 DB 의 판보다 높은 version 을 적습니다"
-NO_TABLE = "호출 한도가 켜져 있는데 DB 에 api_rate 표가 없습니다. 증분 20261208_03 을 먼저 넣습니다. 한도 없이 띄우려면 이 앱의 한도 파일(RAG_API_LIMITS_FILE)에 enabled: false 를 적습니다"
-NO_POLICY = "DB 에 게시된 호출 한도 정책이 없습니다. 정책은 APP(rag_api)이 게시하므로 APP 을 먼저 띄웁니다"
-NO_KEY = (f"호출 한도가 켜져 있는데 RAG_RATE_LIMIT_KEY 가 없거나 꼴이 틀립니다. openssl rand -hex 32 로 만든 값 하나를 APP 과 PIPE 에"
-          f" 똑같이 넣고 다시 띄웁니다. {OFF}")
-OTHER_KEY = ("RAG_RATE_LIMIT_KEY 가 DB 에 등록된 열쇠와 다릅니다. APP 과 PIPE 의 값이 같은지 봅니다. 열쇠를 바꾼 것이면 api_limits.md 의"
-             f" '열쇠 바꾸기'대로 합니다. {OFF}")
-
-
-class PolicyUnavailable(RuntimeError):
-    pass
 
 
 class PolicyRejected(ValueError):
@@ -180,6 +171,8 @@ class RateLimiter:
             if _is_stale(settings.version, digest, row):
                 raise PolicyRejected("older policy or conflicting policy version")
             fingerprint = self._published_fingerprint(policy.enabled, row["key_fingerprint"])
+            if policy.enabled:
+                await verify_counter(conn)
             if settings.version != row["version"] or fingerprint != row["key_fingerprint"]:
                 await conn.execute(
                     "UPDATE api_rate.policy SET version=$1,digest=$2,settings=$3,key_fingerprint=$4 WHERE singleton",
@@ -263,6 +256,13 @@ async def _has_table(pool, initial: RateSettings) -> bool:
     return False
 
 
+async def _publish_initial(limiter: RateLimiter, initial: RateSettings) -> None:
+    try:
+        await limiter.publish(initial)
+    except PolicyRejected:
+        log.warning("호출 한도 설정 게시 거부", extra={"event": "rate_limit.reload_failed"})
+
+
 async def create_limiter(pool, *, publisher: bool) -> RateLimiter | None:
     """지금 듣는 정책은 파일이 아니라 DB 의 것. 켜져 있는데 셀 수 없으면 말없이 끄지 않고 할 일을 말하며 멈춤."""
     initial = startup_settings()
@@ -270,14 +270,13 @@ async def create_limiter(pool, *, publisher: bool) -> RateLimiter | None:
     if not await _has_table(pool, initial):
         return None
     if publisher:
-        try:
-            await limiter.publish(initial)
-        except PolicyRejected:
-            log.warning("호출 한도 설정 게시 거부", extra={"event": "rate_limit.reload_failed"})
+        await _publish_initial(limiter, initial)
     policy = await limiter.verify()
+    if policy.enabled:
+        await verify_counter(pool, limiter.policy_sync_timeout_ms / 1000)
     if policy.enabled != initial.rate.enabled:
         log.warning("호출 한도의 파일(판 %d)과 DB(판 %d)가 다름. DB 의 것(%s)으로 돎. 파일의 것으로 하려면 APP 의 파일에 DB 보다 높은 version 을 적음",
-                    initial.version, limiter._policy_version, "켜짐" if policy.enabled else "꺼짐", extra={"event": "rate_limit.not_applied"})
+                    initial.version, limiter._policy_version, ("꺼짐", "켜짐")[policy.enabled], extra={"event": "rate_limit.not_applied"})
     return limiter
 
 
