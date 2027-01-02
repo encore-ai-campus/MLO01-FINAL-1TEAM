@@ -1,0 +1,1175 @@
+{
+  "id": 2,
+  "jsonrpc": "2.0",
+  "result": {
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "rag_api",
+        "version": "1"
+      }
+    },
+    "cacheScope": "private",
+    "resultType": "complete",
+    "tools": [
+      {
+        "description": "문서·용어 바로 찾기",
+        "inputSchema": {
+          "properties": {
+            "cursor": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "pattern": "^[^\\x00]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Cursor"
+            },
+            "dept_filter": {
+              "default": [],
+              "description": "기본 10개, 회사 설정에 따라 다름",
+              "items": {
+                "maxLength": 32,
+                "pattern": "^[^\\x00]*$",
+                "type": "string"
+              },
+              "title": "Dept Filter",
+              "type": "array"
+            },
+            "doc_types": {
+              "default": [],
+              "items": {
+                "enum": [
+                  "official_policy",
+                  "standard_template",
+                  "ojt_guide",
+                  "benchmark_reference"
+                ],
+                "type": "string"
+              },
+              "maxItems": 4,
+              "title": "Doc Types",
+              "type": "array"
+            },
+            "include_benchmark": {
+              "default": false,
+              "title": "Include Benchmark",
+              "type": "boolean"
+            },
+            "limit": {
+              "description": "안 보내면 10, 상한 30(기본), 회사 설정에 따라 다름",
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "query": {
+              "description": "기본 200자, 회사 설정에 따라 다름",
+              "minLength": 1,
+              "pattern": "^[^\\x00]*$",
+              "title": "Query",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "title": "SearchRequest",
+          "type": "object"
+        },
+        "name": "search_documents_v1",
+        "outputSchema": {
+          "$defs": {
+            "ConceptChip": {
+              "properties": {
+                "canonical_term": {
+                  "title": "Canonical Term",
+                  "type": "string"
+                },
+                "concept_id": {
+                  "title": "Concept Id",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "concept_id",
+                "canonical_term"
+              ],
+              "title": "ConceptChip",
+              "type": "object"
+            },
+            "DiscoverableNotice": {
+              "description": "존재 공개 안내 카드(약속서 03A 4절, 03B 3.3 은 같은 카드).",
+              "properties": {
+                "dept_name": {
+                  "title": "Dept Name",
+                  "type": "string"
+                },
+                "dept_owner": {
+                  "title": "Dept Owner",
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "discoverable",
+                  "title": "Kind",
+                  "type": "string"
+                },
+                "text": {
+                  "title": "Text",
+                  "type": "string"
+                },
+                "title": {
+                  "title": "Title",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "title",
+                "dept_owner",
+                "dept_name",
+                "text"
+              ],
+              "title": "DiscoverableNotice",
+              "type": "object"
+            },
+            "DocumentHit": {
+              "properties": {
+                "dept_name": {
+                  "title": "Dept Name",
+                  "type": "string"
+                },
+                "dept_owner": {
+                  "title": "Dept Owner",
+                  "type": "string"
+                },
+                "doc_id": {
+                  "title": "Doc Id",
+                  "type": "string"
+                },
+                "doc_type": {
+                  "enum": [
+                    "official_policy",
+                    "standard_template",
+                    "ojt_guide",
+                    "benchmark_reference"
+                  ],
+                  "title": "Doc Type",
+                  "type": "string"
+                },
+                "doc_version": {
+                  "title": "Doc Version",
+                  "type": "string"
+                },
+                "effective_from": {
+                  "format": "date",
+                  "title": "Effective From",
+                  "type": "string"
+                },
+                "snippets": {
+                  "items": {
+                    "$ref": "#/$defs/Snippet"
+                  },
+                  "title": "Snippets",
+                  "type": "array"
+                },
+                "source_tier": {
+                  "enum": [
+                    1,
+                    2
+                  ],
+                  "title": "Source Tier",
+                  "type": "integer"
+                },
+                "title": {
+                  "title": "Title",
+                  "type": "string"
+                },
+                "version_badge": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "scheduled",
+                        "unverified"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Version Badge"
+                },
+                "version_id": {
+                  "format": "uuid",
+                  "title": "Version Id",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "doc_id",
+                "title",
+                "dept_owner",
+                "dept_name",
+                "doc_type",
+                "source_tier",
+                "version_id",
+                "doc_version",
+                "effective_from",
+                "version_badge",
+                "snippets"
+              ],
+              "title": "DocumentHit",
+              "type": "object"
+            },
+            "RelatedLaw": {
+              "description": "관련 법령(참고) 한 건(search_documents.md 3절, qa_answer.md 3절, 경계 계약 4.15). 점수는 담지 않음.\n엔진의 같은 이름 dataclass 를 그대로 받음(from_attributes).",
+              "properties": {
+                "doc_code": {
+                  "title": "Doc Code",
+                  "type": "string"
+                },
+                "effective_from": {
+                  "format": "date",
+                  "title": "Effective From",
+                  "type": "string"
+                },
+                "law_version": {
+                  "title": "Law Version",
+                  "type": "string"
+                },
+                "section_path": {
+                  "title": "Section Path",
+                  "type": "string"
+                },
+                "text": {
+                  "title": "Text",
+                  "type": "string"
+                },
+                "title": {
+                  "title": "Title",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "doc_code",
+                "title",
+                "law_version",
+                "section_path",
+                "text",
+                "effective_from"
+              ],
+              "title": "RelatedLaw",
+              "type": "object"
+            },
+            "Snippet": {
+              "properties": {
+                "chunk_id": {
+                  "title": "Chunk Id",
+                  "type": "string"
+                },
+                "section_path": {
+                  "title": "Section Path",
+                  "type": "string"
+                },
+                "text": {
+                  "title": "Text",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "chunk_id",
+                "section_path",
+                "text"
+              ],
+              "title": "Snippet",
+              "type": "object"
+            },
+            "Status": {
+              "properties": {
+                "complete": {
+                  "default": true,
+                  "title": "Complete",
+                  "type": "boolean"
+                },
+                "is_fallback": {
+                  "default": false,
+                  "title": "Is Fallback",
+                  "type": "boolean"
+                },
+                "reason_codes": {
+                  "default": [],
+                  "items": {
+                    "enum": [
+                      "EMBEDDING_UNAVAILABLE",
+                      "LLM_UNAVAILABLE",
+                      "LLM_TIMEOUT",
+                      "LLM_SATURATED"
+                    ],
+                    "type": "string"
+                  },
+                  "title": "Reason Codes",
+                  "type": "array"
+                }
+              },
+              "title": "Status",
+              "type": "object"
+            },
+            "TermCard": {
+              "properties": {
+                "canonical_term": {
+                  "title": "Canonical Term",
+                  "type": "string"
+                },
+                "concept_id": {
+                  "title": "Concept Id",
+                  "type": "string"
+                },
+                "definition": {
+                  "title": "Definition",
+                  "type": "string"
+                },
+                "dept_owner": {
+                  "title": "Dept Owner",
+                  "type": "string"
+                },
+                "matched_text": {
+                  "title": "Matched Text",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "concept_id",
+                "canonical_term",
+                "definition",
+                "matched_text",
+                "dept_owner"
+              ],
+              "title": "TermCard",
+              "type": "object"
+            }
+          },
+          "properties": {
+            "active_pack": {
+              "title": "Active Pack",
+              "type": "string"
+            },
+            "concepts": {
+              "items": {
+                "$ref": "#/$defs/ConceptChip"
+              },
+              "title": "Concepts",
+              "type": "array"
+            },
+            "documents": {
+              "items": {
+                "$ref": "#/$defs/DocumentHit"
+              },
+              "title": "Documents",
+              "type": "array"
+            },
+            "next_cursor": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Next Cursor"
+            },
+            "notices": {
+              "items": {
+                "$ref": "#/$defs/DiscoverableNotice"
+              },
+              "title": "Notices",
+              "type": "array"
+            },
+            "reference_cases": {
+              "items": {
+                "$ref": "#/$defs/DocumentHit"
+              },
+              "title": "Reference Cases",
+              "type": "array"
+            },
+            "reference_templates": {
+              "items": {
+                "$ref": "#/$defs/DocumentHit"
+              },
+              "title": "Reference Templates",
+              "type": "array"
+            },
+            "related_laws": {
+              "items": {
+                "$ref": "#/$defs/RelatedLaw"
+              },
+              "title": "Related Laws",
+              "type": "array"
+            },
+            "status": {
+              "$ref": "#/$defs/Status"
+            },
+            "term_cards": {
+              "items": {
+                "$ref": "#/$defs/TermCard"
+              },
+              "title": "Term Cards",
+              "type": "array"
+            },
+            "total": {
+              "title": "Total",
+              "type": "integer"
+            },
+            "trace_id": {
+              "title": "Trace Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "total",
+            "active_pack",
+            "documents",
+            "reference_templates",
+            "reference_cases",
+            "term_cards",
+            "concepts",
+            "notices",
+            "related_laws",
+            "next_cursor",
+            "status",
+            "trace_id"
+          ],
+          "title": "SearchResponse",
+          "type": "object"
+        }
+      },
+      {
+        "description": "AI OJT 답변 받기",
+        "inputSchema": {
+          "$defs": {
+            "ConversationTurn": {
+              "properties": {
+                "content": {
+                  "description": "기본 500자, 회사 설정에 따라 다름",
+                  "minLength": 1,
+                  "pattern": "^[^\\x00]*$",
+                  "title": "Content",
+                  "type": "string"
+                },
+                "role": {
+                  "enum": [
+                    "user",
+                    "assistant"
+                  ],
+                  "title": "Role",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "role",
+                "content"
+              ],
+              "title": "ConversationTurn",
+              "type": "object"
+            }
+          },
+          "properties": {
+            "doc_ids": {
+              "default": [],
+              "description": "기본 10개, 회사 설정에 따라 다름",
+              "items": {
+                "maxLength": 64,
+                "pattern": "^[^\\x00]*$",
+                "type": "string"
+              },
+              "title": "Doc Ids",
+              "type": "array"
+            },
+            "from_ojt": {
+              "default": false,
+              "title": "From Ojt",
+              "type": "boolean"
+            },
+            "history": {
+              "default": [],
+              "description": "기본 6개, 회사 설정에 따라 다름",
+              "items": {
+                "$ref": "#/$defs/ConversationTurn"
+              },
+              "title": "History",
+              "type": "array"
+            },
+            "previous_query": {
+              "anyOf": [
+                {
+                  "description": "기본 500자, 회사 설정에 따라 다름",
+                  "pattern": "^[^\\x00]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Previous Query"
+            },
+            "question": {
+              "description": "기본 500자, 회사 설정에 따라 다름",
+              "minLength": 1,
+              "pattern": "^[^\\x00]*$",
+              "title": "Question",
+              "type": "string"
+            }
+          },
+          "required": [
+            "question"
+          ],
+          "title": "QARequest",
+          "type": "object"
+        },
+        "name": "qa_answer_v1",
+        "outputSchema": {
+          "$defs": {
+            "Answered": {
+              "properties": {
+                "answer": {
+                  "items": {
+                    "$ref": "#/$defs/Sentence"
+                  },
+                  "title": "Answer",
+                  "type": "array"
+                },
+                "conflict_clauses": {
+                  "items": {
+                    "$ref": "#/$defs/ConflictClause"
+                  },
+                  "title": "Conflict Clauses",
+                  "type": "array"
+                },
+                "evidence": {
+                  "items": {
+                    "$ref": "#/$defs/Evidence"
+                  },
+                  "title": "Evidence",
+                  "type": "array"
+                },
+                "header": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Header"
+                },
+                "notices": {
+                  "items": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/DiscoverableNotice"
+                      },
+                      {
+                        "$ref": "#/$defs/ScheduledNotice"
+                      },
+                      {
+                        "$ref": "#/$defs/GuideNotice"
+                      }
+                    ]
+                  },
+                  "title": "Notices",
+                  "type": "array"
+                },
+                "related_laws": {
+                  "items": {
+                    "$ref": "#/$defs/RelatedLaw"
+                  },
+                  "title": "Related Laws",
+                  "type": "array"
+                },
+                "result": {
+                  "const": "answered",
+                  "default": "answered",
+                  "title": "Result",
+                  "type": "string"
+                },
+                "status": {
+                  "$ref": "#/$defs/Status"
+                },
+                "trace_id": {
+                  "title": "Trace Id",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "header",
+                "answer",
+                "evidence",
+                "conflict_clauses",
+                "notices",
+                "related_laws",
+                "status",
+                "trace_id"
+              ],
+              "title": "Answered",
+              "type": "object"
+            },
+            "ConflictClause": {
+              "description": "규정 충돌 병기 카드(03B 3.2). `source_doc_id` 는 이 충돌이 걸린 문서.",
+              "properties": {
+                "clause_pair": {
+                  "title": "Clause Pair",
+                  "type": "string"
+                },
+                "priority_doc_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Priority Doc Id"
+                },
+                "priority_rule": {
+                  "title": "Priority Rule",
+                  "type": "string"
+                },
+                "source_doc_id": {
+                  "title": "Source Doc Id",
+                  "type": "string"
+                },
+                "target_doc_id": {
+                  "title": "Target Doc Id",
+                  "type": "string"
+                },
+                "target_title": {
+                  "title": "Target Title",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "source_doc_id",
+                "target_doc_id",
+                "target_title",
+                "clause_pair",
+                "priority_rule",
+                "priority_doc_id"
+              ],
+              "title": "ConflictClause",
+              "type": "object"
+            },
+            "DiscoverableNotice": {
+              "description": "존재 공개 안내 카드(약속서 03A 4절, 03B 3.3 은 같은 카드).",
+              "properties": {
+                "dept_name": {
+                  "title": "Dept Name",
+                  "type": "string"
+                },
+                "dept_owner": {
+                  "title": "Dept Owner",
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "discoverable",
+                  "title": "Kind",
+                  "type": "string"
+                },
+                "text": {
+                  "title": "Text",
+                  "type": "string"
+                },
+                "title": {
+                  "title": "Title",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "title",
+                "dept_owner",
+                "dept_name",
+                "text"
+              ],
+              "title": "DiscoverableNotice",
+              "type": "object"
+            },
+            "Evidence": {
+              "description": "답변에 쓴 근거 조항(03B 3.1). 그 밖의 필드는 03A documents 와 같은 뜻.",
+              "properties": {
+                "chunk_id": {
+                  "title": "Chunk Id",
+                  "type": "string"
+                },
+                "clause_label": {
+                  "title": "Clause Label",
+                  "type": "string"
+                },
+                "dept_name": {
+                  "title": "Dept Name",
+                  "type": "string"
+                },
+                "dept_owner": {
+                  "title": "Dept Owner",
+                  "type": "string"
+                },
+                "doc_id": {
+                  "title": "Doc Id",
+                  "type": "string"
+                },
+                "doc_type": {
+                  "enum": [
+                    "official_policy",
+                    "standard_template",
+                    "ojt_guide",
+                    "benchmark_reference"
+                  ],
+                  "title": "Doc Type",
+                  "type": "string"
+                },
+                "doc_version": {
+                  "title": "Doc Version",
+                  "type": "string"
+                },
+                "effective_from": {
+                  "format": "date",
+                  "title": "Effective From",
+                  "type": "string"
+                },
+                "section_path": {
+                  "title": "Section Path",
+                  "type": "string"
+                },
+                "source_badge": {
+                  "anyOf": [
+                    {
+                      "const": "official",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Source Badge"
+                },
+                "source_tier": {
+                  "enum": [
+                    1,
+                    2
+                  ],
+                  "title": "Source Tier",
+                  "type": "integer"
+                },
+                "text": {
+                  "title": "Text",
+                  "type": "string"
+                },
+                "title": {
+                  "title": "Title",
+                  "type": "string"
+                },
+                "version_badge": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "scheduled",
+                        "unverified"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Version Badge"
+                },
+                "version_id": {
+                  "format": "uuid",
+                  "title": "Version Id",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "chunk_id",
+                "doc_id",
+                "title",
+                "dept_owner",
+                "dept_name",
+                "section_path",
+                "clause_label",
+                "text",
+                "doc_type",
+                "source_tier",
+                "source_badge",
+                "version_id",
+                "doc_version",
+                "effective_from",
+                "version_badge"
+              ],
+              "title": "Evidence",
+              "type": "object"
+            },
+            "Excerpt": {
+              "description": "대체 응답의 원문 발췌(03B 3.5).",
+              "properties": {
+                "chunk_id": {
+                  "title": "Chunk Id",
+                  "type": "string"
+                },
+                "doc_id": {
+                  "title": "Doc Id",
+                  "type": "string"
+                },
+                "doc_type": {
+                  "enum": [
+                    "official_policy",
+                    "standard_template",
+                    "ojt_guide",
+                    "benchmark_reference"
+                  ],
+                  "title": "Doc Type",
+                  "type": "string"
+                },
+                "effective_from": {
+                  "format": "date",
+                  "title": "Effective From",
+                  "type": "string"
+                },
+                "section_path": {
+                  "title": "Section Path",
+                  "type": "string"
+                },
+                "text": {
+                  "title": "Text",
+                  "type": "string"
+                },
+                "title": {
+                  "title": "Title",
+                  "type": "string"
+                },
+                "version_badge": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "scheduled",
+                        "unverified"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Version Badge"
+                }
+              },
+              "required": [
+                "chunk_id",
+                "doc_id",
+                "title",
+                "doc_type",
+                "section_path",
+                "text",
+                "effective_from",
+                "version_badge"
+              ],
+              "title": "Excerpt",
+              "type": "object"
+            },
+            "FallbackExcerpts": {
+              "properties": {
+                "excerpts": {
+                  "items": {
+                    "$ref": "#/$defs/Excerpt"
+                  },
+                  "title": "Excerpts",
+                  "type": "array"
+                },
+                "notices": {
+                  "items": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/DiscoverableNotice"
+                      },
+                      {
+                        "$ref": "#/$defs/ScheduledNotice"
+                      },
+                      {
+                        "$ref": "#/$defs/GuideNotice"
+                      }
+                    ]
+                  },
+                  "title": "Notices",
+                  "type": "array"
+                },
+                "related_laws": {
+                  "items": {
+                    "$ref": "#/$defs/RelatedLaw"
+                  },
+                  "title": "Related Laws",
+                  "type": "array"
+                },
+                "result": {
+                  "const": "fallback_excerpts",
+                  "default": "fallback_excerpts",
+                  "title": "Result",
+                  "type": "string"
+                },
+                "status": {
+                  "$ref": "#/$defs/Status"
+                },
+                "trace_id": {
+                  "title": "Trace Id",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "excerpts",
+                "notices",
+                "related_laws",
+                "status",
+                "trace_id"
+              ],
+              "title": "FallbackExcerpts",
+              "type": "object"
+            },
+            "GuideNotice": {
+              "description": "글만 있는 안내(03B 3.3 personal_data_guide·legal_disclaimer).",
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "personal_data_guide",
+                    "legal_disclaimer"
+                  ],
+                  "title": "Kind",
+                  "type": "string"
+                },
+                "text": {
+                  "title": "Text",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "text"
+              ],
+              "title": "GuideNotice",
+              "type": "object"
+            },
+            "InsufficientEvidence": {
+              "properties": {
+                "message": {
+                  "title": "Message",
+                  "type": "string"
+                },
+                "notices": {
+                  "items": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/DiscoverableNotice"
+                      },
+                      {
+                        "$ref": "#/$defs/GuideNotice"
+                      }
+                    ]
+                  },
+                  "title": "Notices",
+                  "type": "array"
+                },
+                "related_laws": {
+                  "items": {
+                    "$ref": "#/$defs/RelatedLaw"
+                  },
+                  "title": "Related Laws",
+                  "type": "array"
+                },
+                "result": {
+                  "const": "insufficient_evidence",
+                  "default": "insufficient_evidence",
+                  "title": "Result",
+                  "type": "string"
+                },
+                "status": {
+                  "$ref": "#/$defs/Status"
+                },
+                "suggested_questions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "Suggested Questions",
+                  "type": "array"
+                },
+                "trace_id": {
+                  "title": "Trace Id",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "message",
+                "notices",
+                "suggested_questions",
+                "related_laws",
+                "status",
+                "trace_id"
+              ],
+              "title": "InsufficientEvidence",
+              "type": "object"
+            },
+            "RelatedLaw": {
+              "description": "관련 법령(참고) 한 건(search_documents.md 3절, qa_answer.md 3절, 경계 계약 4.15). 점수는 담지 않음.\n엔진의 같은 이름 dataclass 를 그대로 받음(from_attributes).",
+              "properties": {
+                "doc_code": {
+                  "title": "Doc Code",
+                  "type": "string"
+                },
+                "effective_from": {
+                  "format": "date",
+                  "title": "Effective From",
+                  "type": "string"
+                },
+                "law_version": {
+                  "title": "Law Version",
+                  "type": "string"
+                },
+                "section_path": {
+                  "title": "Section Path",
+                  "type": "string"
+                },
+                "text": {
+                  "title": "Text",
+                  "type": "string"
+                },
+                "title": {
+                  "title": "Title",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "doc_code",
+                "title",
+                "law_version",
+                "section_path",
+                "text",
+                "effective_from"
+              ],
+              "title": "RelatedLaw",
+              "type": "object"
+            },
+            "ScheduledNotice": {
+              "description": "시행 예정 개정판 안내(03B 3.3, 5-08). 인용 문서마다.",
+              "properties": {
+                "doc_id": {
+                  "title": "Doc Id",
+                  "type": "string"
+                },
+                "effective_from": {
+                  "format": "date",
+                  "title": "Effective From",
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "scheduled_revision",
+                  "title": "Kind",
+                  "type": "string"
+                },
+                "text": {
+                  "title": "Text",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "doc_id",
+                "effective_from",
+                "text"
+              ],
+              "title": "ScheduledNotice",
+              "type": "object"
+            },
+            "Sentence": {
+              "properties": {
+                "citations": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "Citations",
+                  "type": "array"
+                },
+                "text": {
+                  "title": "Text",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text",
+                "citations"
+              ],
+              "title": "Sentence",
+              "type": "object"
+            },
+            "Status": {
+              "properties": {
+                "complete": {
+                  "default": true,
+                  "title": "Complete",
+                  "type": "boolean"
+                },
+                "is_fallback": {
+                  "default": false,
+                  "title": "Is Fallback",
+                  "type": "boolean"
+                },
+                "reason_codes": {
+                  "default": [],
+                  "items": {
+                    "enum": [
+                      "EMBEDDING_UNAVAILABLE",
+                      "LLM_UNAVAILABLE",
+                      "LLM_TIMEOUT",
+                      "LLM_SATURATED"
+                    ],
+                    "type": "string"
+                  },
+                  "title": "Reason Codes",
+                  "type": "array"
+                }
+              },
+              "title": "Status",
+              "type": "object"
+            }
+          },
+          "discriminator": {
+            "mapping": {
+              "answered": "#/$defs/Answered",
+              "fallback_excerpts": "#/$defs/FallbackExcerpts",
+              "insufficient_evidence": "#/$defs/InsufficientEvidence"
+            },
+            "propertyName": "result"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Answered"
+            },
+            {
+              "$ref": "#/$defs/InsufficientEvidence"
+            },
+            {
+              "$ref": "#/$defs/FallbackExcerpts"
+            }
+          ],
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        }
+      }
+    ],
+    "ttlMs": 0
+  }
+}
