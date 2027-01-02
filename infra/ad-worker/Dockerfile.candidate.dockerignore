@@ -8,6 +8,8 @@
 !apps/ad_worker/lab_policy.py
 !apps/ad_worker/lab_roster.py
 !apps/ad_worker/lab_worker.py
+!apps/ad_worker/lab_hire.py
+!apps/ad_worker/login_id.py
 !apps/ad_worker/probe.py
 !apps/ad_worker/transport.py
 !apps/ad_worker/candidate.py

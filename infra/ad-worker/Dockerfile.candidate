@@ -4,6 +4,7 @@ FROM ${PYTHON_BASE}
 WORKDIR /opt/worker
 COPY apps/ad_worker/__init__.py apps/ad_worker/policy.py apps/ad_worker/journal.py apps/ad_worker/worker.py ./ad_worker/
 COPY apps/ad_worker/lab_policy.py apps/ad_worker/lab_roster.py apps/ad_worker/lab_worker.py ./ad_worker/
+COPY apps/ad_worker/lab_hire.py apps/ad_worker/login_id.py ./ad_worker/
 COPY apps/ad_worker/probe.py apps/ad_worker/transport.py apps/ad_worker/candidate.py ./ad_worker/
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/python","-B","-m","ad_worker.candidate"]

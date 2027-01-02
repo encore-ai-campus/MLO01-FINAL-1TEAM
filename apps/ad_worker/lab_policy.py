@@ -30,7 +30,8 @@ def role_routes(company: Company) -> dict[str, UUID]:
     """Fixture inventory only. Resolve HR assignments, never authorize a caller."""
     if company != installation(company.key):
         raise ValueError("unknown fixture company")
-    return {name: uuid5(company.key, "RoleGroups/" + name) for name in ROLES}
+    # Synthetic onboarding only. Do not silently expand the pilot manifest.
+    return {name: uuid5(company.key, "RoleGroups/" + name) for name in (*ROLES, "new_hire")}
 
 
 def role_group(company: Company, role: str) -> UUID:
@@ -38,6 +39,20 @@ def role_group(company: Company, role: str) -> UUID:
         return role_routes(company)[role]
     except (KeyError, TypeError):
         raise ValueError("unapproved application role") from None
+
+
+@dataclass(frozen=True)
+class HiringGroups:
+    ordinary: frozenset[UUID]
+    head: UUID
+
+
+def hiring_groups(company: Company) -> HiringGroups:
+    """Fixture placement policy by installation. Caller authorization stays in APP."""
+    routes = role_routes(company)
+    if len(set(routes.values())) != len(routes):
+        raise ValueError("ambiguous hiring groups")
+    return HiringGroups(frozenset((routes["employee"], routes["new_hire"])), routes["dept_manager"])
 
 
 @dataclass(frozen=True)
