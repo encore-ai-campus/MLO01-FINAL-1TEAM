@@ -1,6 +1,7 @@
 {% extends "layout.html" %}
 {% block title %}부서 관리 · 업무톡{% endblock %}
 {% block body %}
+{% set direct_hire = request.app.state.direct_hire_enabled|default(false) is sameas true and request.app.routes|selectattr('name','equalto','ui-account-api')|list %}
 {% set active_nav = 'manager' %}
 {% set dept_name = departments.get(account_dept, '소속 부서') if account_dept else '전사' %}
 {% set is_admin = (not local_login_enabled) or (account and account.role|lower == 'admin') %}
@@ -28,7 +29,7 @@
         <a class="subtab-btn {{ 'is-active' if active_subtab == 'dashboard' else '' }}" href="{{ request.url_for('ui-manager-dashboard') }}">대시보드</a>
         <a class="subtab-btn {{ 'is-active' if active_subtab == 'docs' else '' }}" href="{{ request.url_for('ui-manager-docs') }}">부서 문서 <span class="subtab-count">{{ docs|length }}</span></a>
         {% if acct_mgmt %}
-        <a class="subtab-btn" href="{{ request.url_for('ui-team-registration') }}">팀원 등록</a>
+        <a class="subtab-btn" href="{{ request.url_for('ui-groupware').include_query_params(workspace='accounts') if direct_hire else request.url_for('ui-team-registration') }}">{{ '신규 입사자 등록' if direct_hire else '팀원 계정 신청' }}</a>
         {% endif %}
       </div>
       <span class="subtab-meta">{{ dept_name }} · 부서장 전용</span>
@@ -80,9 +81,9 @@
         <aside class="stack">
           {% if acct_mgmt %}
           <section class="panel panel-padded stack">
-            <strong style="font-size:14px">신규 팀원 등록</strong>
-            <p class="small" style="margin:0">신규 입사자 계정을 등록하고 전사 관리자 승인을 요청합니다.</p>
-            <a class="btn btn-secondary btn-wide" href="{{ request.url_for('ui-team-registration') }}">팀원 등록 화면으로 이동 ↗</a>
+            <strong style="font-size:14px">{{ '신규 입사자 등록' if direct_hire else '팀원 계정 신청' }}</strong>
+            <p class="small" style="margin:0">{{ '주 소속 부서의 입사자를 등록하고 처리 현황을 확인합니다.' if direct_hire else '팀원 계정을 신청하고 처리 상태를 확인합니다.' }}</p>
+            <a class="btn btn-secondary btn-wide" href="{{ request.url_for('ui-groupware').include_query_params(workspace='accounts') if direct_hire else request.url_for('ui-team-registration') }}">{{ '신규 입사자 등록' if direct_hire else '팀원 계정 신청' }} 화면으로 이동 ↗</a>
           </section>
           {% endif %}
 
