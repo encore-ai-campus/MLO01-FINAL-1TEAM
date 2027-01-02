@@ -1,6 +1,7 @@
 """Build MON01 configuration from tracked inventory and site-local overrides."""
 import argparse
 from hashlib import sha256
+from ipaddress import IPv4Address
 import json
 import re
 import shutil
@@ -9,6 +10,11 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
 PROBES = {"http": "http_health", "tcp": "tcp_connect", "dns": "site_dns"}
+
+DNS_PROFILES = {
+    "dc-dns-internal": ("dns_internal_a", "internal_name", False),
+    "dc-dns-external": ("dns_external_a", "external_name", True),
+}
 KEEP = {
     "linux": r"node_cpu_seconds_total|node_memory_(MemTotal|MemAvailable)_bytes|node_filesystem_(size_bytes|avail_bytes|device_error)|node_network_(receive|transmit)_bytes_total|node_boot_time_seconds|process_resident_memory_bytes",
     "windows": r"windows_cpu_time_seconds_total|windows_memory_physical_(total|free)_bytes|windows_logical_disk_(size|free)_bytes|windows_net_bytes_(received|sent)_total|windows_system_boot_time_timestamp|windows_service_state",
@@ -123,6 +129,34 @@ def target_group(entry):
     return {"targets": [target], "labels": target_labels}
 
 
+def dns_a_module(settings, name_key, recursion):
+    name = settings.get(name_key)
+    if (not isinstance(name, str) or len(name) > 254 or not name.endswith(".")
+            or any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", part)
+                   for part in name[:-1].split("."))):
+        raise ValueError(f"dns.{name_key} must be an absolute host name")
+
+    if recursion:
+        # Use a direct A record as the recursion canary, independent of its current IP.
+        address = r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}"
+    else:
+        expected = settings.get("internal_ipv4")
+        if not isinstance(expected, str):
+            raise ValueError("dns.internal_ipv4 is required for dc-dns-internal")
+        address = re.escape(str(IPv4Address(expected)))
+
+    pattern = rf"(?i)^{re.escape(name)}\s+\d+\s+IN\s+A\s+{address}$"
+    return {
+        "prober": "dns", "timeout": "5s",
+        "dns": {
+            "preferred_ip_protocol": "ip4", "transport_protocol": "udp",
+            "query_name": name, "query_type": "A", "recursion_desired": recursion,
+            "valid_rcodes": ["NOERROR"],
+            "validate_answer_rrs": {"fail_if_none_matches_regexp": [pattern]},
+        },
+    }
+
+
 def render(output, site):
     defaults = read_json(ROOT / "inventory.json")
     entries = defaults["checks"]
@@ -173,8 +207,13 @@ def render(output, site):
             **modules["office_https"],
             "http": {**modules["office_https"]["http"], "valid_status_codes": [200]},
         }
-    if any(entry["target"] and entry["job"] == "dns" for entry in entries):
-        dns = defaults["dns"] | site.get("dns", {})
+    dns = site.get("dns", {})
+    if not isinstance(dns, dict) or set(dns) - set(defaults["dns"]) - {
+        "internal_name", "internal_ipv4", "external_name"
+    }:
+        raise ValueError("invalid DNS settings")
+    if any(entry["target"] and entry["check"] == "dc-dns" for entry in entries):
+        dns = defaults["dns"] | dns
         name = dns["name"]
         pattern = dns["answer_pattern"]
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+\.", name) or not pattern:
@@ -194,6 +233,11 @@ def render(output, site):
             },
         }
 
+    for entry in entries:
+        if entry["target"] and entry["check"] in DNS_PROFILES:
+            module, key, recursion = DNS_PROFILES[entry["check"]]
+            modules[module] = dns_a_module(dns, key, recursion)
+
     (output / "targets").mkdir(parents=True, exist_ok=True)
     jobs = []
     for job in sorted({entry["job"] for entry in entries}):
@@ -201,6 +245,13 @@ def render(output, site):
         write_json(output / "targets", f"{job}.json", [target_group(entry) for entry in active])
         if active:
             scrape_config = scrape(job)
+            if job == "dns":
+                for entry in active:
+                    if entry["check"] in DNS_PROFILES:
+                        scrape_config["relabel_configs"].append({
+                            "source_labels": ["check"], "regex": entry["check"],
+                            "target_label": "__param_module", "replacement": DNS_PROFILES[entry["check"]][0],
+                        })
             if pki and job == "http":
                 scrape_config["relabel_configs"].append({
                     "source_labels": ["check"], "regex": "web-https",

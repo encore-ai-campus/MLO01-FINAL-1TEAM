@@ -5,6 +5,8 @@
     "fw-interfaces": null,
     "dc-system": null,
     "dc-dns": null,
+    "dc-dns-internal": null,
+    "dc-dns-external": null,
     "dc-ldap": null,
     "web-system": null,
     "web-http": null,
@@ -31,6 +33,9 @@
   "dns": {
     "name": null,
     "type": "SRV",
-    "answer_pattern": null
+    "answer_pattern": null,
+    "internal_name": null,
+    "internal_ipv4": null,
+    "external_name": null
   }
 }

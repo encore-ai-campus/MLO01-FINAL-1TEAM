@@ -56,13 +56,13 @@
         },
         {
           "alert": "DNSUnavailable",
-          "expr": "monitoring:check_state{check=\"dc-dns\"} == 0",
+          "expr": "monitoring:check_state{check=~\"dc-dns(-internal|-external)?\"} == 0",
           "for": "3m",
           "labels": {
             "severity": "critical"
           },
           "annotations": {
-            "summary": "DC01 DNS 응답 또는 예상 DNS 레코드 검증 실패"
+            "summary": "{{ $labels.server }} {{ $labels.check }} DNS 응답 또는 예상 레코드 검증 실패"
           }
         },
         {
@@ -89,7 +89,7 @@
         },
         {
           "alert": "ProbeTelemetryMissing",
-          "expr": "monitoring:check_state{check=~\"web-http|app-health|app-auth|pipe-health|grafana|dc-dns|dc-ldap|postgres|postgres-tcp|qdrant-health|minio-health\"} == -1 and on (server, check) (monitoring:tracked_up == 1)",
+          "expr": "monitoring:check_state{check=~\"web-http|app-health|app-auth|pipe-health|grafana|dc-dns(-internal|-external)?|dc-ldap|postgres|postgres-tcp|qdrant-health|minio-health\"} == -1 and on (server, check) (monitoring:tracked_up == 1)",
           "for": "5m",
           "labels": {
             "severity": "warning"

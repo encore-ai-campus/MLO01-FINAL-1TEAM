@@ -131,6 +131,258 @@
           ]
         }
       ]
+    },
+    {
+      "name": "dns-answer-failure-and-recovery",
+      "interval": "30s",
+      "input_series": [
+        {
+          "series": "monitoring:expected{server=\"DC01\",check=\"dc-dns-internal\",target_id=\"fixture\"}",
+          "values": "1+0x15"
+        },
+        {
+          "series": "up{server=\"DC01\",check=\"dc-dns-internal\",target_id=\"fixture\",job=\"dns\",instance=\"192.0.2.53:53\"}",
+          "values": "1+0x15"
+        },
+        {
+          "series": "probe_success{server=\"DC01\",check=\"dc-dns-internal\",target_id=\"fixture\",job=\"dns\",instance=\"192.0.2.53:53\"}",
+          "values": "0+0x12 1+0x2"
+        },
+        {
+          "series": "monitoring:expected{server=\"DC01\",check=\"dc-dns-external\",target_id=\"fixture\"}",
+          "values": "1+0x15"
+        },
+        {
+          "series": "up{server=\"DC01\",check=\"dc-dns-external\",target_id=\"fixture\",job=\"dns\",instance=\"192.0.2.53:53\"}",
+          "values": "1+0x15"
+        },
+        {
+          "series": "probe_success{server=\"DC01\",check=\"dc-dns-external\",target_id=\"fixture\",job=\"dns\",instance=\"192.0.2.53:53\"}",
+          "values": "0+0x12 1+0x2"
+        }
+      ],
+      "promql_expr_test": [
+        {
+          "expr": "monitoring:check_state",
+          "eval_time": "2m",
+          "exp_samples": [
+            {
+              "labels": "monitoring:check_state{server=\"DC01\",check=\"dc-dns-internal\"}",
+              "value": 0
+            },
+            {
+              "labels": "monitoring:check_state{server=\"DC01\",check=\"dc-dns-external\"}",
+              "value": 0
+            }
+          ]
+        },
+        {
+          "expr": "ALERTS{alertstate=\"firing\",check=~\"dc-dns-(internal|external)\"}",
+          "eval_time": "150s",
+          "exp_samples": []
+        },
+        {
+          "expr": "ALERTS{alertstate=\"firing\",check=~\"dc-dns-(internal|external)\"}",
+          "eval_time": "6m",
+          "exp_samples": [
+            {
+              "labels": "ALERTS{alertname=\"DNSUnavailable\",alertstate=\"firing\",server=\"DC01\",check=\"dc-dns-internal\",severity=\"critical\"}",
+              "value": 1
+            },
+            {
+              "labels": "ALERTS{alertname=\"DNSUnavailable\",alertstate=\"firing\",server=\"DC01\",check=\"dc-dns-external\",severity=\"critical\"}",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "expr": "monitoring:check_state",
+          "eval_time": "7m",
+          "exp_samples": [
+            {
+              "labels": "monitoring:check_state{server=\"DC01\",check=\"dc-dns-internal\"}",
+              "value": 1
+            },
+            {
+              "labels": "monitoring:check_state{server=\"DC01\",check=\"dc-dns-external\"}",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "expr": "ALERTS{alertstate=\"firing\",check=~\"dc-dns-(internal|external)\"}",
+          "eval_time": "7m",
+          "exp_samples": []
+        }
+      ]
+    },
+    {
+      "name": "dns-metric-failure-and-recovery",
+      "interval": "30s",
+      "input_series": [
+        {
+          "series": "monitoring:expected{server=\"DC01\",check=\"dc-dns-internal\",target_id=\"fixture\"}",
+          "values": "1+0x15"
+        },
+        {
+          "series": "up{server=\"DC01\",check=\"dc-dns-internal\",target_id=\"fixture\",job=\"dns\",instance=\"192.0.2.53:53\"}",
+          "values": "1+0x15"
+        },
+        {
+          "series": "probe_success{server=\"DC01\",check=\"dc-dns-internal\",target_id=\"fixture\",job=\"dns\",instance=\"192.0.2.53:53\"}",
+          "values": "_ _ _ _ _ _ _ _ _ _ _ _ _ 1 1 1"
+        },
+        {
+          "series": "monitoring:expected{server=\"DC01\",check=\"dc-dns-external\",target_id=\"fixture\"}",
+          "values": "1+0x15"
+        },
+        {
+          "series": "up{server=\"DC01\",check=\"dc-dns-external\",target_id=\"fixture\",job=\"dns\",instance=\"192.0.2.53:53\"}",
+          "values": "1+0x15"
+        },
+        {
+          "series": "probe_success{server=\"DC01\",check=\"dc-dns-external\",target_id=\"fixture\",job=\"dns\",instance=\"192.0.2.53:53\"}",
+          "values": "_ _ _ _ _ _ _ _ _ _ _ _ _ 1 1 1"
+        }
+      ],
+      "promql_expr_test": [
+        {
+          "expr": "monitoring:check_state",
+          "eval_time": "2m",
+          "exp_samples": [
+            {
+              "labels": "monitoring:check_state{server=\"DC01\",check=\"dc-dns-internal\"}",
+              "value": -1
+            },
+            {
+              "labels": "monitoring:check_state{server=\"DC01\",check=\"dc-dns-external\"}",
+              "value": -1
+            }
+          ]
+        },
+        {
+          "expr": "ALERTS{alertstate=\"firing\",check=~\"dc-dns-(internal|external)\"}",
+          "eval_time": "270s",
+          "exp_samples": []
+        },
+        {
+          "expr": "ALERTS{alertstate=\"firing\",check=~\"dc-dns-(internal|external)\"}",
+          "eval_time": "6m",
+          "exp_samples": [
+            {
+              "labels": "ALERTS{alertname=\"ProbeTelemetryMissing\",alertstate=\"firing\",server=\"DC01\",check=\"dc-dns-internal\",severity=\"warning\"}",
+              "value": 1
+            },
+            {
+              "labels": "ALERTS{alertname=\"ProbeTelemetryMissing\",alertstate=\"firing\",server=\"DC01\",check=\"dc-dns-external\",severity=\"warning\"}",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "expr": "monitoring:check_state",
+          "eval_time": "7m",
+          "exp_samples": [
+            {
+              "labels": "monitoring:check_state{server=\"DC01\",check=\"dc-dns-internal\"}",
+              "value": 1
+            },
+            {
+              "labels": "monitoring:check_state{server=\"DC01\",check=\"dc-dns-external\"}",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "expr": "ALERTS{alertstate=\"firing\",check=~\"dc-dns-(internal|external)\"}",
+          "eval_time": "7m",
+          "exp_samples": []
+        }
+      ]
+    },
+    {
+      "name": "dns-scrape-failure-and-recovery",
+      "interval": "30s",
+      "input_series": [
+        {
+          "series": "monitoring:expected{server=\"DC01\",check=\"dc-dns-internal\",target_id=\"fixture\"}",
+          "values": "1+0x15"
+        },
+        {
+          "series": "up{server=\"DC01\",check=\"dc-dns-internal\",target_id=\"fixture\",job=\"dns\",instance=\"192.0.2.53:53\"}",
+          "values": "0+0x12 1+0x2"
+        },
+        {
+          "series": "probe_success{server=\"DC01\",check=\"dc-dns-internal\",target_id=\"fixture\",job=\"dns\",instance=\"192.0.2.53:53\"}",
+          "values": "_ _ _ _ _ _ _ _ _ _ _ _ _ 1 1 1"
+        },
+        {
+          "series": "monitoring:expected{server=\"DC01\",check=\"dc-dns-external\",target_id=\"fixture\"}",
+          "values": "1+0x15"
+        },
+        {
+          "series": "up{server=\"DC01\",check=\"dc-dns-external\",target_id=\"fixture\",job=\"dns\",instance=\"192.0.2.53:53\"}",
+          "values": "0+0x12 1+0x2"
+        },
+        {
+          "series": "probe_success{server=\"DC01\",check=\"dc-dns-external\",target_id=\"fixture\",job=\"dns\",instance=\"192.0.2.53:53\"}",
+          "values": "_ _ _ _ _ _ _ _ _ _ _ _ _ 1 1 1"
+        }
+      ],
+      "promql_expr_test": [
+        {
+          "expr": "monitoring:check_state",
+          "eval_time": "2m",
+          "exp_samples": [
+            {
+              "labels": "monitoring:check_state{server=\"DC01\",check=\"dc-dns-internal\"}",
+              "value": -1
+            },
+            {
+              "labels": "monitoring:check_state{server=\"DC01\",check=\"dc-dns-external\"}",
+              "value": -1
+            }
+          ]
+        },
+        {
+          "expr": "ALERTS{alertstate=\"firing\",check=~\"dc-dns-(internal|external)\"}",
+          "eval_time": "150s",
+          "exp_samples": []
+        },
+        {
+          "expr": "ALERTS{alertstate=\"firing\",check=~\"dc-dns-(internal|external)\"}",
+          "eval_time": "6m",
+          "exp_samples": [
+            {
+              "labels": "ALERTS{alertname=\"TargetUnavailable\",alertstate=\"firing\",server=\"DC01\",check=\"dc-dns-internal\",severity=\"critical\"}",
+              "value": 1
+            },
+            {
+              "labels": "ALERTS{alertname=\"TargetUnavailable\",alertstate=\"firing\",server=\"DC01\",check=\"dc-dns-external\",severity=\"critical\"}",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "expr": "monitoring:check_state",
+          "eval_time": "7m",
+          "exp_samples": [
+            {
+              "labels": "monitoring:check_state{server=\"DC01\",check=\"dc-dns-internal\"}",
+              "value": 1
+            },
+            {
+              "labels": "monitoring:check_state{server=\"DC01\",check=\"dc-dns-external\"}",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "expr": "ALERTS{alertstate=\"firing\",check=~\"dc-dns-(internal|external)\"}",
+          "eval_time": "7m",
+          "exp_samples": []
+        }
+      ]
     }
   ]
 }

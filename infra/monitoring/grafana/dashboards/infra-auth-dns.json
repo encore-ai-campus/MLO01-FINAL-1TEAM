@@ -38,7 +38,7 @@
             "type": "prometheus",
             "uid": "infra-prometheus"
           },
-          "expr": "monitoring:check_state{check=~\"dc-system|dc-dns|dc-ldap|app-auth\"}",
+          "expr": "monitoring:check_state{check=~\"dc-system|dc-dns(-internal|-external)?|dc-ldap|app-auth\"}",
           "legendFormat": "{{server}} · {{check}}",
           "instant": true,
           "range": false,
@@ -256,8 +256,8 @@
             "type": "prometheus",
             "uid": "infra-prometheus"
           },
-          "expr": "probe_dns_duration_seconds{check=\"dc-dns\"}",
-          "legendFormat": "{{phase}}",
+          "expr": "probe_dns_duration_seconds{check=~\"dc-dns(-internal|-external)?\"}",
+          "legendFormat": "{{check}} · {{phase}}",
           "instant": false,
           "range": true,
           "editorMode": "code"

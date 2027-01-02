@@ -408,7 +408,7 @@
             "type": "prometheus",
             "uid": "infra-prometheus"
           },
-          "expr": "monitoring:check_state{check=~\"web-http|app-health|app-auth|pipe-health|postgres|qdrant-health|minio-health|dc-dns|dc-ldap|postgres-tcp\"}",
+          "expr": "monitoring:check_state{check=~\"web-http|app-health|app-auth|pipe-health|postgres|qdrant-health|minio-health|dc-dns(-internal|-external)?|dc-ldap|postgres-tcp\"}",
           "legendFormat": "{{server}} · {{check}}",
           "instant": true,
           "range": false,
