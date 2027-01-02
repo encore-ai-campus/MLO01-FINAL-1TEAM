@@ -1,0 +1,942 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "rag_pipeline",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/admin/v1/ingestion/uploads": {
+      "post": {
+        "summary": "문서 올리기",
+        "description": "multipart: `file`(설정 `upload_formats.allowed`), `mode`(new|new_version), `doc_id`, `reason`, 머리말 없는 파일의 화면 입력(`source_header.FORM_KEYS`).",
+        "operationId": "upload_admin_v1_ingestion_uploads_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "원본 파일. 기본은 Markdown(.md) · Word(.docx) · 한글(HWPX)(.hwpx) · PDF(.pdf), 회사 설정에 따라 다름. Markdown 은 UTF-8, 나머지는 머리말 값을 아래 칸으로 보냄"
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "new",
+                      "new_version"
+                    ]
+                  },
+                  "doc_id": {
+                    "type": "string",
+                    "description": "mode=new_version 이면 필수(고른 문서). 머리말 없는 새 문서에서 비우면 서버가 매김"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "description": "올리는 까닭. 앞 200자만 업로드 기록에. 주민·외국인등록·여권·운전면허·카드·계좌번호 모양이면 400, 연락처·급여 모양은 가리고 경고"
+                  },
+                  "via": {
+                    "type": "string",
+                    "enum": [
+                      "upload",
+                      "builder"
+                    ],
+                    "description": "사규 빌더의 발행이면 builder. 아래 세 칸은 그때만(아니면 422)",
+                    "default": "upload"
+                  },
+                  "figures_confirmed": {
+                    "type": "string",
+                    "enum": [
+                      "true"
+                    ],
+                    "description": "핵심 수치를 확인했음. via=builder 면 필수"
+                  },
+                  "source_doc_ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "description": "근거로 고른 문서 ID 모두. via=builder 면 필수이고, 법령만 썼으면 빈 글자. 여러 번 또는 쉼표로 이음. 개수는 설정 `builder_limits.sources_max_items` 까지"
+                  },
+                  "replaces_doc_id": {
+                    "type": "string",
+                    "description": "이 사규가 대신할 표준 양식 하나. 게시할 때 그 양식에 연결을 남김"
+                  },
+                  "effective_to": {
+                    "type": "string",
+                    "format": "date",
+                    "description": "효력 종료일. 머리말이 있는 파일에도 넣을 수 있음"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "doc_type": {
+                    "type": "string",
+                    "enum": [
+                      "official_policy",
+                      "ojt_guide",
+                      "standard_template",
+                      "benchmark_reference"
+                    ]
+                  },
+                  "knowledge_pack": {
+                    "type": "string",
+                    "description": "새 문서에서 보내지 않으면 회사가 켠 업무 팩"
+                  },
+                  "dept_owner": {
+                    "type": "string"
+                  },
+                  "allowed_depts": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "description": "같은 이름으로 여러 번 또는 쉼표로 이음(FIN,HR)"
+                  },
+                  "source_tier": {
+                    "type": "integer",
+                    "enum": [
+                      1,
+                      2
+                    ]
+                  },
+                  "security_level": {
+                    "type": "string",
+                    "enum": [
+                      "A",
+                      "B",
+                      "C",
+                      "D"
+                    ]
+                  },
+                  "effective_from": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "chapter_id": {
+                    "type": "string"
+                  },
+                  "chapter_name": {
+                    "type": "string"
+                  },
+                  "source_org": {
+                    "type": "string",
+                    "description": "참고한 원문의 기관 이름. 128자까지"
+                  },
+                  "source_url": {
+                    "type": "string",
+                    "format": "uri",
+                    "description": "참고한 원문의 주소(http · https)"
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "file",
+                  "mode"
+                ],
+                "description": "머리말 없는 파일의 개정에서 칸을 보내지 않으면 앞 판의 값을 잇고, 빈 글자로 보내면 비웁니다. `effective_from` · `effective_to` 는 잇지 않고, `security_level` 은 문서의 등급을 따릅니다. 머리말 있는 파일의 개정에서 `security_level` · `allowed_depts` 를 적지 않으면 문서의 지금 값을 따릅니다."
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_FAILED: 업로드 사유에 주민·외국인등록·여권·운전면허·카드·계좌번호 모양이 있음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuesError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED: 로그인이 필요한 기능에 세션이 없음, 또는 세션이 만료됨",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ROLE_REQUIRED: 워크플로우 정책상 허용되지 않은 역할·업로드 방식·문서 유형·보안 등급·소관 부서 · ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ACCOUNT_INACTIVE: 막힌 계정 · ACCOUNT_EXPIRED: 이용 종료일이 지난 계정",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND: mode=new_version 인데 그 문서가 없거나 볼 수 없음, 열람 부서에 들지 않은 A급 문서의 새 판, 근거나 대신할 양식이 없거나 볼 수 없거나 게시돼 있지 않음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "CONFLICT: mode=new 인데 그 문서 ID가 이미 등록됐거나, 같은 문서 ID의 업로드가 처리 중이거나, 검수 대기 판이 이미 있거나, 대신할 양식을 이미 다른 사규가 대신함",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "파일이 크기 상한을 넘음. 받는 도중에 끊으므로 본문 모양이 다를 수 있음",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_FAILED: 입력·머리말 검사에 걸림(error.issues 에 오류 코드 목록)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuesError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "RATE_LIMITED: 분당 또는 일일 호출 한도를 넘음",
+            "headers": {
+              "Retry-After": {
+                "description": "걸린 한도가 모두 풀릴 때까지 남은 초",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1.0
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR: 예상하지 못한 서버 오류",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "SERVICE_UNAVAILABLE: 원본 저장에 실패했거나, 일시 오류 재시도 후에도 PostgreSQL 접수 확정을 확인하지 못했습니다. 마지막 커밋 응답이 유실된 경우 실제 접수가 기록되어 있을 수 있습니다. 호출 한도를 확인하지 못한 경우에도 반환합니다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/ingestion/uploads/{job_id}": {
+      "get": {
+        "summary": "진행 상태 조회(폴링)",
+        "operationId": "job_status_admin_v1_ingestion_uploads__job_id__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED: 로그인이 필요한 기능에 세션이 없음, 또는 세션이 만료됨",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ROLE_REQUIRED · ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ACCOUNT_INACTIVE: 막힌 계정 · ACCOUNT_EXPIRED: 이용 종료일이 지난 계정",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND: 없는 job_id, 남의 job_id, 작업 결과 보관 기간(기본 90일, 회사 설정)이 지난 job_id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR: 예상하지 못한 서버 오류",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "SERVICE_UNAVAILABLE: DB 장애 등으로 대체 동작으로도 답할 수 없음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/ingestion/uploads/{job_id}/events": {
+      "get": {
+        "summary": "진행 상태 이벤트(SSE)",
+        "description": "상태가 바뀔 때마다 `event: status`(본문은 조회와 같음), 끝 상태를 보내거나 그 사이 작업을 볼 수 없게 되면 닫음.",
+        "operationId": "job_events_admin_v1_ingestion_uploads__job_id__events_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "상태가 바뀔 때마다 `event: status` 와 접수 경고를 포함한 진행 상태 본문(`data:`). 끝 상태를 보낸 뒤 닫음",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "x-sse-event-schema": {
+                  "type": "object",
+                  "required": [
+                    "event",
+                    "data"
+                  ],
+                  "properties": {
+                    "event": {
+                      "const": "status"
+                    },
+                    "data": {
+                      "type": "string",
+                      "contentMediaType": "application/json",
+                      "contentSchema": {
+                        "$ref": "#/components/schemas/JobView"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-cache"
+                }
+              },
+              "X-Accel-Buffering": {
+                "schema": {
+                  "type": "string",
+                  "const": "no"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED: 로그인이 필요한 기능에 세션이 없음, 또는 세션이 만료됨",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ROLE_REQUIRED · ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ACCOUNT_INACTIVE: 막힌 계정 · ACCOUNT_EXPIRED: 이용 종료일이 지난 계정",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND: 없는 job_id, 남의 job_id, 작업 결과 보관 기간(기본 90일, 회사 설정)이 지난 job_id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR: 예상하지 못한 서버 오류",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "SERVICE_UNAVAILABLE: DB 장애 등으로 대체 동작으로도 답할 수 없음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/ingestion/uploads/{doc_id}/versions/{version_id}/original": {
+      "get": {
+        "summary": "반려된 판의 원본 받기",
+        "description": "그 판을 올린 사람과 검수할 수 있는 사람. 바뀐 글 받기와 같은 판정이고, 원문 보기와 같은 호출 한도.",
+        "operationId": "rejected_original_admin_v1_ingestion_uploads__doc_id__versions__version_id__original_get",
+        "parameters": [
+          {
+            "name": "doc_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Doc Id"
+            }
+          },
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Version Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "올린 파일 그대로. Markdown 은 저장한 글이라, 화면 입력으로 올렸으면 서버가 쓴 머리말이 앞에 있음",
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "headers": {
+              "Content-Disposition": {
+                "description": "attachment; filename=\"<doc_id>_<doc_version>.<형식>\"",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              },
+              "X-Content-Type-Options": {
+                "schema": {
+                  "type": "string",
+                  "const": "nosniff"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED: 로그인이 필요한 기능에 세션이 없음, 또는 세션이 만료됨",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ROLE_REQUIRED: 문서는 보이지만 올린 사람이 아니고 이 판을 검수할 규칙이 없음 · ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ACCOUNT_INACTIVE: 막힌 계정 · ACCOUNT_EXPIRED: 이용 종료일이 지난 계정",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND: 없는 문서·판, 올린 사람도 검수자도 아님, 볼 수 없는 문서 · 판(관리자도), 퇴사자 폐기로 지웠거나 저장소에 없는 원본",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "REVIEW_VERSION_CHANGED: 반려된 판이 아님",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_FAILED: 입력 형식이 틀림",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "RATE_LIMITED: 분당 또는 일일 호출 한도를 넘음",
+            "headers": {
+              "Retry-After": {
+                "description": "걸린 한도가 모두 풀릴 때까지 남은 초",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR: 예상하지 못한 서버 오류",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "SERVICE_UNAVAILABLE: 원본 저장소나 DB 에서 읽지 못함",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Accepted": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "status": {
+            "type": "string",
+            "const": "accepted",
+            "title": "Status"
+          },
+          "doc_id": {
+            "type": "string",
+            "title": "Doc Id"
+          },
+          "status_url": {
+            "type": "string",
+            "title": "Status Url"
+          },
+          "events_url": {
+            "type": "string",
+            "title": "Events Url"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings",
+            "description": "접수 시 확정한 경고 코드. 모르는 머리말 키는 WARN:UNKNOWN_KEY:redacted로 표시합니다."
+          },
+          "trace_id": {
+            "type": "string",
+            "title": "Trace Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "status",
+          "doc_id",
+          "status_url",
+          "events_url",
+          "warnings",
+          "trace_id"
+        ],
+        "title": "Accepted"
+      },
+      "ErrorBody": {
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "title": "ErrorBody"
+      },
+      "ErrorDetail": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "trace_id": {
+            "type": "string",
+            "title": "Trace Id"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "trace_id"
+        ],
+        "title": "ErrorDetail",
+        "description": "오류 본문의 `error`(약속서 00 4.2). API 에 따라 필드가 더해짐(원문 403 의 소관 부서 안내, 적재 API 의 `issues` 등)."
+      },
+      "IssuesDetail": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "trace_id": {
+            "type": "string",
+            "title": "Trace Id"
+          },
+          "issues": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Issues",
+            "default": []
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "trace_id"
+        ],
+        "title": "IssuesDetail",
+        "description": "입력 · 머리말 검사 오류의 `error`: 공통 필드 + 경계 계약 5.4 오류 코드 목록(약속서 03E 5절)."
+      },
+      "IssuesError": {
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/IssuesDetail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "title": "IssuesError"
+      },
+      "JobView": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "doc_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doc Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "processing",
+              "published",
+              "pending_review",
+              "rejected",
+              "skipped",
+              "failed"
+            ],
+            "title": "Status"
+          },
+          "doc_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doc Version"
+          },
+          "version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version Id"
+          },
+          "queue_position": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Position",
+            "description": "앞에 기다리는 작업의 수. 바꿀 문서(Word · 한글 · PDF)는 하나씩 처리해, 그 밖의 작업은 앞의 문서들을 세지 않음"
+          },
+          "errors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Errors",
+            "description": "실패한 까닭의 코드. 문서를 글로 바꾸지 못했을 때의 안내:\n- `DATA:CONVERT_FORMAT_MISMATCH`: 파일의 내용이 확장자와 다릅니다. 원래 프로그램에서 그 형식으로 다시 저장해 올려 주세요.\n- `DATA:CONVERT_ENCRYPTED`: 암호나 문서 보안(DRM)이 걸린 파일입니다. 풀어서 다시 저장한 뒤 올려 주세요.\n- `DATA:CONVERT_BROKEN`: 파일이 깨져 있어 열 수 없습니다. 원래 프로그램에서 열어 다시 저장한 뒤 올려 주세요.\n- `DATA:CONVERT_UNSAFE_XML`: 파일 안에 받지 않는 선언(DOCTYPE)이 있습니다. 원래 프로그램에서 새 문서로 저장해 올려 주세요.\n- `DATA:CONVERT_TOO_LARGE`: 문서의 내용이 너무 커서 바꾸지 못했습니다. 장이나 별표로 나눠 올려 주세요.\n- `DATA:CONVERT_TOO_MANY_PAGES`: PDF 의 쪽수가 상한을 넘습니다. 나눠 올려 주세요.\n- `DATA:CONVERT_TIMEOUT`: 정한 시간 안에 바꾸지 못했습니다. 문서를 나눠 올려 주세요.\n- `DATA:CONVERT_TEXT_LOST`: 바꾸는 도중에 빠진 글이 있어 멈췄습니다. 문서는 고치지 않아도 됩니다. 작업 번호와 함께 시스템 담당자에게 알려 주세요.\n- `DATA:CONVERT_COPY_FORBIDDEN`: 복사를 막아 둔 문서라 읽지 않았습니다(PDF 의 복사 제한 설정이나, 머리글 · 바닥글의 복사 금지 표시). 문서를 관리하는 곳에 확인한 뒤 제한과 표시가 없는 파일로 올려 주세요.\n- `DATA:CONVERT_TRACKED_CHANGES`: 정리하지 않은 변경 내용이 있습니다. 변경 내용을 모두 적용하거나 취소한 뒤 올려 주세요.\n- `DATA:CONVERT_SCANNED`: 글자가 없는 PDF(스캔본)입니다. 원본 문서나 글자를 고를 수 있는 PDF 로 올려 주세요.\n- `DATA:CONVERT_SCAN_TOO_MANY_PAGES`: 스캔한 쪽의 수가 상한을 넘습니다. 나눠 올리거나, 글자를 고를 수 있는 PDF 로 올려 주세요.\n- `DATA:CONVERT_SCAN_TIMEOUT`: 정한 시간 안에 스캔한 글자를 다 읽지 못했습니다. 나눠 올리거나, 글자를 고를 수 있는 PDF 로 올려 주세요.\n- `DATA:CONVERT_UNREADABLE_FONT`: 글자를 알 수 없는 글꼴을 쓴 PDF 입니다. 원본 문서로 올리거나 PDF 를 글꼴을 넣어 다시 만들어 주세요.\n- `DATA:CONVERT_EMPTY`: 문서에서 글을 찾지 못했습니다. 빈 문서이거나, 글이 옆으로 돌아간 PDF 일 수 있습니다. 바로 세워 다시 저장한 뒤 올려 주세요.\n- `DATA:CONVERT_FAILED`: 문서를 바꾸지 못했습니다. 문서는 고치지 않아도 됩니다. 작업 번호와 함께 시스템 담당자에게 알려 주세요."
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings",
+            "description": "접수 때의 경고와, 문서를 글로 바꾼 판이면 변환 경고(`WARN:CONVERT_{이름}:{개수}`, 쪽을 알면 뒤에 `:p3,p5-7`). 걸린 개인정보는 종류와 개수만: `WARN:CONVERT_PII_{종류}:{개수}`(쪽이 있으면 그림에서 숫자를 잘못 읽어 자리를 짚지 못한 것), `WARN:SALARY_HIDDEN:{개수}` 는 특정 사람의 급여로 찾은 자리의 수, `WARN:SALARY_LEFT:{개수}` 는 급여인지, 누구의 것인지 사람이 확인할 금액의 수. 하나라도 있으면 올린 사람이 누구든 검수 대기가 됨. `WARN:CONVERT_SCANNED_PAGE`(그림에서 읽은 쪽)나 `WARN:CONVERT_OCR_LAYER`(스캔한 그림에 입힌 글자)가 있어도 늘 검수 대기이고, `STAMP`(도장에 가린 글) · `MAYBE_TABLE`(자리로 세운 표) · `CHART_READ`(그래프에서 읽은 값)의 쪽을 원본과 견줌. `WARN:DEPT_OWNER_DIFF` · `WARN:CHANGED_SINCE_IMPORT` 는 이관한 문서의 새 판이 검수로 간 까닭(다시 분류한 부서가 다름 · 이관한 뒤 사람이 바꿈). `WARN:REPLACES_TAKEN` 은 양식을 다른 사규가 먼저 대신해 이어지지 않았음. 없으면 빈 배열입니다."
+          },
+          "accepted_at": {
+            "type": "string",
+            "title": "Accepted At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "trace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Id"
+          },
+          "source_format": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "md",
+                  "docx",
+                  "hwpx",
+                  "pdf"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Format",
+            "description": "올린 파일의 형식. `md` 가 아니면 서버가 글로 바꾼 판이라 검수 대기 · 반려일 때 바뀐 글을 받을 수 있음. 접수를 마치지 못한 작업은 null"
+          },
+          "reject_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reject Reason",
+            "description": "`rejected` 일 때 검수자가 적은 반려 사유. 올린 본인이 그 문서를 지금도 볼 수 있을 때만 주고, 더 새 판이 게시되어 반려된 판은 사유가 없음. 그 밖에는 null"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "doc_id",
+          "status",
+          "doc_version",
+          "version_id",
+          "queue_position",
+          "errors",
+          "warnings",
+          "accepted_at",
+          "finished_at",
+          "trace_id",
+          "source_format",
+          "reject_reason"
+        ],
+        "title": "JobView",
+        "description": "Job.view() 와 같은 필드 · 순서. trace_id 는 그 작업을 접수한 요청의 값(DB 열은 null 을 허용)."
+      }
+    }
+  }
+}
