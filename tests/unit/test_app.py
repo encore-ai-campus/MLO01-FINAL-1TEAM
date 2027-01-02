@@ -205,7 +205,7 @@ def startup_runner(monkeypatch, create_app, *, on_started=None, llm_client=None)
 
         async def fetchval(self, sql):
             assert sql == "SELECT to_regclass('api_rate.policy')"
-            return None  # 기본 비활성 배치의 DB에는 D1 마이그레이션이 없음
+            return None  # 한도를 끈 서버(tests/conftest.py)의 DB에는 표가 없어도 됨
 
         @asynccontextmanager
         async def acquire(self):
@@ -421,7 +421,7 @@ def test_app_starts_when_llm_warm_up_fails(startup, caplog):
     finally:
         startup.llm.warm_up_error = None
     assert app.state.engine is not None and app.state.llm.warmed == 1
-    assert [(r.getMessage(), r.event, r.code) for r in caplog.records] == [
+    assert [(r.getMessage(), r.event, r.code) for r in caplog.records if r.event != "rate_limit.no_table"] == [
         ("LLM 미리 부르기 실패, 그대로 시작: ConnectionError", "startup.warmup", "ConnectionError")]  # 예외 글은 없음
 
 
@@ -497,7 +497,7 @@ def test_app_starts_when_embedding_warm_up_fails(startup, monkeypatch, caplog):
         app = startup(VECTOR_CHANNEL_ENABLED="true")  # 미리 부르기가 실패해도 시작함
     assert app.state.engine is not None
     assert timeouts == [app.state.cfg.embed_warmup_timeout_s] * 2 == [3.0, 3.0]  # 질문은 EMBED_TIMEOUT_S 만 기다리고 요청은 더 둠(모델을 올리는 1초)
-    assert [(r.getMessage(), r.event, r.code) for r in caplog.records] == [
+    assert [(r.getMessage(), r.event, r.code) for r in caplog.records if r.event != "rate_limit.no_table"] == [
         ("임베딩 서버의 모델을 확인하지 못함: ConnectionError", "startup.embed_unchecked", "ConnectionError")]  # 예외 글("임베딩 서버 없음")은 없음
     timeouts.clear()
     startup(VECTOR_CHANNEL_ENABLED="true", EMBED_WARMUP_TIMEOUT_S="1.5")

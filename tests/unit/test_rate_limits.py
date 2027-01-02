@@ -1,7 +1,12 @@
+import asyncio
+import hashlib
 import logging
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from unittest.mock import AsyncMock
 from uuid import UUID
 
+import asyncpg
 import pytest
 from pydantic import ValidationError
 
@@ -10,7 +15,8 @@ from rag_shared.current_version import KST
 from rag_shared.rate_settings import DEFAULT_PATH, RateSettings, read_settings
 from rag_shared.logs import JsonFormatter
 from rag_shared.rate_accounting import account, daily_end, retention_deadline
-from rag_shared.rate_limits import PolicyUnavailable, identify
+from rag_shared.rate_checks import CHECK_COUNTER, NO_COUNTER, verify_counter
+from rag_shared.rate_limits import PolicyRejected, PolicyUnavailable, RateLimiter, UPSERT_COUNTER, create_limiter, identify
 
 SETTINGS = read_settings(DEFAULT_PATH)
 POLICY = SETTINGS.rate
@@ -19,8 +25,8 @@ MANAGER = "manager"
 BEFORE_RESET = datetime(2026, 12, 3, 5, 59, 59, tzinfo=KST)
 
 
-def test_default_yaml_matches_reply_20_and_operates_disabled():
-    assert not POLICY.enabled
+def test_default_yaml_matches_reply_20_and_is_on():
+    assert POLICY.enabled
     assert set(POLICY.features.values()) == {True}
     assert (POLICY.minute_seconds, POLICY.daily_reset, POLICY.timezone) == (60, "06:00", "Asia/Seoul")
     assert (POLICY.alert_count, POLICY.alert_window_seconds, POLICY.alert_cooldown_seconds) == (5, 300, 300)
@@ -46,7 +52,7 @@ def test_feedback_settings_reject_partial_groups(partial):
 
 
 def test_bundled_file_has_only_the_rate_policy_and_refuses_the_moved_request_group():
-    assert SETTINGS.version == 7 and set(SETTINGS.publication_data()) == {"version", "policy_sync_timeout_ms", "rate"}
+    assert SETTINGS.version == 8 and set(SETTINGS.publication_data()) == {"version", "policy_sync_timeout_ms", "rate"}
     for old in ({"qa_question_max_chars": 300}, {}, None):
         with pytest.raises(ValidationError, match=r"system_setting\('request_limits'\)"):
             RateSettings.model_validate(SETTINGS.publication_data() | {"request": old})
@@ -234,3 +240,101 @@ def test_json_logging_serializes_public_diagnostics_only():
     result = JsonFormatter("api").format(record)
     assert all(x in result for x in (record.event, record.trace_id, record.api_path, record.subject_kind, record.reset_at))
     assert "synthetic-" not in result
+
+
+class _FakeConn:
+    def __init__(self, counter_ok=True, policy_row=None):
+        self.counter_ok = counter_ok
+        self.policy_row = policy_row
+        self.executed: list[str] = []
+
+    @asynccontextmanager
+    async def transaction(self):
+        yield
+
+    async def fetchval(self, sql, *_args):
+        if sql == CHECK_COUNTER:
+            if isinstance(self.counter_ok, Exception):
+                raise self.counter_ok
+            return self.counter_ok
+        return "api_rate.policy"
+
+    async def execute(self, sql, *_args):
+        self.executed.append(sql)
+
+    async def fetchrow(self, _sql, *_args):
+        return self.policy_row
+
+
+class _FakePool:
+    def __init__(self, conn: _FakeConn):
+        self.conn = conn
+
+    @asynccontextmanager
+    async def acquire(self):
+        yield self.conn
+
+    async def fetchval(self, sql, *args):
+        return await self.conn.fetchval(sql, *args)
+
+
+def test_verify_counter_accepts_true_and_rejects_false_or_pg_errors():
+    asyncio.run(verify_counter(_FakeConn(True), timeout_s=1.0))
+    for bad in (False, asyncpg.InsufficientPrivilegeError("denied"), asyncpg.UndefinedTableError("missing")):
+        with pytest.raises(PolicyUnavailable, match="api_rate.counter") as exc_info:
+            asyncio.run(verify_counter(_FakeConn(bad), timeout_s=1.0))
+        assert str(exc_info.value) == NO_COUNTER
+
+
+def test_publish_enabled_checks_counter_before_updating_policy():
+    existing = {"version": 1, "digest": "old", "settings": POLICY.model_dump_json(), "key_fingerprint": None}
+    conn = _FakeConn(counter_ok=False, policy_row=existing)
+    limiter = RateLimiter(_FakePool(conn), bytes(32), SETTINGS)
+    with pytest.raises(PolicyUnavailable) as exc_info:
+        asyncio.run(limiter.publish(SETTINGS))
+    assert str(exc_info.value) == NO_COUNTER
+    assert not any(sql.startswith("UPDATE ") for sql in conn.executed)
+
+
+def test_publish_stale_enabled_policy_rejects_before_counter_check():
+    newer = {"version": 99, "digest": "new", "settings": POLICY.model_dump_json(), "key_fingerprint": None}
+    conn = _FakeConn(counter_ok=False, policy_row=newer)
+    conn.fetchval = AsyncMock(side_effect=AssertionError("counter check must not run for stale policy"))
+    limiter = RateLimiter(_FakePool(conn), bytes(32), SETTINGS)
+    with pytest.raises(PolicyRejected):
+        asyncio.run(limiter.publish(SETTINGS))
+
+
+def test_publish_disabled_skips_counter_check():
+    off_settings = SETTINGS.model_copy(update={"rate": POLICY.model_copy(update={"enabled": False})})
+    row = {"version": off_settings.version, "digest": "", "settings": off_settings.rate.model_dump_json(), "key_fingerprint": None}
+    conn = _FakeConn(counter_ok=False, policy_row=row)
+    conn.fetchval = AsyncMock(side_effect=AssertionError("counter check must not run when disabled"))
+    limiter = RateLimiter(_FakePool(conn), None, off_settings)
+    with pytest.raises(ValueError):  # digest mismatch after INSERT proves counter check was skipped
+        asyncio.run(limiter.publish(off_settings))
+    assert conn.executed
+
+
+def test_create_limiter_verifies_counter_only_when_active_policy_is_enabled(monkeypatch):
+    key = bytes(32)
+    fp = hashlib.sha256(key).hexdigest()
+    monkeypatch.setattr("rag_shared.rate_limits.startup_settings", lambda: SETTINGS)
+    monkeypatch.setattr("rag_shared.rate_limits._startup_key", lambda: key)
+
+    enabled_row = {"version": SETTINGS.version, "digest": "x", "settings": POLICY.model_dump_json(), "key_fingerprint": fp}
+    with pytest.raises(PolicyUnavailable) as exc_info:
+        asyncio.run(create_limiter(_FakePool(_FakeConn(counter_ok=False, policy_row=enabled_row)), publisher=False))
+    assert str(exc_info.value) == NO_COUNTER
+
+    off_policy = POLICY.model_copy(update={"enabled": False})
+    disabled_row = {"version": SETTINGS.version, "digest": "x", "settings": off_policy.model_dump_json(), "key_fingerprint": None}
+    limiter = asyncio.run(create_limiter(_FakePool(_FakeConn(counter_ok=False, policy_row=disabled_row)), publisher=False))
+    assert limiter is not None
+
+
+def test_upsert_counter_supplies_explicit_column_defaults():
+    compact = " ".join(UPSERT_COUNTER.split())
+    assert "INSERT INTO api_rate.counter (subject_key, state, last_seen, retain_until)" in compact
+    assert "VALUES ($1, '{}'::jsonb, clock_timestamp(), '-infinity'::timestamptz)" in compact
+    assert "ON CONFLICT (subject_key) DO UPDATE SET subject_key = EXCLUDED.subject_key RETURNING state" in compact

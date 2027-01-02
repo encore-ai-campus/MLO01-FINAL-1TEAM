@@ -14,12 +14,16 @@ from uuid import UUID
 import asyncpg
 from fastapi import Request
 
+from rag_shared import metrics
 from rag_shared.auth_context import AuthContext
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
 from rag_shared.rate_accounting import Decision, account, retention_deadline
+from rag_shared.rate_checks import (
+    NO_COUNTER, NO_KEY, NO_POLICY, NO_TABLE, OFF, OTHER_KEY, PolicyUnavailable, verify_counter,
+)
 from rag_shared.rate_settings import (
-    DEFAULT_PATH, Feature, RateSettings, RatePolicy, rate_key, read_settings, settings_path, startup_settings,
+    Feature, RateSettings, RatePolicy, rate_key, read_settings, startup_settings,
 )
 
 log = logging.getLogger(__name__)
@@ -37,16 +41,14 @@ PUBLIC_STATUS = {"PENDING": "pending", "REVISION_REQ": "pending", "REJECTED": "r
 READ_POLICY = "SELECT version, digest, settings, key_fingerprint FROM api_rate.policy WHERE singleton"
 LOCK_COUNTER = "SELECT state FROM api_rate.counter WHERE subject_key = $1 FOR UPDATE"
 UPSERT_COUNTER = """
-INSERT INTO api_rate.counter (subject_key) VALUES ($1)
-ON CONFLICT (subject_key) DO UPDATE SET subject_key = EXCLUDED.subject_key RETURNING state
+INSERT INTO api_rate.counter (subject_key, state, last_seen, retain_until)
+VALUES ($1, '{}'::jsonb, clock_timestamp(), '-infinity'::timestamptz)
+ON CONFLICT (subject_key) DO UPDATE SET subject_key = EXCLUDED.subject_key
+RETURNING state
 """
 WRITE_COUNTER = """
 UPDATE api_rate.counter SET state = $2, last_seen = $3, retain_until = $4 WHERE subject_key = $1
 """
-
-
-class PolicyUnavailable(RuntimeError):
-    pass
 
 
 class PolicyRejected(ValueError):
@@ -140,15 +142,19 @@ class RateLimiter:
     def _check_key(self, row, enabled: bool) -> None:
         if not enabled:
             return
-        if not self.key or row["key_fingerprint"] != self.fingerprint:
-            raise PolicyUnavailable("rate-limit key fingerprint mismatch")
+        if not self.key:
+            raise PolicyUnavailable(NO_KEY)
+        if row["key_fingerprint"] != self.fingerprint:
+            raise PolicyUnavailable(OTHER_KEY)
 
     def _published_fingerprint(self, enabled: bool, stored: str | None) -> str | None:
         """켜진 정책은 이 키의 지문을 등록, 꺼진 정책은 등록된 지문을 그대로 둠."""
         if not enabled:
             return stored
-        if not self.key or _is_foreign(stored, self.fingerprint):
-            raise PolicyUnavailable("rate-limit key fingerprint mismatch")
+        if not self.key:
+            raise PolicyUnavailable(NO_KEY)
+        if _is_foreign(stored, self.fingerprint):
+            raise PolicyUnavailable(OTHER_KEY)
         return self.fingerprint
 
     async def publish(self, settings: RateSettings) -> None:
@@ -167,6 +173,8 @@ class RateLimiter:
             if _is_stale(settings.version, digest, row):
                 raise PolicyRejected("older policy or conflicting policy version")
             fingerprint = self._published_fingerprint(policy.enabled, row["key_fingerprint"])
+            if policy.enabled:
+                await verify_counter(conn)
             if settings.version != row["version"] or fingerprint != row["key_fingerprint"]:
                 await conn.execute(
                     "UPDATE api_rate.policy SET version=$1,digest=$2,settings=$3,key_fingerprint=$4 WHERE singleton",
@@ -176,7 +184,7 @@ class RateLimiter:
     async def _read(self, conn) -> tuple[RatePolicy, asyncpg.Record]:
         row = await conn.fetchrow(READ_POLICY)
         if row is None:
-            raise PolicyUnavailable("rate-limit policy is missing")
+            raise PolicyUnavailable(NO_POLICY)
         policy = decode_policy(row["settings"])
         return policy, row
 
@@ -231,21 +239,46 @@ class RateLimiter:
 STORE_FAILURES = (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, PolicyUnavailable, ValueError)
 
 
+def _startup_key() -> bytes | None:
+    """꼴이 틀린 열쇠는 알리고 없는 것으로 봄: 한도가 켜져 있으면 뒤의 확인이 멈추고, 꺼져 있으면 앱은 뜸."""
+    try:
+        return rate_key()
+    except ValueError as exc:
+        log.error("%s", exc, extra={"event": "rate_limit.key_invalid"})
+        return None
+
+
+async def _has_table(pool, initial: RateSettings) -> bool:
+    async with asyncio.timeout(initial.policy_sync_timeout_ms / 1000):
+        if await pool.fetchval("SELECT to_regclass('api_rate.policy')") is not None:
+            return True
+    if initial.rate.enabled:
+        raise PolicyUnavailable(NO_TABLE)
+    log.warning("DB 에 api_rate 표가 없어 호출 한도 없이 뜸. 켜려면 증분 20261208_03 을 넣고 다시 띄움", extra={"event": "rate_limit.no_table"})
+    return False
+
+
+async def _publish_initial(limiter: RateLimiter, initial: RateSettings) -> None:
+    try:
+        await limiter.publish(initial)
+    except PolicyRejected:
+        log.warning("호출 한도 설정 게시 거부", extra={"event": "rate_limit.reload_failed"})
+
+
 async def create_limiter(pool, *, publisher: bool) -> RateLimiter | None:
+    """지금 듣는 정책은 파일이 아니라 DB 의 것. 켜져 있는데 셀 수 없으면 말없이 끄지 않고 할 일을 말하며 멈춤."""
     initial = startup_settings()
-    path = settings_path()
-    limiter = RateLimiter(pool, rate_key(), initial)
-    if path == DEFAULT_PATH and not initial.rate.enabled:
-        async with asyncio.timeout(initial.policy_sync_timeout_ms / 1000):
-            table = await pool.fetchval("SELECT to_regclass('api_rate.policy')")
-        if table is None:
-            return None  # bundled disabled installation before the D1 migration
+    limiter = RateLimiter(pool, _startup_key(), initial)
+    if not await _has_table(pool, initial):
+        return None
     if publisher:
-        try:
-            await limiter.publish(initial)
-        except PolicyRejected:
-            log.warning("호출 한도 설정 게시 거부", extra={"event": "rate_limit.reload_failed"})
-    await limiter.verify()
+        await _publish_initial(limiter, initial)
+    policy = await limiter.verify()
+    if policy.enabled:
+        await verify_counter(pool, limiter.policy_sync_timeout_ms / 1000)
+    if policy.enabled != initial.rate.enabled:
+        log.warning("호출 한도의 파일(판 %d)과 DB(판 %d)가 다름. DB 의 것(%s)으로 돎. 파일의 것으로 하려면 APP 의 파일에 DB 보다 높은 version 을 적음",
+                    initial.version, limiter._policy_version, ("꺼짐", "켜짐")[policy.enabled], extra={"event": "rate_limit.not_applied"})
     return limiter
 
 
@@ -305,9 +338,11 @@ async def enforce(request: Request, ctx: AuthContext, feature: Feature, trace_id
     fields["subject_kind"] = subject.kind
     if decision.daily_alert:
         log.warning("원문 보기 일일 한도 도달", extra={**fields, "event": "rate_limit.document_daily"})
+        metrics.rate_limit_alert("document_daily")
     if decision.retry_after is not None:
         fields["reset_at"] = datetime.fromtimestamp(decision.retry_at, KST).isoformat()
         log.warning("호출 한도 초과", extra={**fields, "event": "rate_limit.blocked", "code": "RATE_LIMITED"})
         if decision.repeated_alert:
             log.warning("호출 한도 반복 초과", extra={**fields, "event": "rate_limit.repeated"})
+            metrics.rate_limit_alert("repeated")
         raise ApiError(429, "RATE_LIMITED", "호출 한도를 넘었습니다.", headers={"Retry-After": str(decision.retry_after)})

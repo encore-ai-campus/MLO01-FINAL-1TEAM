@@ -134,8 +134,8 @@ def startup_settings() -> RateSettings:
 
 def rate_key() -> bytes | None:
     raw = os.environ.get(KEY_ENV)
-    if raw is None:
+    if not raw:  # compose 가 빈 값으로 넘기는 것도 없는 것
         return None
     if not re.fullmatch(r"[0-9a-fA-F]{64}", raw):
-        raise ValueError(f"{KEY_ENV} must contain 32 hexadecimal bytes")
+        raise ValueError(f"{KEY_ENV} 의 꼴이 틀립니다: 16진수 64자(32바이트)여야 합니다")
     return bytes.fromhex(raw)

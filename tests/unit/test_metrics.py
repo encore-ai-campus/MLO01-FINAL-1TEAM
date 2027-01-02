@@ -16,7 +16,7 @@ from rag_shared import audit, metrics
 
 HTTP = {"http_requests_total": {"status"}, "http_request_duration_seconds": set()}
 AUDIT = {"rag_audit_events_total": {"action"}, "rag_audit_write_failures_total": {"action"}}
-DENIED = {"rag_acl_denied_requests_total": {"reason"}}
+DENIED = {"rag_acl_denied_requests_total": {"reason"}, "rag_rate_limit_alerts_total": {"kind"}}
 SERVERS = {"rag_dependency_up": {"dependency"}}
 API = HTTP | AUDIT | DENIED | SERVERS | {
     "rag_search_latency_seconds": set(), "rag_qa_latency_seconds": set(), "rag_embed_latency_seconds": set(),

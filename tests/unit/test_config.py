@@ -131,7 +131,7 @@ def test_duplicate_yaml_key_stops_app_startup(tmp_path, nest, fragment):
     env = limits_env(tmp_path)
     path = Path(env["RAG_API_LIMITS_FILE"])
     original = path.read_text()
-    edited = original + fragment if nest == "root" else original.replace("  enabled: false\n", "  enabled: false\n" + fragment)
+    edited = original + fragment if nest == "root" else original.replace("  enabled: true\n", "  enabled: true\n" + fragment)
     path.write_text(edited)
     result = start("rag_pipeline.main", env)
     assert result.returncode == 1 and "duplicate mapping key" in result.stderr

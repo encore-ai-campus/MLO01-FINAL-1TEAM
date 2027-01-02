@@ -88,6 +88,8 @@ AUDIT_FAILURES = Counter("rag_audit_write_failures_total", "rag_audit_write_fail
 MODEL_INFO = _per_slot(Gauge, "rag_model_info")  # 지금 쓰는 모델의 판. 0 이면 규칙
 MODEL_SHADOW = _per_slot(Counter, "rag_model_shadow_total", "agree", ("true", "false"))  # 그림자가 LLM 에 넘길 조각을 똑같이 골랐는지
 MODEL_SKIPPED = _per_slot(Counter, "rag_model_skipped_total", "reason", [f"{role}{reason}" for role in ("", "shadow_") for reason in REASONS])
+# 운영 경보를 보낼 호출 한도의 두 일: 한 주체가 되풀이해 막힘 · 원문 보기의 하루 한도에 닿음
+RATE_LIMIT_ALERTS = _labelled(Counter, "rag_rate_limit_alerts_total", "kind", ("repeated", "document_daily"))
 TEXT_READING_SECONDS = _plain(Histogram, "rag_text_reading_latency_seconds", buckets=LATENCY)  # 글자 읽기 서버를 부른 시간
 CAPTURES = _labelled(Counter, "rag_capture_total", "outcome", ("read", "ALREADY_READING", "NOT_AN_IMAGE", "NOT_RECEIVED", *FAILURES))
 
@@ -115,7 +117,7 @@ _DB_COUNTS = {
 db_counts = Reading(_DB_COUNTS)
 unverified = Reading({"unverified": ("rag_documents_unverified_items", None)})  # 읽는 주기가 달라 따로
 _AUDIT = (AUDIT_EVENTS, AUDIT_FAILURES)
-PIPE = (HTTP_REQUESTS, HTTP_SECONDS, ACL_DENIED, DEPENDENCY_UP, *_AUDIT)
+PIPE = (HTTP_REQUESTS, HTTP_SECONDS, ACL_DENIED, DEPENDENCY_UP, RATE_LIMIT_ALERTS, *_AUDIT)
 API = (*PIPE, SEARCH_SECONDS, QA_SECONDS, EMBED_SECONDS, STAGE_SECONDS, SEARCH_OVER_MIN, SEARCH_FALLBACKS, QA_FALLBACKS, SEARCH_LLM_CALLS,
        QA_INSUFFICIENT, CITATIONS_DROPPED, LLM_SLOT_WAIT_SECONDS, FEEDBACK_RECEIVED, FEEDBACK_LINK_FAILURES, MODEL_INFO, MODEL_SHADOW, MODEL_SKIPPED,
        TEXT_READING_SECONDS, CAPTURES)
@@ -232,20 +234,16 @@ def llm_called() -> None:
 def llm_slot_waited(seconds: float) -> None:
     _observe(LLM_SLOT_WAIT_SECONDS, seconds)
 
-
 def embedding():
     """질문 임베딩 한 번."""
     return _timed(EMBED_SECONDS)
-
 
 def stages(ms: Mapping[str, int]) -> None:
     for stage, spent in ms.items():
         _observe(STAGE_SECONDS, spent / 1000, stage)
 
-
 def search_over_min() -> None:
     _add(SEARCH_OVER_MIN)
-
 
 def search_fallback(reason: str) -> None:
     _add(SEARCH_FALLBACKS, reason)
@@ -338,13 +336,14 @@ def job_ended(outcome: str | None, reflected_s: float | None) -> None:
         _observe(REFLECTED_SECONDS, reflected_s)
 
 
+def rate_limit_alert(kind: str) -> None:
+    _add(RATE_LIMIT_ALERTS, kind)
+
 def conflict_check_unfinished() -> None:
     _add(CONFLICT_CHECK_UNFINISHED)
 
-
 def embed_slot_waited(seconds: float) -> None:
     _observe(SLOT_WAIT_SECONDS, seconds)
-
 
 def reconcile_found(kind: str, count: int = 1) -> None:
     _add(RECONCILE_FOUND, kind, count)
