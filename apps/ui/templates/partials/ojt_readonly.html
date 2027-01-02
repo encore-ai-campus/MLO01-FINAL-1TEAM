@@ -1,0 +1,9 @@
+{# The WEB form can submit only three questions. The APP replaces the full list. #}
+<div class="row row-between">
+  <strong>소속 부서 OJT 추천 질문</strong>
+  <span class="tag-pill">{{ questions|length }}건</span>
+</div>
+<p class="callout is-warning" role="status">이 화면에서는 질문을 3건까지만 저장할 수 있습니다. 기존 질문을 모두 보존하기 위해 목록만 표시합니다.</p>
+<ol class="stack" style="padding-left:20px;overflow-wrap:anywhere">
+  {% for question in questions %}<li>{{ question }}</li>{% endfor %}
+</ol>

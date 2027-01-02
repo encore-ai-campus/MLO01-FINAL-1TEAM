@@ -123,6 +123,14 @@
         </section>
       </div>
 
+      {% elif ops_error %}
+      <p class="state-note">기존 질문을 확인할 수 없어 편집을 중단했습니다. 잠시 후 다시 조회해 주세요.</p>
+      {% elif public_questions|length > 3 %}
+      <section class="panel panel-padded stack">
+        {% with questions=public_questions %}
+        {% include "partials/ojt_readonly.html" %}
+        {% endwith %}
+      </section>
       {% else %}
       <!-- Screen 20 · OJT 추천 질문 통합 관리 (Design System v10.1: 클릭형 KPI + 카테고리별 현황·편집 통합) -->
       {% set default_ojt_scope = account_dept if (account_dept and account_dept in departments) else (departments.keys()|list|first if departments else 'COMMON') %}
